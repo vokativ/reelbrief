@@ -1,0 +1,132 @@
+# FeedbackRecorder
+
+A native macOS Menu Bar app and local post-processing CLI for recording spoken UI/UX feedback sessions and turning them into coding-agent-ready Markdown reports with before-and-after screenshots — **100% locally, with zero LLM/API token usage**.
+
+Instead of uploading video to a cloud vision model or manually taking screenshots and writing bug reports, just press **`⌘⇧9`**, walk through your app while talking naturally, and press **`⌘⇧9`** again. FeedbackRecorder transcribes your voice locally on Apple Silicon, detects what changed on screen right before each comment, stitches side-by-side `BEFORE | AFTER` screenshots where visual transitions happened, and drops a clean `feedback/latest/FEEDBACK.md` directly into your project folder.
+
+---
+
+## Why Zero API Tokens?
+
+- **Local Speech-to-Text**: Runs [`whisper.cpp`](https://github.com/ggerganov/whisper.cpp) (`ggml-base.en.bin`) locally using Apple Metal acceleration — fast, private, and free.
+- **Local Visual Diffing (`t-6s`, `t-3s`, `t-1s`, `t`)**: For every spoken feedback moment at timestamp `t`, FeedbackRecorder extracts candidate frames at `t-6s`, `t-3s`, `t-1s`, and `t` and compares them using fast CoreGraphics tiled luminance diffing (no multimodal API calls).
+- **Automatic `BEFORE | AFTER` Stitching**: When a real UI transition occurred (modal opened, error toast appeared, layout shifted, page navigated), it renders a crisp side-by-side comparison PNG labeled `BEFORE` and `AFTER`. When the screen was static, it saves a single full-resolution PNG (and deduplicates consecutive identical screens).
+
+---
+
+## How It Works
+
+1. **Record (`⌘⇧9` or Menu Bar)**
+   - Uses Apple's native `ScreenCaptureKit` (`SCRecordingOutput`) to capture your selected display, cursor, microphone (ON by default), and optional system audio (ON by default) to a temporary `.mp4`.
+   - Menu bar status updates live: `record.circle` (idle) → `🔴 01:23` (recording) → `⏳ Transcribing...` / `⏳ Frames 2/5...` → macOS notification when complete.
+2. **Process Locally (`FeedbackCore`)**
+   - Extracts 16 kHz mono WAV via `ffmpeg` and transcribes via `whisper-cli`.
+   - Coalesces tightly-spaced speech fragments into coherent feedback moments.
+   - Extracts and diffs candidate frames (`t-6s`, `t-3s`, `t-1s`, `t`) using your chosen visual diff sensitivity (`Low` / `Medium` / `High`).
+   - Deletes the temporary raw `.mp4` automatically unless **Keep Raw `.mp4`** is toggled on.
+3. **Output Structure**
+   Every session is saved inside your selected project directory under `feedback/` with an atomic `feedback/latest` symlink:
+
+   ```text
+   <your-project>/
+   └── feedback/
+       ├── latest -> 2026-12-05_14-30-00/
+       └── 2026-12-05_14-30-00/
+           ├── FEEDBACK.md        # Chronological feedback moments + inline screenshots
+           ├── transcript.md      # Full timestamped transcript
+           ├── session.json       # Structured metadata, timestamps, diff scores
+           └── screenshots/
+               ├── 01_00-05.png          # Single frame (static screen)
+               └── 02_00-18_change.png   # Side-by-side BEFORE | AFTER composite
+   ```
+
+---
+
+## Prerequisites
+
+- **macOS 15+** (Apple Silicon recommended for Metal-accelerated `whisper.cpp`)
+- **Swift 6+** (Xcode Command Line Tools: `xcode-select --install`)
+- **Homebrew dependencies**:
+  ```bash
+  brew install ffmpeg whisper-cpp
+  ```
+
+---
+
+## Quick Start
+
+1. **Clone & build**:
+   ```bash
+   git clone <your-repo-url> feedback-recorder
+   cd feedback-recorder
+   ./scripts/build-app.sh
+   ```
+   `build-app.sh` compiles release binaries, assembles and ad-hoc signs `~/Applications/FeedbackRecorder.app`, symlinks `feedback-process` to `~/.local/bin/feedback-process`, and downloads `ggml-base.en.bin` (~148 MB) into `~/Library/Application Support/FeedbackRecorder/models/` if missing.
+
+2. **Launch the Menu Bar app**:
+   ```bash
+   open ~/Applications/FeedbackRecorder.app
+   ```
+   - On first launch, FeedbackRecorder prompts you to **choose your target project folder**.
+   - Grant **Screen & System Audio Recording** and **Microphone** permissions when prompted in *System Settings → Privacy & Security*.
+   - Tip for MacBooks with a notch: if your menu bar is crowded and the icon is hidden behind the notch, reopening `FeedbackRecorder.app` (via Spotlight, Finder, or `open ~/Applications/FeedbackRecorder.app`) pops the menu open directly at your cursor.
+
+3. **Record feedback**:
+   - Press **`⌘⇧9`** from any app (or click **Start Recording** in the menu bar) to start.
+   - Narrate what you're seeing and click through any bugs or UX issues.
+   - Press **`⌘⇧9`** again to stop and process.
+
+---
+
+## Using with Coding Agents
+
+Click **Copy Agent Prompt** in the menu bar to copy a concise prompt pointing your coding agent (Antigravity, Claude Code, Cursor, Codex, etc.) straight to `feedback/latest/FEEDBACK.md` and `feedback/latest/screenshots/`.
+
+> **Tip (`.gitignore`):** Feedback sessions contain screenshots and transcripts that generally should not be committed to Git. The copied agent prompt automatically reminds your coding agent to add `feedback/` to your project's `.gitignore` if it isn't already ignored.
+
+---
+
+## Standalone CLI (`feedback-process`)
+
+You can also post-process any existing `.mp4` screen recording from the terminal:
+
+```bash
+feedback-process /path/to/recording.mp4 \
+  --project /path/to/your/repo \
+  --sensitivity medium
+```
+
+Options:
+- `--project <dir>` — Target project directory where `feedback/<session>/` and `feedback/latest` will be written (required)
+- `--sensitivity low|medium|high` — Visual diff sensitivity preset (default: `medium`)
+- `--model <path>` — Custom `whisper.cpp` GGML model path (default: `~/Library/Application Support/FeedbackRecorder/models/ggml-base.en.bin`)
+- `--keep-video` — Keep the input `.mp4` instead of deleting it after processing
+- `--download-model` — Download `ggml-base.en.bin` automatically if missing
+
+---
+
+## Project Layout
+
+```text
+Package.swift
+Resources/Info.plist
+scripts/build-app.sh
+Sources/
+├── FeedbackCore/          # Local audio extraction, WhisperRunner, FrameExtractor,
+│                          # ImageDiffAndStitcher, MarkdownReportWriter, SessionProcessor
+├── FeedbackRecorderApp/   # Native LSUIElement macOS Menu Bar app (ScreenCaptureKit + Carbon hotkey)
+└── feedback-process/      # Standalone CLI executable
+Tests/
+└── FeedbackCoreTests/     # Unit tests for coalescing, diffing, stitching, and report writing
+```
+
+## Development
+
+```bash
+swift build
+swift test
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

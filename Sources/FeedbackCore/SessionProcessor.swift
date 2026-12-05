@@ -1,0 +1,233 @@
+import CoreGraphics
+import Foundation
+
+public final class SessionProcessor: Sendable {
+    public init() {}
+
+    public func process(
+        config: ProcessingConfig,
+        onProgress: (@Sendable (ProcessingStage) -> Void)? = nil
+    ) async throws -> SessionResult {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: config.videoURL.path) else {
+            throw FeedbackError.videoNotFound(config.videoURL)
+        }
+
+        let modelURL = config.modelPath ?? ModelDownloader.defaultModelURL
+        guard fm.fileExists(atPath: modelURL.path) else {
+            throw FeedbackError.missingModel(modelURL)
+        }
+
+        let feedbackRoot = config.projectDirectory.appendingPathComponent("feedback", isDirectory: true)
+        let now = Date()
+        let sessionId = Self.makeSessionId(date: now)
+        let sessionDir = feedbackRoot.appendingPathComponent(sessionId, isDirectory: true)
+        let screenshotsDir = sessionDir.appendingPathComponent("screenshots", isDirectory: true)
+        try fm.createDirectory(at: screenshotsDir, withIntermediateDirectories: true)
+
+        let tempWorkDir = fm.temporaryDirectory.appendingPathComponent("feedback-work-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempWorkDir, withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(at: tempWorkDir)
+        }
+
+        // 1. Probe duration & extract 16 kHz mono WAV
+        onProgress?(.extractingAudio)
+        let durationSec = try await FrameExtractor.probeDuration(
+            videoURL: config.videoURL,
+            ffprobePath: config.ffprobePath
+        )
+        let wavURL = tempWorkDir.appendingPathComponent("audio.wav")
+        try await WhisperRunner.extractAudio(
+            from: config.videoURL,
+            to: wavURL,
+            ffmpegPath: config.ffmpegPath
+        )
+
+        // 2. Local Whisper transcription
+        onProgress?(.transcribing)
+        let rawSegments = try await WhisperRunner.transcribe(
+            wavURL: wavURL,
+            modelURL: modelURL,
+            whisperPath: config.whisperPath,
+            workingDir: tempWorkDir
+        )
+        let coalescedSegments = WhisperRunner.coalesceSegments(rawSegments)
+
+        // 3. Multi-offset frame extraction, local diffing, and side-by-side stitching
+        var moments: [FeedbackMoment] = []
+        var previousStaticImage: CGImage?
+        var previousStaticRelativePath: String?
+
+        let totalMoments = coalescedSegments.count
+        for (idx, segment) in coalescedSegments.enumerated() {
+            let momentNumber = idx + 1
+            onProgress?(.analyzingFrames(current: momentNumber, total: totalMoments))
+
+            // Use midpoint of the moment (or start + min(1.5, duration/2)) as anchor `t`
+            // so [t-6s, t-3s, t-1s, t] cleanly captures what the user was looking at and any UI transition.
+            let targetT = min(durationSec, (segment.startSec + segment.endSec) / 2.0)
+
+            let momentTempDir = tempWorkDir.appendingPathComponent("moment_\(momentNumber)", isDirectory: true)
+            try fm.createDirectory(at: momentTempDir, withIntermediateDirectories: true)
+
+            let candidates = try await FrameExtractor.extractCandidateFrames(
+                videoURL: config.videoURL,
+                targetTimeSec: targetT,
+                videoDurationSec: durationSec,
+                into: momentTempDir,
+                prefix: String(format: "m%02d", momentNumber),
+                ffmpegPath: config.ffmpegPath
+            )
+
+            let comparison = try ImageDiffAndStitcher.analyzeCandidates(
+                candidates,
+                sensitivity: config.sensitivity
+            )
+
+            let secTag = TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)
+                .replacingOccurrences(of: ":", with: "-")
+
+            if comparison.hasVisualChange, let before = comparison.beforeFrame {
+                let filename = String(format: "%02d_%@_change.png", momentNumber, secTag)
+                let relativePath = "screenshots/\(filename)"
+                let outputURL = screenshotsDir.appendingPathComponent(filename)
+
+                let beforeImg = try ImageDiffAndStitcher.loadCGImage(from: before.imageURL)
+                let afterImg = try ImageDiffAndStitcher.loadCGImage(from: comparison.afterFrame.imageURL)
+                let beforeLabel = "BEFORE · \(TimestampFormatter.formatMMSS(before.timestampSec)) (\(before.offsetLabel))"
+                let afterLabel = "AFTER · \(TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)) (\(comparison.afterFrame.offsetLabel))"
+
+                _ = try ImageDiffAndStitcher.renderSideBySide(
+                    beforeImage: beforeImg,
+                    beforeLabel: beforeLabel,
+                    afterImage: afterImg,
+                    afterLabel: afterLabel,
+                    to: outputURL
+                )
+
+                // A visual change resets the static-screen dedup baseline to the new "after" frame
+                previousStaticImage = afterImg
+                previousStaticRelativePath = nil
+
+                moments.append(
+                    FeedbackMoment(
+                        index: momentNumber,
+                        startSec: segment.startSec,
+                        endSec: segment.endSec,
+                        text: segment.text,
+                        hasVisualChange: true,
+                        diffScore: comparison.diffScore.meanDiff,
+                        maxTileDiff: comparison.diffScore.maxTileDiff,
+                        screenshotRelativePath: relativePath,
+                        isSideBySide: true,
+                        beforeTimestampSec: before.timestampSec,
+                        afterTimestampSec: comparison.afterFrame.timestampSec,
+                        reusedPreviousScreenshot: false
+                    )
+                )
+            } else {
+                let currentImg = try ImageDiffAndStitcher.loadCGImage(from: comparison.afterFrame.imageURL)
+                var reused = false
+                var chosenRelativePath: String
+
+                if let prevImg = previousStaticImage, let prevPath = previousStaticRelativePath {
+                    let dedupScore = try ImageDiffAndStitcher.computeDiff(lhs: prevImg, rhs: currentImg)
+                    if !ImageDiffAndStitcher.isVisualChange(dedupScore, sensitivity: config.sensitivity) {
+                        reused = true
+                        chosenRelativePath = prevPath
+                    } else {
+                        let filename = String(format: "%02d_%@.png", momentNumber, secTag)
+                        chosenRelativePath = "screenshots/\(filename)"
+                        let outputURL = screenshotsDir.appendingPathComponent(filename)
+                        try fm.copyItem(at: comparison.afterFrame.imageURL, to: outputURL)
+                        previousStaticImage = currentImg
+                        previousStaticRelativePath = chosenRelativePath
+                    }
+                } else {
+                    let filename = String(format: "%02d_%@.png", momentNumber, secTag)
+                    chosenRelativePath = "screenshots/\(filename)"
+                    let outputURL = screenshotsDir.appendingPathComponent(filename)
+                    try fm.copyItem(at: comparison.afterFrame.imageURL, to: outputURL)
+                    previousStaticImage = currentImg
+                    previousStaticRelativePath = chosenRelativePath
+                }
+
+                moments.append(
+                    FeedbackMoment(
+                        index: momentNumber,
+                        startSec: segment.startSec,
+                        endSec: segment.endSec,
+                        text: segment.text,
+                        hasVisualChange: false,
+                        diffScore: comparison.diffScore.meanDiff,
+                        maxTileDiff: comparison.diffScore.maxTileDiff,
+                        screenshotRelativePath: chosenRelativePath,
+                        isSideBySide: false,
+                        beforeTimestampSec: nil,
+                        afterTimestampSec: comparison.afterFrame.timestampSec,
+                        reusedPreviousScreenshot: reused
+                    )
+                )
+            }
+        }
+
+        // 4. Write FEEDBACK.md, transcript.md, session.json & atomically update feedback/latest
+        onProgress?(.writingReport)
+        let isoFormatter = ISO8601DateFormatter()
+        isoFormatter.formatOptions = [.withInternetDateTime]
+
+        let metadata = SessionMetadata(
+            sessionId: sessionId,
+            createdAt: isoFormatter.string(from: now),
+            durationSec: durationSec,
+            sensitivity: config.sensitivity,
+            momentCount: moments.count,
+            visualChangeCount: moments.filter(\.hasVisualChange).count,
+            moments: moments,
+            rawTranscript: rawSegments
+        )
+
+        let reportPaths = try MarkdownReportWriter.writeReports(
+            metadata: metadata,
+            sessionDirectory: sessionDir,
+            feedbackRootDirectory: feedbackRoot
+        )
+
+        // 5. Delete raw video unless keepRawVideo == true
+        onProgress?(.cleaningUp)
+        if !config.keepRawVideo {
+            try? fm.removeItem(at: config.videoURL)
+        }
+
+        return SessionResult(
+            sessionDirectory: sessionDir,
+            latestSymlinkURL: reportPaths.latestSymlink,
+            feedbackMarkdownURL: reportPaths.feedbackMD,
+            transcriptMarkdownURL: reportPaths.transcriptMD,
+            sessionJSONURL: reportPaths.sessionJSON,
+            screenshotsDirectory: screenshotsDir,
+            metadata: metadata
+        )
+    }
+
+    public static func agentPrompt(for projectDirectory: URL) -> String {
+        let feedbackPath = projectDirectory
+            .appendingPathComponent("feedback/latest/FEEDBACK.md")
+            .path
+        let screenshotsPath = projectDirectory
+            .appendingPathComponent("feedback/latest/screenshots")
+            .path
+        return """
+        Please review my latest recorded screen feedback in `\(feedbackPath)` (and inspect the screenshots in `\(screenshotsPath)`). Address each feedback moment in order, paying special attention to any `[Visual Change Detected]` before/after comparisons. Also, if this project is a Git repository and `feedback/` is not already ignored, please add `feedback/` to `.gitignore` so feedback screenshots and transcripts are not accidentally committed.
+        """
+    }
+
+    private static func makeSessionId(date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        return formatter.string(from: date)
+    }
+}

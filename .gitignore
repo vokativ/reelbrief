@@ -1,0 +1,18 @@
+# Swift Package Manager & Xcode
+.build/
+.swiftpm/
+Package.resolved
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Feedback session artifacts & raw videos
+feedback/
+*.mp4
+*.mov
+*.wav
