@@ -14,6 +14,7 @@ final class OnboardingViewModel {
     private let onDone: () -> Void
 
     var screenRecordingGranted: Bool = false
+    var screenRecordingHint: String?
     var microphoneStatus: AVAuthorizationStatus = .notDetermined
     var targetProjectURL: URL?
 
@@ -30,23 +31,41 @@ final class OnboardingViewModel {
 
     func refreshStatus() {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
+        if screenRecordingGranted {
+            screenRecordingHint = nil
+        }
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         targetProjectURL = settings.targetProjectURL
     }
 
     func requestScreenRecording() {
-        _ = CGRequestScreenCaptureAccess()
         Task { @MainActor [weak self] in
-            // Triggering SCShareableContent forces macOS ScreenCaptureKit TCC to register
-            // com.feedbackrecorder.app in System Settings -> Screen & System Audio Recording.
-            _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            if !CGPreflightScreenCaptureAccess(),
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                NSWorkspace.shared.open(url)
+            guard let self else { return }
+            do {
+                // Call SCShareableContent cleanly without racing CGRequestScreenCaptureAccess()
+                // or hijacking focus with System Settings while macOS presents the TCC prompt.
+                _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                self.screenRecordingGranted = true
+                self.screenRecordingHint = nil
+            } catch {
+                self.screenRecordingGranted = CGPreflightScreenCaptureAccess()
+                if !self.screenRecordingGranted {
+                    self.screenRecordingHint = "If macOS didn't add FeedbackRecorder automatically, click Open Settings, then click '+' (or drag the app from Reveal App) and select FeedbackRecorder.app."
+                }
             }
-            self?.refreshStatus()
+            self.refreshStatus()
         }
+    }
+
+    func openScreenRecordingSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func revealAppInFinder() {
+        let appURL = Bundle.main.bundleURL
+        NSWorkspace.shared.activateFileViewerSelecting([appURL])
     }
 
     func requestMicrophone() {
@@ -147,7 +166,7 @@ private struct OnboardingView: View {
                 }
 
                 // 1. Screen Recording
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     checklistRow(
                         title: "Screen Recording Permission",
                         subtitle: "Required to capture your selected display and extract before/after screenshots.",
@@ -155,13 +174,29 @@ private struct OnboardingView: View {
                         statusText: viewModel.screenRecordingGranted ? "Granted" : "Needs Access",
                         buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Grant Access"
                     ) {
-                        viewModel.requestScreenRecording()
+                        if viewModel.screenRecordingGranted {
+                            viewModel.openScreenRecordingSettings()
+                        } else {
+                            viewModel.requestScreenRecording()
+                        }
                     }
                     if !viewModel.screenRecordingGranted {
-                        Text("Tip: If FeedbackRecorder isn't listed yet, click '+' at the bottom of the list and select ~/Applications/FeedbackRecorder.app.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 8)
+                        HStack(spacing: 8) {
+                            Text(viewModel.screenRecordingHint ?? "Not listed in System Settings? Click Open Settings and '+' (or drag from Reveal App).")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Open Settings") {
+                                viewModel.openScreenRecordingSettings()
+                            }
+                            .controlSize(.mini)
+                            Button("Reveal App") {
+                                viewModel.revealAppInFinder()
+                            }
+                            .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 8)
                     }
                 }
 
@@ -206,7 +241,7 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 580, height: 630)
+        .frame(width: 580, height: 650)
     }
 
     private var microphoneStatusLabel: String {
