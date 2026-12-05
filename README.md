@@ -67,8 +67,8 @@ Instead of uploading video to a cloud vision model or manually taking screenshot
    ```bash
    open ~/Applications/FeedbackRecorder.app
    ```
-   - On first launch, FeedbackRecorder prompts you to **choose your target project folder**.
-   - Grant **Screen & System Audio Recording** and **Microphone** permissions when prompted in *System Settings → Privacy & Security*.
+   - On first launch, FeedbackRecorder opens a friendly **Welcome & Setup** guide explaining how the 100% local pipeline works, with an interactive checklist to grant **Screen Recording**, grant **Microphone**, and choose your **Target Project Folder** (no surprise system permission popups on startup).
+   - You can reopen this guide and permission checklist anytime from the menu bar via **How to Use & Setup...**.
    - Tip for MacBooks with a notch: if your menu bar is crowded and the icon is hidden behind the notch, reopening `FeedbackRecorder.app` (via Spotlight, Finder, or `open ~/Applications/FeedbackRecorder.app`) pops the menu open directly at your cursor.
 
 3. **Record feedback**:

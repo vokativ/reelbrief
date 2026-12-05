@@ -12,6 +12,7 @@ final class AppSettings {
         static let captureSystemAudio = "captureSystemAudio"
         static let keepRawVideo = "keepRawVideo"
         static let sensitivity = "sensitivity"
+        static let hasCompletedOnboarding = "hasCompletedOnboarding"
     }
 
     private let defaults: UserDefaults
@@ -23,8 +24,14 @@ final class AppSettings {
             Keys.captureMic: true,
             Keys.captureSystemAudio: true,
             Keys.keepRawVideo: false,
-            Keys.sensitivity: DiffSensitivity.medium.rawValue
+            Keys.sensitivity: DiffSensitivity.medium.rawValue,
+            Keys.hasCompletedOnboarding: false
         ])
+    }
+
+    var hasCompletedOnboarding: Bool {
+        get { defaults.bool(forKey: Keys.hasCompletedOnboarding) }
+        set { defaults.set(newValue, forKey: Keys.hasCompletedOnboarding) }
     }
 
     var targetProjectURL: URL? {

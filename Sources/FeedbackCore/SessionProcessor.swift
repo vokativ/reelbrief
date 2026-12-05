@@ -212,14 +212,20 @@ public final class SessionProcessor: Sendable {
     }
 
     public static func agentPrompt(for projectDirectory: URL) -> String {
-        let feedbackPath = projectDirectory
-            .appendingPathComponent("feedback/latest/FEEDBACK.md")
-            .path
-        let screenshotsPath = projectDirectory
-            .appendingPathComponent("feedback/latest/screenshots")
+        let latestDir = projectDirectory
+            .appendingPathComponent("feedback/latest")
             .path
         return """
-        Please review my latest recorded screen feedback in `\(feedbackPath)` (and inspect the screenshots in `\(screenshotsPath)`). Address each feedback moment in order, paying special attention to any `[Visual Change Detected]` before/after comparisons. Also, if this project is a Git repository and `feedback/` is not already ignored, please add `feedback/` to `.gitignore` so feedback screenshots and transcripts are not accidentally committed.
+        Please review my latest recorded screen feedback in `\(latestDir)/` and address each feedback moment in order.
+
+        Directory layout:
+        - `\(latestDir)/FEEDBACK.md` — Primary overview: chronological feedback moments with `[MM:SS]` timestamps, verbatim spoken quotes, `[Visual Change Detected]` / `[Static Screen]` tags, and links to the corresponding screenshots. Start here.
+        - `\(latestDir)/screenshots/` — Full-resolution PNGs: single frames for static moments, and labeled side-by-side `BEFORE | AFTER` comparison PNGs (`*_change.png`) whenever the screen changed in the 6-second window leading up to a comment. Inspect these images directly.
+        - `\(latestDir)/transcript.md` — Full verbatim timestamped transcript of the session.
+        - `\(latestDir)/session.json` — Structured JSON metadata (timestamps, visual diff scores, and screenshot paths).
+
+        Housekeeping:
+        - If this project is a Git repository and `feedback/` is not already ignored, please add `feedback/` to `.gitignore` so feedback screenshots and transcripts are not accidentally committed.
         """
     }
 

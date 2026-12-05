@@ -27,6 +27,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var recordingTimer: Timer?
     private var cachedDisplays: [DisplayOption] = []
     private var lastSummary: String?
+    private var onboardingController: OnboardingWindowController?
 
     init(
         settings: AppSettings,
@@ -80,11 +81,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    func promptForProjectFolderIfNeeded() {
-        guard settings.targetProjectURL == nil else { return }
-        _ = presentProjectFolderPicker(
-            message: "Choose the project folder where FeedbackRecorder will save feedback sessions (feedback/latest/FEEDBACK.md)."
-        )
+    func showOnboardingIfNeeded() {
+        guard !settings.hasCompletedOnboarding else { return }
+        showOnboarding()
+    }
+
+    func showOnboarding() {
+        if onboardingController == nil {
+            onboardingController = OnboardingWindowController(
+                settings: settings,
+                onChooseProjectFolder: { [weak self] in
+                    self?.presentProjectFolderPicker(
+                        message: "Choose the project folder where FeedbackRecorder will save feedback sessions (feedback/latest/FEEDBACK.md)."
+                    )
+                }
+            )
+        }
+        onboardingController?.show()
     }
 
     func toggleRecording() {
@@ -384,7 +397,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 7. Quit
+        // 7. How to Use & Setup + Quit
+        let setupItem = NSMenuItem(
+            title: "How to Use & Setup...",
+            action: #selector(handleShowOnboarding),
+            keyEquivalent: ""
+        )
+        setupItem.target = self
+        menu.addItem(setupItem)
+
         let quitItem = NSMenuItem(
             title: "Quit FeedbackRecorder",
             action: #selector(handleQuit),
@@ -397,12 +418,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Recording & Processing Lifecycle
 
     private func startRecording() {
-        if settings.targetProjectURL == nil {
-            guard presentProjectFolderPicker(
-                message: "Select a target project folder before starting a recording."
-            ) != nil else {
-                return
-            }
+        if !CGPreflightScreenCaptureAccess() || settings.targetProjectURL == nil {
+            showOnboarding()
+            return
         }
 
         let displayID = settings.selectedDisplayID
@@ -686,10 +704,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleOpenScreenRecordingSettings() {
-        _ = CGRequestScreenCaptureAccess()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+        showOnboarding()
+    }
+
+    @objc private func handleShowOnboarding() {
+        showOnboarding()
     }
 
     @objc private func handleQuit() {

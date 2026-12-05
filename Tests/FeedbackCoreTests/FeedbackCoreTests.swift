@@ -309,6 +309,10 @@ final class FeedbackCoreTests: XCTestCase {
 
         let prompt = SessionProcessor.agentPrompt(for: tempProject)
         XCTAssertTrue(prompt.contains("feedback/latest/FEEDBACK.md"))
+        XCTAssertTrue(prompt.contains("feedback/latest/screenshots/"))
+        XCTAssertTrue(prompt.contains("feedback/latest/transcript.md"))
+        XCTAssertTrue(prompt.contains("feedback/latest/session.json"))
+        XCTAssertTrue(prompt.contains("BEFORE | AFTER"))
         XCTAssertTrue(prompt.contains(".gitignore"))
         XCTAssertTrue(prompt.contains("feedback/"))
 

@@ -24,9 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hotKeyManager.register()
 
-        // Prompt first-time users to pick their target project folder once the run loop is active
+        // Show the Welcome & Setup guide on first launch once the run loop is active
         Task { @MainActor [weak controller] in
-            controller?.promptForProjectFolderIfNeeded()
+            controller?.showOnboardingIfNeeded()
         }
     }
 
