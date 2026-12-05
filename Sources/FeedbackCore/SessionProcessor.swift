@@ -13,7 +13,7 @@ public final class SessionProcessor: Sendable {
             throw FeedbackError.videoNotFound(config.videoURL)
         }
 
-        let modelURL = config.modelPath ?? ModelDownloader.defaultModelURL
+        let modelURL = ModelDownloader.resolveModelURL(preferred: config.modelPath)
         guard fm.fileExists(atPath: modelURL.path) else {
             throw FeedbackError.missingModel(modelURL)
         }
@@ -216,7 +216,7 @@ public final class SessionProcessor: Sendable {
             .appendingPathComponent("feedback/latest")
             .path
         return """
-        Please review my latest recorded screen feedback in `\(latestDir)/` and address each feedback moment in order.
+        Please review my latest ReelBrief screen feedback in `\(latestDir)/` and address each feedback moment in order.
 
         Directory layout:
         - `\(latestDir)/FEEDBACK.md` — Primary overview: chronological feedback moments with `[MM:SS]` timestamps, verbatim spoken quotes, `[Visual Change Detected]` / `[Static Screen]` tags, and links to the corresponding screenshots. Start here.

@@ -109,7 +109,7 @@ final class AppSettings {
             }
             return FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Movies", isDirectory: true)
-                .appendingPathComponent("FeedbackRecorder", isDirectory: true)
+                .appendingPathComponent("ReelBrief", isDirectory: true)
         }
         set {
             defaults.set(newValue.standardizedFileURL.path, forKey: Keys.videoOnlyOutputPath)

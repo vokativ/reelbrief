@@ -6,13 +6,16 @@ public struct ModelDownloader: Sendable {
         string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
     )!
 
-    public static var defaultModelsDirectory: URL {
-        let appSupport = FileManager.default.urls(
+    private static var applicationSupportDirectory: URL {
+        FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return appSupport
-            .appendingPathComponent("FeedbackRecorder", isDirectory: true)
+    }
+
+    public static var defaultModelsDirectory: URL {
+        applicationSupportDirectory
+            .appendingPathComponent("ReelBrief", isDirectory: true)
             .appendingPathComponent("models", isDirectory: true)
     }
 
@@ -20,7 +23,18 @@ public struct ModelDownloader: Sendable {
         defaultModelsDirectory.appendingPathComponent(defaultModelName)
     }
 
-    public static func isModelInstalled(at url: URL = defaultModelURL) -> Bool {
+    /// Legacy model location from before the ReelBrief rename.
+    public static var legacyModelsDirectory: URL {
+        applicationSupportDirectory
+            .appendingPathComponent("FeedbackRecorder", isDirectory: true)
+            .appendingPathComponent("models", isDirectory: true)
+    }
+
+    public static var legacyModelURL: URL {
+        legacyModelsDirectory.appendingPathComponent(defaultModelName)
+    }
+
+    private static func isValidModelFile(at url: URL) -> Bool {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
             return false
@@ -31,13 +45,50 @@ public struct ModelDownloader: Sendable {
         return size > 1_000_000
     }
 
+    /// Resolves the model URL to use: explicit override if given, else `ReelBrief/models`, else legacy `FeedbackRecorder/models` fallback.
+    public static func resolveModelURL(preferred: URL? = nil) -> URL {
+        if let preferred {
+            return preferred
+        }
+        if isValidModelFile(at: defaultModelURL) {
+            return defaultModelURL
+        }
+        if isValidModelFile(at: legacyModelURL) {
+            return legacyModelURL
+        }
+        return defaultModelURL
+    }
+
+    public static func isModelInstalled(at url: URL = defaultModelURL) -> Bool {
+        if isValidModelFile(at: url) {
+            return true
+        }
+        if url.standardizedFileURL == defaultModelURL.standardizedFileURL {
+            return isValidModelFile(at: legacyModelURL)
+        }
+        return false
+    }
+
     public static func ensureModelInstalled(
         at destinationURL: URL = defaultModelURL,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
-        if isModelInstalled(at: destinationURL) {
+        if isValidModelFile(at: destinationURL) {
             progress?(1.0)
             return destinationURL
+        }
+
+        // If migrating from legacy FeedbackRecorder location, copy into ReelBrief/models without re-downloading.
+        if destinationURL.standardizedFileURL == defaultModelURL.standardizedFileURL,
+           isValidModelFile(at: legacyModelURL) {
+            let directory = destinationURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if (try? FileManager.default.copyItem(at: legacyModelURL, to: destinationURL)) != nil {
+                progress?(1.0)
+                return destinationURL
+            }
+            progress?(1.0)
+            return legacyModelURL
         }
 
         let directory = destinationURL.deletingLastPathComponent()

@@ -299,6 +299,7 @@ final class FeedbackCoreTests: XCTestCase {
         )
 
         let feedbackMD = try String(contentsOf: res1.feedbackMD, encoding: .utf8)
+        XCTAssertTrue(feedbackMD.contains("ReelBrief"))
         XCTAssertTrue(feedbackMD.contains("[Static Screen]"))
         XCTAssertTrue(feedbackMD.contains("[Visual Change Detected]"))
         XCTAssertTrue(feedbackMD.contains("screenshots/01_00-03.png"))
@@ -308,6 +309,7 @@ final class FeedbackCoreTests: XCTestCase {
         XCTAssertTrue(feedbackMD.contains("feedback/"))
 
         let prompt = SessionProcessor.agentPrompt(for: tempProject)
+        XCTAssertTrue(prompt.contains("ReelBrief"))
         XCTAssertTrue(prompt.contains("feedback/latest/FEEDBACK.md"))
         XCTAssertTrue(prompt.contains("feedback/latest/screenshots/"))
         XCTAssertTrue(prompt.contains("feedback/latest/transcript.md"))
@@ -315,6 +317,8 @@ final class FeedbackCoreTests: XCTestCase {
         XCTAssertTrue(prompt.contains("BEFORE | AFTER"))
         XCTAssertTrue(prompt.contains(".gitignore"))
         XCTAssertTrue(prompt.contains("feedback/"))
+
+        XCTAssertTrue(ModelDownloader.defaultModelsDirectory.path.hasSuffix("ReelBrief/models"))
 
         let transcriptMD = try String(contentsOf: res1.transcriptMD, encoding: .utf8)
         XCTAssertTrue(transcriptMD.contains("[00:02 – 00:05]"))

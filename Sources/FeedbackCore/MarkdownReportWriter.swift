@@ -3,7 +3,7 @@ import Foundation
 public enum MarkdownReportWriter {
     public static func renderFeedbackMarkdown(metadata: SessionMetadata) -> String {
         var lines: [String] = []
-        lines.append("# Screen Feedback Session — \(metadata.sessionId)")
+        lines.append("# ReelBrief Feedback Session — \(metadata.sessionId)")
         lines.append("")
         lines.append("- **Recorded:** \(metadata.createdAt)")
         lines.append("- **Duration:** \(TimestampFormatter.formatMMSS(metadata.durationSec)) (\(String(format: "%.1fs", metadata.durationSec)))")
@@ -61,7 +61,7 @@ public enum MarkdownReportWriter {
 
     public static func renderTranscriptMarkdown(metadata: SessionMetadata) -> String {
         var lines: [String] = []
-        lines.append("# Transcript — \(metadata.sessionId)")
+        lines.append("# ReelBrief Transcript — \(metadata.sessionId)")
         lines.append("")
         lines.append("- **Recorded:** \(metadata.createdAt)")
         lines.append("- **Duration:** \(TimestampFormatter.formatMMSS(metadata.durationSec))")

@@ -53,7 +53,7 @@ final class OnboardingViewModel {
             } catch {
                 self.screenRecordingGranted = CGPreflightScreenCaptureAccess()
                 if !self.screenRecordingGranted {
-                    self.screenRecordingHint = "Drag FeedbackRecorder.app from Finder into Screen Recording, then toggle it on."
+                    self.screenRecordingHint = "Drag ReelBrief.app from Finder into Screen Recording, then toggle it on."
                 }
             }
             self.refreshStatus()
@@ -119,7 +119,7 @@ private struct OnboardingView: View {
                     .font(.system(size: 34))
                     .foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Welcome to FeedbackRecorder")
+                    Text("Welcome to ReelBrief")
                         .font(.title2.bold())
                     Text("Turn spoken screen walkthroughs into written notes and automatic screenshots — privately on your Mac.")
                         .font(.subheadline)
@@ -132,7 +132,7 @@ private struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Private & 100% On Your Mac", systemImage: "lock.shield")
                         .font(.headline)
-                    Text("Record your screen while talking through bugs, ideas, or feedback. FeedbackRecorder automatically writes down what you said and pulls out the matching screenshots — including side-by-side before/after shots whenever something changes on screen. Everything runs privately on your Mac with no cloud uploads and no extra AI fees.")
+                    Text("Record your screen while talking through bugs, ideas, or feedback. ReelBrief automatically writes down what you said and pulls out the matching screenshots — including side-by-side before/after shots whenever something changes on screen. Everything runs privately on your Mac with no cloud uploads and no extra AI fees.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -153,7 +153,7 @@ private struct OnboardingView: View {
                 quickStepRow(
                     number: "2",
                     title: "Stop Recording (\(HotKeyManager.defaultShortcutDisplay))",
-                    detail: "FeedbackRecorder writes down your notes and saves matching screenshots (including before/after pairs) into your folder."
+                    detail: "ReelBrief writes down your notes and saves matching screenshots (including before/after pairs) into your folder."
                 )
                 quickStepRow(
                     number: "3",
@@ -180,7 +180,7 @@ private struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     checklistRow(
                         title: "Screen Recording",
-                        subtitle: "Lets FeedbackRecorder capture your screen and pull out screenshots.",
+                        subtitle: "Lets ReelBrief capture your screen and pull out screenshots.",
                         isReady: viewModel.screenRecordingGranted,
                         statusText: viewModel.screenRecordingGranted ? "Allowed" : "Needed",
                         buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Allow Access"
@@ -193,7 +193,7 @@ private struct OnboardingView: View {
                     }
                     if !viewModel.screenRecordingGranted {
                         HStack(spacing: 8) {
-                            Text(viewModel.screenRecordingHint ?? "Drag FeedbackRecorder.app from Finder into Screen Recording, then toggle it on.")
+                            Text(viewModel.screenRecordingHint ?? "Drag ReelBrief.app from Finder into Screen Recording, then toggle it on.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -210,7 +210,7 @@ private struct OnboardingView: View {
                 // 2. Microphone
                 checklistRow(
                     title: "Microphone",
-                    subtitle: "Lets FeedbackRecorder hear your voice so it can write down what you say.",
+                    subtitle: "Lets ReelBrief hear your voice so it can write down what you say.",
                     isReady: viewModel.microphoneStatus == .authorized,
                     statusText: microphoneStatusLabel,
                     buttonTitle: viewModel.microphoneStatus == .authorized ? "Allowed" : "Allow Access",
@@ -235,7 +235,7 @@ private struct OnboardingView: View {
 
             // Footer
             HStack {
-                Text("Tip: After turning on Screen Recording in System Settings, macOS may ask to reopen FeedbackRecorder.")
+                Text("Tip: After turning on Screen Recording in System Settings, macOS may ask to reopen ReelBrief.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -382,7 +382,7 @@ final class OnboardingWindowController {
         if window == nil {
             let hostingController = NSHostingController(rootView: OnboardingView(viewModel: viewModel))
             let newWindow = NSWindow(contentViewController: hostingController)
-            newWindow.title = "FeedbackRecorder — Setup & How to Use"
+            newWindow.title = "ReelBrief — Setup & How to Use"
             newWindow.styleMask = [.titled, .closable, .miniaturizable]
             newWindow.isReleasedWhenClosed = false
             newWindow.center()

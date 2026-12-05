@@ -53,13 +53,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             self.state = .idle
             self.lastSummary = "Recording stopped: \(error.localizedDescription)"
             self.notifications.notify(
-                title: "FeedbackRecorder Error",
+                title: "ReelBrief Error",
                 body: error.localizedDescription
             )
         }
 
         updateStatusItemTitle()
-        statusItem.autosaveName = "FeedbackRecorderStatusItem"
+        statusItem.autosaveName = "ReelBriefStatusItem"
         if CGPreflightScreenCaptureAccess() {
             refreshDisplaysInBackground()
         }
@@ -94,7 +94,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 settings: settings,
                 onChooseProjectFolder: { [weak self] in
                     self?.presentProjectFolderPicker(
-                        message: "Choose the project folder where FeedbackRecorder will save feedback sessions (feedback/latest/FEEDBACK.md)."
+                        message: "Choose the folder where ReelBrief will save feedback notes and screenshots."
                     )
                 }
             )
@@ -130,7 +130,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case .idle:
             if let symbol = NSImage(
                 systemSymbolName: "record.circle",
-                accessibilityDescription: "FeedbackRecorder"
+                accessibilityDescription: "ReelBrief"
             ) {
                 symbol.isTemplate = true
                 button.image = symbol
@@ -139,18 +139,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 button.image = nil
                 button.title = "◉"
             }
-            button.toolTip = "FeedbackRecorder — Idle (\(HotKeyManager.defaultShortcutDisplay) to record)"
+            button.toolTip = "ReelBrief — Idle (\(HotKeyManager.defaultShortcutDisplay) to record)"
         case .recording(let startedAt):
             button.image = nil
             let elapsed = max(0, Int(Date().timeIntervalSince(startedAt)))
             let mins = elapsed / 60
             let secs = elapsed % 60
             button.title = String(format: "🔴 %02d:%02d", mins, secs)
-            button.toolTip = "FeedbackRecorder — Recording (\(HotKeyManager.defaultShortcutDisplay) to stop)"
+            button.toolTip = "ReelBrief — Recording (\(HotKeyManager.defaultShortcutDisplay) to stop)"
         case .processing(let status):
             button.image = nil
             button.title = "⏳ \(status)"
-            button.toolTip = "FeedbackRecorder — \(status)"
+            button.toolTip = "ReelBrief — \(status)"
         case .downloadingModel(let progress):
             button.image = nil
             let pct = Int((progress * 100.0).rounded())
@@ -465,7 +465,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(setupItem)
 
         let quitItem = NSMenuItem(
-            title: "Quit FeedbackRecorder",
+            title: "Quit ReelBrief",
             action: #selector(handleQuit),
             keyEquivalent: "q"
         )

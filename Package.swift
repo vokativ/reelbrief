@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "FeedbackRecorder",
+    name: "ReelBrief",
     platforms: [
         .macOS(.v15)
     ],
@@ -12,11 +12,11 @@ let package = Package(
             targets: ["FeedbackCore"]
         ),
         .executable(
-            name: "feedback-process",
+            name: "reelbrief-process",
             targets: ["feedback-process"]
         ),
         .executable(
-            name: "FeedbackRecorderApp",
+            name: "ReelBrief",
             targets: ["FeedbackRecorderApp"]
         )
     ],

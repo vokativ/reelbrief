@@ -147,7 +147,7 @@ final class RecordingPromptWindowController {
 
         let hostingController = NSHostingController(rootView: RecordingPromptView(viewModel: viewModel))
         let newWindow = NSWindow(contentViewController: hostingController)
-        newWindow.title = "FeedbackRecorder"
+        newWindow.title = "ReelBrief"
         newWindow.styleMask = [.titled, .closable]
         newWindow.isReleasedWhenClosed = false
         newWindow.level = .floating

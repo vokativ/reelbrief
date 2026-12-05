@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>FeedbackRecorder</string>
+    <string>ReelBrief</string>
     <key>CFBundleExecutable</key>
-    <string>FeedbackRecorderApp</string>
+    <string>ReelBrief</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.feedbackrecorder.app</string>
+    <string>com.reelbrief.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>FeedbackRecorder</string>
+    <string>ReelBrief</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -29,8 +29,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>FeedbackRecorder records your voice commentary while you demonstrate issues or feedback on screen so it can be transcribed locally.</string>
+    <string>ReelBrief records your voice while you talk through feedback on screen so it can write down your notes privately on your Mac.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>FeedbackRecorder captures your selected display so it can extract before-and-after screenshots aligned with your spoken feedback.</string>
+    <string>ReelBrief captures your selected display so it can save matching before-and-after screenshots alongside your spoken feedback.</string>
 </dict>
 </plist>

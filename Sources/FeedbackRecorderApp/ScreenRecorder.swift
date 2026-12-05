@@ -151,7 +151,7 @@ final class ScreenRecorder {
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let filename = "feedback-recording-\(formatter.string(from: Date())).mp4"
+        let filename = "reelbrief-recording-\(formatter.string(from: Date())).mp4"
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         try? FileManager.default.removeItem(at: outputURL)
 

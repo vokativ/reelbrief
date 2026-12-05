@@ -4,11 +4,11 @@ import Foundation
 func printUsage() {
     let usage = """
     Usage:
-      feedback-process <video.mp4> --project <dir> [options]
+      reelbrief-process <video.mp4> --project <dir> [options]
 
     Options:
       --project <dir>                 Target project directory (outputs to <dir>/feedback/YYYY-MM-DD_HH-mm-ss/)
-      --model <path>                  Path to Whisper GGML model (default: ~/Library/Application Support/FeedbackRecorder/models/ggml-base.en.bin)
+      --model <path>                  Path to Whisper GGML model (default: ~/Library/Application Support/ReelBrief/models/ggml-base.en.bin)
       --keep-video                    Do not delete the input video after processing
       --sensitivity <low|medium|high> Visual change sensitivity (default: medium)
       --download-model                Download default ggml-base.en.bin model if missing before processing
@@ -92,14 +92,18 @@ guard let projectPath else {
 
 let videoURL = URL(fileURLWithPath: (videoPath as NSString).expandingTildeInPath).standardizedFileURL
 let projectURL = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).standardizedFileURL
-let resolvedModelURL = modelPath.map {
+let explicitModelURL = modelPath.map {
     URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL
-} ?? ModelDownloader.defaultModelURL
+}
 
 do {
-    if autoDownloadModel && !ModelDownloader.isModelInstalled(at: resolvedModelURL) {
-        stderrPrint("[feedback-process] Downloading Whisper model to \(resolvedModelURL.path)...")
-        _ = try await ModelDownloader.ensureModelInstalled(at: resolvedModelURL)
+    let resolvedModelURL: URL
+    if autoDownloadModel && !ModelDownloader.isModelInstalled(at: explicitModelURL ?? ModelDownloader.defaultModelURL) {
+        let target = explicitModelURL ?? ModelDownloader.defaultModelURL
+        stderrPrint("[reelbrief-process] Downloading Whisper model to \(target.path)...")
+        resolvedModelURL = try await ModelDownloader.ensureModelInstalled(at: target)
+    } else {
+        resolvedModelURL = ModelDownloader.resolveModelURL(preferred: explicitModelURL)
     }
 
     let config = ProcessingConfig(
@@ -114,15 +118,15 @@ do {
     let result = try await processor.process(config: config) { stage in
         switch stage {
         case .extractingAudio:
-            stderrPrint("[feedback-process] Extracting 16kHz mono audio...")
+            stderrPrint("[reelbrief-process] Extracting 16kHz mono audio...")
         case .transcribing:
-            stderrPrint("[feedback-process] Transcribing locally with whisper-cli...")
+            stderrPrint("[reelbrief-process] Transcribing locally with whisper-cli...")
         case .analyzingFrames(let current, let total):
-            stderrPrint("[feedback-process] Analyzing frames for moment \(current)/\(total)...")
+            stderrPrint("[reelbrief-process] Analyzing frames for moment \(current)/\(total)...")
         case .writingReport:
-            stderrPrint("[feedback-process] Writing FEEDBACK.md, transcript.md, session.json...")
+            stderrPrint("[reelbrief-process] Writing FEEDBACK.md, transcript.md, session.json...")
         case .cleaningUp:
-            stderrPrint("[feedback-process] Finalizing...")
+            stderrPrint("[reelbrief-process] Finalizing...")
         }
     }
 
