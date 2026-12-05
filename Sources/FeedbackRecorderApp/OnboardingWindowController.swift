@@ -11,29 +11,38 @@ import SwiftUI
 final class OnboardingViewModel {
     private let settings: AppSettings
     private let onChooseProjectFolder: () -> URL?
-    private let onMoveWindowToSide: () -> Void
+    private let onChooseVideoFolder: () -> Void
     private let onDone: () -> Void
 
     var screenRecordingGranted: Bool = false
     var screenRecordingHint: String?
     var microphoneStatus: AVAuthorizationStatus = .notDetermined
+    var selectedMode: RecordingMode = .feedbackOnly
     var targetProjectURL: URL?
+    var videoOnlyDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Movies/ReelBrief", isDirectory: true)
+
+    var isSaveLocationReady: Bool {
+        selectedMode == .videoOnly || targetProjectURL != nil
+    }
+
+    var isMicrophoneReady: Bool {
+        !settings.captureMic || microphoneStatus == .authorized
+    }
 
     var allReady: Bool {
-        screenRecordingGranted
-            && microphoneStatus == .authorized
-            && targetProjectURL != nil
+        screenRecordingGranted && isMicrophoneReady && isSaveLocationReady
     }
 
     init(
         settings: AppSettings,
         onChooseProjectFolder: @escaping () -> URL?,
-        onMoveWindowToSide: @escaping () -> Void,
+        onChooseVideoFolder: @escaping () -> Void,
         onDone: @escaping () -> Void
     ) {
         self.settings = settings
         self.onChooseProjectFolder = onChooseProjectFolder
-        self.onMoveWindowToSide = onMoveWindowToSide
+        self.onChooseVideoFolder = onChooseVideoFolder
         self.onDone = onDone
         refreshStatus()
     }
@@ -44,22 +53,27 @@ final class OnboardingViewModel {
             screenRecordingHint = nil
         }
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        selectedMode = settings.lastRecordingMode
         targetProjectURL = settings.targetProjectURL
+        videoOnlyDirectory = settings.videoOnlyOutputDirectory
+    }
+
+    func selectMode(_ mode: RecordingMode) {
+        settings.lastRecordingMode = mode
+        refreshStatus()
     }
 
     func requestScreenRecording() {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                // Call SCShareableContent cleanly without racing CGRequestScreenCaptureAccess()
-                // or hijacking focus with System Settings while macOS presents the TCC prompt.
                 _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 self.screenRecordingGranted = true
                 self.screenRecordingHint = nil
             } catch {
                 self.screenRecordingGranted = CGPreflightScreenCaptureAccess()
                 if !self.screenRecordingGranted {
-                    self.screenRecordingHint = "Drag ReelBrief.app from Finder into Screen Recording, then toggle it on."
+                    self.screenRecordingHint = "If ReelBrief isn't listed, click + in Settings or drag the app from Finder."
                 }
             }
             self.refreshStatus()
@@ -72,17 +86,9 @@ final class OnboardingViewModel {
         }
     }
 
-    func openSettingsAndRevealApp() {
-        // Move our own onboarding window to the right edge so it stays out of the way
-        // without controlling other apps (zero Automation permissions required).
-        onMoveWindowToSide()
-
+    func revealAppInFinder() {
         let appURL = Bundle.main.bundleURL
         NSWorkspace.shared.activateFileViewerSelecting([appURL])
-
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
     }
 
     func requestMicrophone() {
@@ -103,8 +109,12 @@ final class OnboardingViewModel {
         }
     }
 
-    func chooseProjectFolder() {
-        _ = onChooseProjectFolder()
+    func chooseSaveFolder() {
+        if selectedMode == .videoOnly {
+            onChooseVideoFolder()
+        } else {
+            _ = onChooseProjectFolder()
+        }
         refreshStatus()
     }
 
@@ -112,13 +122,21 @@ final class OnboardingViewModel {
         settings.hasCompletedOnboarding = true
         onDone()
     }
+
+    func abbreviateHome(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
 }
 
 private struct OnboardingView: View {
     @Bindable var viewModel: OnboardingViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             // Header with vintage cameraman app icon
             HStack(spacing: 14) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
@@ -164,10 +182,10 @@ private struct OnboardingView: View {
 
             Divider()
 
-            // Interactive Setup Checklist
+            // Setup Checklist
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Setup Checklist")
+                    Text("1. Permissions")
                         .font(.headline)
                     Spacer()
                     Button("Refresh Status") {
@@ -176,14 +194,14 @@ private struct OnboardingView: View {
                     .controlSize(.small)
                 }
 
-                // 1. Screen Recording
+                // Screen Recording
                 VStack(alignment: .leading, spacing: 6) {
                     checklistRow(
                         title: "Screen Recording",
                         subtitle: "Lets ReelBrief capture your screen and pull out screenshots.",
                         isReady: viewModel.screenRecordingGranted,
                         statusText: viewModel.screenRecordingGranted ? "Allowed" : "Needed",
-                        buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Allow Access"
+                        buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Grant Access"
                     ) {
                         if viewModel.screenRecordingGranted {
                             viewModel.openScreenRecordingSettings()
@@ -191,15 +209,20 @@ private struct OnboardingView: View {
                             viewModel.requestScreenRecording()
                         }
                     }
+
                     if !viewModel.screenRecordingGranted {
                         HStack(spacing: 8) {
-                            Text(viewModel.screenRecordingHint ?? "Drag ReelBrief.app from Finder into Screen Recording, then toggle it on.")
+                            Text(viewModel.screenRecordingHint ?? "If ReelBrief isn't listed, click + in Settings or drag the app from Finder.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
-                            Button("Open Settings & Reveal App") {
-                                viewModel.openSettingsAndRevealApp()
+                            Button("Open Settings") {
+                                viewModel.openScreenRecordingSettings()
+                            }
+                            .controlSize(.mini)
+                            Button("Show App in Finder") {
+                                viewModel.revealAppInFinder()
                             }
                             .controlSize(.mini)
                         }
@@ -207,7 +230,7 @@ private struct OnboardingView: View {
                     }
                 }
 
-                // 2. Microphone
+                // Microphone
                 checklistRow(
                     title: "Microphone",
                     subtitle: "Lets ReelBrief hear your voice so it can write down what you say.",
@@ -218,17 +241,57 @@ private struct OnboardingView: View {
                 ) {
                     viewModel.requestMicrophone()
                 }
+            }
 
-                // 3. Save Folder
-                checklistRow(
-                    title: "Save Folder",
-                    subtitle: projectSubtitle,
-                    isReady: viewModel.targetProjectURL != nil,
-                    statusText: viewModel.targetProjectURL != nil ? "Selected" : "Not Set",
-                    buttonTitle: viewModel.targetProjectURL != nil ? "Change..." : "Choose Folder..."
-                ) {
-                    viewModel.chooseProjectFolder()
+            // 2. Unified Default Mode & Save Location Card
+            VStack(alignment: .leading, spacing: 10) {
+                Text("2. Default Mode & Save Location")
+                    .font(.headline)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        setupModePill(.feedbackOnly, title: "Feedback", subtitle: "Notes + shots", icon: "doc.text.image")
+                        setupModePill(.feedbackAndVideo, title: "+ Video", subtitle: "Notes, shots & .mp4", icon: "film.stack")
+                        setupModePill(.videoOnly, title: "Video Only", subtitle: "Just save a video", icon: "video.fill")
+                    }
+
+                    Divider()
+
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: viewModel.isSaveLocationReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(viewModel.isSaveLocationReady ? .green : .orange)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(viewModel.selectedMode == .videoOnly ? "Videos Folder" : "Project Folder")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(viewModel.isSaveLocationReady ? "Ready" : "Not Chosen")
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((viewModel.isSaveLocationReady ? Color.green : Color.orange).opacity(0.15))
+                                    .foregroundStyle(viewModel.isSaveLocationReady ? .green : .orange)
+                                    .clipShape(Capsule())
+                            }
+                            Text(saveLocationDescription)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Button(saveLocationButtonTitle) {
+                            viewModel.chooseSaveFolder()
+                        }
+                        .controlSize(.small)
+                    }
                 }
+                .padding(12)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
             Spacer(minLength: 0)
@@ -248,25 +311,7 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 580, height: 590)
-    }
-
-    private func storyCard(icon: String, tint: Color, title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(tint)
-            Text(title)
-                .font(.caption.weight(.bold))
-            Text(detail)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .frame(width: 600, height: 660)
     }
 
     private var microphoneStatusLabel: String {
@@ -282,11 +327,70 @@ private struct OnboardingView: View {
         }
     }
 
-    private var projectSubtitle: String {
-        if let url = viewModel.targetProjectURL {
-            return "Saving feedback notes and screenshots to \(url.path)"
+    private var saveLocationDescription: String {
+        if viewModel.selectedMode == .videoOnly {
+            return viewModel.abbreviateHome(viewModel.videoOnlyDirectory.path)
         }
-        return "Choose the project folder where your feedback notes and screenshots should be saved."
+        if let url = viewModel.targetProjectURL {
+            return viewModel.abbreviateHome(url.path)
+        }
+        return "Not chosen yet — pick the folder for your feedback notes & screenshots."
+    }
+
+    private var saveLocationButtonTitle: String {
+        if viewModel.selectedMode == .videoOnly {
+            return "Change Folder..."
+        }
+        return viewModel.targetProjectURL != nil ? "Change Folder..." : "Choose Folder..."
+    }
+
+    private func storyCard(icon: String, tint: Color, title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.caption.weight(.bold))
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func setupModePill(_ mode: RecordingMode, title: String, subtitle: String, icon: String) -> some View {
+        let isSelected = viewModel.selectedMode == mode
+        return Button {
+            viewModel.selectMode(mode)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.caption)
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(isSelected ? Color.accentColor.opacity(0.9) : Color.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func checklistRow(
@@ -336,6 +440,7 @@ private struct OnboardingView: View {
 @MainActor
 final class OnboardingWindowController {
     private let viewModel: OnboardingViewModel
+    private let onDidClose: (() -> Void)?
     private var window: NSWindow?
     private var keyObserver: NSObjectProtocol?
     private var closeObserver: NSObjectProtocol?
@@ -343,52 +448,30 @@ final class OnboardingWindowController {
 
     init(
         settings: AppSettings,
-        onChooseProjectFolder: @escaping () -> URL?
+        onChooseProjectFolder: @escaping () -> URL?,
+        onChooseVideoFolder: @escaping () -> Void,
+        onDidClose: (() -> Void)? = nil
     ) {
+        self.onDidClose = onDidClose
         var closeWindow: (() -> Void)?
-        var moveWindowToSide: (() -> Void)?
         self.viewModel = OnboardingViewModel(
             settings: settings,
             onChooseProjectFolder: onChooseProjectFolder,
-            onMoveWindowToSide: {
-                moveWindowToSide?()
-            },
+            onChooseVideoFolder: onChooseVideoFolder,
             onDone: {
                 closeWindow?()
             }
         )
         closeWindow = { [weak self] in
-            self?.stopPolling()
             self?.window?.close()
         }
-        moveWindowToSide = { [weak self] in
-            self?.positionWindowToRightEdge()
-        }
-    }
-
-    private func positionWindowToRightEdge() {
-        guard let window, let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first else {
-            return
-        }
-        let visible = screen.visibleFrame
-        let margin: CGFloat = 24
-        var frame = window.frame
-        frame.origin.x = max(visible.minX + margin, visible.maxX - frame.width - margin)
-        frame.origin.y = max(visible.minY + margin, visible.maxY - frame.height - margin)
-        window.setFrame(frame, display: true, animate: true)
-    }
-
-    private func updateWindowLevel() {
-        window?.level = viewModel.allReady ? .normal : .floating
     }
 
     private func startPolling() {
         stopPolling()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.viewModel.refreshStatus()
-                self.updateWindowLevel()
+                self?.viewModel.refreshStatus()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -408,6 +491,7 @@ final class OnboardingWindowController {
             let newWindow = NSWindow(contentViewController: hostingController)
             newWindow.title = "ReelBrief — Setup & How to Use"
             newWindow.styleMask = [.titled, .closable, .miniaturizable]
+            newWindow.level = .normal
             newWindow.isReleasedWhenClosed = false
             newWindow.hidesOnDeactivate = false
             newWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -421,7 +505,6 @@ final class OnboardingWindowController {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.viewModel.refreshStatus()
-                    self?.updateWindowLevel()
                 }
             }
 
@@ -432,11 +515,14 @@ final class OnboardingWindowController {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.stopPolling()
+                    NSApp.setActivationPolicy(.accessory)
+                    self?.onDidClose?()
                 }
             }
         }
 
-        updateWindowLevel()
+        // Show ReelBrief's vintage cameraman icon in the Dock & Cmd+Tab while Setup is open
+        NSApp.setActivationPolicy(.regular)
         startPolling()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

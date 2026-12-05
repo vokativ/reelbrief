@@ -118,6 +118,12 @@ final class MenuBarController: NSObject {
                     self?.presentProjectFolderPicker(
                         message: "Pick the folder where ReelBrief saves your notes and screenshots."
                     )
+                },
+                onChooseVideoFolder: { [weak self] in
+                    self?.presentVideoOnlyFolderPicker()
+                },
+                onDidClose: { [weak self] in
+                    self?.syncPopoverModel()
                 }
             )
         }
