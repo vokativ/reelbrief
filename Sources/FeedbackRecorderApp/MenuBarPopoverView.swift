@@ -21,13 +21,17 @@ final class PopoverViewModel {
     var captureSystemAudio: Bool = true
     var askBeforeRecording: Bool = false
     var sensitivity: DiffSensitivity = .medium
-    var targetProjectURL: URL?
+    var effectiveProjectURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/ReelBrief", isDirectory: true)
+    var isUsingDefaultProjectFolder: Bool = true
     var videoOnlyDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Movies/ReelBrief", isDirectory: true)
+    var isUsingDefaultVideoFolder: Bool = true
     var latestFeedbackExists: Bool = false
     var latestVideoExists: Bool = false
     var lastSummary: String?
     var screenRecordingGranted: Bool = true
+    var microphoneGranted: Bool = true
     var voiceModelInstalled: Bool = true
     var justCopiedPrompt: Bool = false
 
@@ -70,18 +74,43 @@ final class PopoverViewModel {
         return false
     }
 
+    var needsScreenRecording: Bool {
+        !screenRecordingGranted && selectedMobileDevice == nil
+    }
+
+    var needsMicPermission: Bool {
+        captureMic && !microphoneGranted
+    }
+
+    var missingPermissionsText: String? {
+        switch (needsScreenRecording, needsMicPermission) {
+        case (true, true):
+            return "Needs Screen Recording & Microphone"
+        case (true, false):
+            return "Needs Screen Recording access"
+        case (false, true):
+            return "Needs Microphone access"
+        case (false, false):
+            return nil
+        }
+    }
+
     var activeSaveFolderName: String {
         if selectedMode == .videoOnly {
-            return videoOnlyDirectory.lastPathComponent
+            return isUsingDefaultVideoFolder
+                ? "Movies/ReelBrief"
+                : videoOnlyDirectory.lastPathComponent
         }
-        return targetProjectURL?.lastPathComponent ?? "Choose folder..."
+        return isUsingDefaultProjectFolder
+            ? "Documents/ReelBrief"
+            : effectiveProjectURL.lastPathComponent
     }
 
     var activeSaveFolderPath: String {
         if selectedMode == .videoOnly {
             return videoOnlyDirectory.path
         }
-        return targetProjectURL?.path ?? "Pick where notes and screenshots are saved"
+        return effectiveProjectURL.path
     }
 
     var showLatestCard: Bool {
@@ -111,28 +140,6 @@ struct MenuBarPopoverView: View {
                 statusBadge
             }
 
-            // Permission nudge (only when Desktop mode needs Screen Recording)
-            if !model.screenRecordingGranted && model.selectedMobileDevice == nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.caption)
-                    Text("Allow Screen Recording to capture your screen.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Setup") {
-                        model.onShowOnboarding?()
-                    }
-                    .controlSize(.mini)
-                    .layoutPriority(1)
-                }
-                .padding(8)
-                .background(Color.orange.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-
             // 2. Three Clean Inline Mode Pills
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
@@ -145,6 +152,37 @@ struct MenuBarPopoverView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 2)
+            }
+
+            // Missing-Setup Banner (clickable right above Start Recording)
+            if let missing = model.missingPermissionsText {
+                Button {
+                    model.onShowOnboarding?()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text("\(missing) — Open Setup")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
             }
 
             // 3. Big Hero CTA Button
@@ -176,17 +214,22 @@ struct MenuBarPopoverView: View {
 
                 audioChip(
                     title: "Mic",
-                    icon: model.captureMic ? "mic.fill" : "mic.slash.fill",
-                    isOn: model.captureMic
+                    icon: model.needsMicPermission
+                        ? "exclamationmark.triangle.fill"
+                        : (model.captureMic ? "mic.fill" : "mic.slash.fill"),
+                    isOn: model.captureMic,
+                    isWarning: model.needsMicPermission
                 ) {
                     model.onToggleMic?()
                 }
                 .layoutPriority(1)
+                .help(model.needsMicPermission ? "Microphone permission needed — click Open Setup" : "Toggle microphone")
 
                 audioChip(
                     title: "System",
                     icon: model.captureSystemAudio ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                    isOn: model.captureSystemAudio
+                    isOn: model.captureSystemAudio,
+                    isWarning: false
                 ) {
                     model.onToggleSystemAudio?()
                 }
@@ -202,24 +245,22 @@ struct MenuBarPopoverView: View {
                         .lineLimit(1)
 
                     HStack(spacing: 8) {
-                        if model.targetProjectURL != nil {
-                            Button {
-                                model.onCopyPrompt?()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: model.justCopiedPrompt ? "checkmark" : "doc.on.doc")
-                                        .font(.caption2)
-                                    Text(model.justCopiedPrompt ? "Copied!" : "Copy AI Prompt")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .background(model.justCopiedPrompt ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.14))
-                                .foregroundStyle(model.justCopiedPrompt ? Color.green : Color.accentColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        Button {
+                            model.onCopyPrompt?()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: model.justCopiedPrompt ? "checkmark" : "doc.on.doc")
+                                    .font(.caption2)
+                                Text(model.justCopiedPrompt ? "Copied!" : "Copy AI Prompt")
+                                    .font(.caption.weight(.semibold))
                             }
-                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(model.justCopiedPrompt ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.14))
+                            .foregroundStyle(model.justCopiedPrompt ? Color.green : Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
+                        .buttonStyle(.plain)
 
                         if model.latestFeedbackExists {
                             Button {
@@ -430,7 +471,11 @@ struct MenuBarPopoverView: View {
     private var statusBadge: some View {
         switch model.status {
         case .ready:
-            badgePill("Ready", color: .green)
+            if model.missingPermissionsText != nil {
+                badgePill("Setup Needed", color: .orange)
+            } else {
+                badgePill("Ready", color: .green)
+            }
         case .recording(let elapsed):
             badgePill("REC \(elapsed)", color: .red)
         case .processing:
@@ -551,8 +596,10 @@ struct MenuBarPopoverView: View {
         .disabled(model.isRecording || model.isBusy)
     }
 
-    private func audioChip(title: String, icon: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func audioChip(title: String, icon: String, isOn: Bool, isWarning: Bool, action: @escaping () -> Void) -> some View {
+        let fg: Color = isWarning ? .orange : (isOn ? .accentColor : .secondary)
+        let bg: Color = isWarning ? Color.orange.opacity(0.16) : (isOn ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+        return Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.caption2)
@@ -561,8 +608,8 @@ struct MenuBarPopoverView: View {
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 5)
-            .background(isOn ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
-            .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+            .background(bg)
+            .foregroundStyle(fg)
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)

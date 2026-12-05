@@ -52,6 +52,7 @@ final class AppSettings {
         static let keepRawVideo = "keepRawVideo"
         static let sensitivity = "sensitivity"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let wasInSetupBeforeQuit = "wasInSetupBeforeQuit"
         static let askBeforeRecording = "askBeforeRecording"
         static let lastRecordingMode = "lastRecordingMode"
         static let videoOnlyOutputPath = "videoOnlyOutputPath"
@@ -69,6 +70,7 @@ final class AppSettings {
             Keys.keepRawVideo: false,
             Keys.sensitivity: DiffSensitivity.medium.rawValue,
             Keys.hasCompletedOnboarding: false,
+            Keys.wasInSetupBeforeQuit: false,
             Keys.askBeforeRecording: false,
             Keys.lastRecordingMode: RecordingMode.feedbackOnly.rawValue
         ])
@@ -77,6 +79,11 @@ final class AppSettings {
     var hasCompletedOnboarding: Bool {
         get { defaults.bool(forKey: Keys.hasCompletedOnboarding) }
         set { defaults.set(newValue, forKey: Keys.hasCompletedOnboarding) }
+    }
+
+    var wasInSetupBeforeQuit: Bool {
+        get { defaults.bool(forKey: Keys.wasInSetupBeforeQuit) }
+        set { defaults.set(newValue, forKey: Keys.wasInSetupBeforeQuit) }
     }
 
     var askBeforeRecording: Bool {
@@ -100,6 +107,27 @@ final class AppSettings {
                 defaults.set(false, forKey: Keys.keepRawVideo)
             }
         }
+    }
+
+    var defaultFeedbackDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents", isDirectory: true)
+            .appendingPathComponent("ReelBrief", isDirectory: true)
+    }
+
+    var effectiveProjectURL: URL {
+        targetProjectURL ?? defaultFeedbackDirectory
+    }
+
+    var isUsingDefaultProjectFolder: Bool {
+        targetProjectURL == nil
+    }
+
+    var isUsingDefaultVideoFolder: Bool {
+        guard let path = defaults.string(forKey: Keys.videoOnlyOutputPath), !path.isEmpty else {
+            return true
+        }
+        return false
     }
 
     var videoOnlyOutputDirectory: URL {

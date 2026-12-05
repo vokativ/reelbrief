@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreGraphics
 import FeedbackCore
 import Foundation
@@ -105,7 +106,10 @@ final class MenuBarController: NSObject {
     }
 
     func showOnboardingIfNeeded() {
-        guard !settings.hasCompletedOnboarding else { return }
+        let shouldShow = settings.wasInSetupBeforeQuit
+            || !settings.hasCompletedOnboarding
+            || !CGPreflightScreenCaptureAccess()
+        guard shouldShow else { return }
         showOnboarding()
     }
 
@@ -264,24 +268,23 @@ final class MenuBarController: NSObject {
         popoverModel.captureSystemAudio = settings.captureSystemAudio
         popoverModel.askBeforeRecording = settings.askBeforeRecording
         popoverModel.sensitivity = settings.sensitivity
-        popoverModel.targetProjectURL = settings.targetProjectURL
+        popoverModel.effectiveProjectURL = settings.effectiveProjectURL
+        popoverModel.isUsingDefaultProjectFolder = settings.isUsingDefaultProjectFolder
         popoverModel.videoOnlyDirectory = settings.videoOnlyOutputDirectory
+        popoverModel.isUsingDefaultVideoFolder = settings.isUsingDefaultVideoFolder
         popoverModel.lastSummary = lastSummary
         popoverModel.screenRecordingGranted = CGPreflightScreenCaptureAccess()
+        popoverModel.microphoneGranted = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         popoverModel.voiceModelInstalled = ModelDownloader.isModelInstalled()
         popoverModel.displays = cachedDisplays
         popoverModel.selectedDisplayID = settings.selectedDisplayID
         popoverModel.mobileDevices = cachedMobileDevices
         popoverModel.selectedMobileDevice = selectedMobileDevice
 
-        if let projectURL = settings.targetProjectURL {
-            let latestURL = projectURL
-                .appendingPathComponent("feedback", isDirectory: true)
-                .appendingPathComponent("latest", isDirectory: true)
-            popoverModel.latestFeedbackExists = FileManager.default.fileExists(atPath: latestURL.path)
-        } else {
-            popoverModel.latestFeedbackExists = false
-        }
+        let latestURL = settings.effectiveProjectURL
+            .appendingPathComponent("feedback", isDirectory: true)
+            .appendingPathComponent("latest", isDirectory: true)
+        popoverModel.latestFeedbackExists = FileManager.default.fileExists(atPath: latestURL.path)
 
         if let latestVideo = settings.latestVideoURL {
             popoverModel.latestVideoExists = FileManager.default.fileExists(atPath: latestVideo.path)
@@ -354,11 +357,6 @@ final class MenuBarController: NSObject {
     }
 
     private func beginRecording(mode: RecordingMode, source: CaptureSource) {
-        if mode != .videoOnly && settings.targetProjectURL == nil {
-            showOnboarding()
-            return
-        }
-
         activeRecordingMode = mode
         activeCaptureSource = source
 
@@ -460,13 +458,8 @@ final class MenuBarController: NSObject {
                 return
             }
 
-            guard let projectURL = self.settings.targetProjectURL ?? self.presentProjectFolderPicker(
-                message: "Pick a folder to save this feedback session."
-            ) else {
-                self.state = .idle
-                self.lastSummary = "Canceled: no folder picked"
-                return
-            }
+            let projectURL = self.settings.effectiveProjectURL
+            try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
 
             if !ModelDownloader.isModelInstalled() {
                 self.state = .downloadingModel(progress: 0)
@@ -663,7 +656,7 @@ final class MenuBarController: NSObject {
     }
 
     private func copyAgentPrompt() {
-        guard let projectURL = settings.targetProjectURL else { return }
+        let projectURL = settings.effectiveProjectURL
         let prompt = SessionProcessor.agentPrompt(for: projectURL)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -677,7 +670,7 @@ final class MenuBarController: NSObject {
     }
 
     private func openLatestFeedback() {
-        guard let projectURL = settings.targetProjectURL else { return }
+        let projectURL = settings.effectiveProjectURL
         let latestURL = projectURL
             .appendingPathComponent("feedback", isDirectory: true)
             .appendingPathComponent("latest", isDirectory: true)

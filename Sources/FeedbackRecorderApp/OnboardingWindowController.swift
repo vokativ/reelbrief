@@ -17,11 +17,15 @@ final class OnboardingViewModel {
     var microphoneStatus: AVAuthorizationStatus = .notDetermined
     var selectedMode: RecordingMode = .feedbackOnly
     var targetProjectURL: URL?
+    var effectiveProjectURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/ReelBrief", isDirectory: true)
+    var isUsingDefaultProjectFolder: Bool = true
+    var isUsingDefaultVideoFolder: Bool = true
     var videoOnlyDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Movies/ReelBrief", isDirectory: true)
 
     var isSaveLocationReady: Bool {
-        selectedMode == .videoOnly || targetProjectURL != nil
+        true
     }
 
     var isMicrophoneReady: Bool {
@@ -50,6 +54,9 @@ final class OnboardingViewModel {
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         selectedMode = settings.lastRecordingMode
         targetProjectURL = settings.targetProjectURL
+        effectiveProjectURL = settings.effectiveProjectURL
+        isUsingDefaultProjectFolder = settings.isUsingDefaultProjectFolder
+        isUsingDefaultVideoFolder = settings.isUsingDefaultVideoFolder
         videoOnlyDirectory = settings.videoOnlyOutputDirectory
     }
 
@@ -104,6 +111,7 @@ final class OnboardingViewModel {
 
     func completeOnboarding() {
         settings.hasCompletedOnboarding = true
+        settings.wasInSetupBeforeQuit = false
         onDone()
     }
 
@@ -263,14 +271,14 @@ private struct OnboardingView: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(viewModel.selectedMode == .videoOnly ? "Videos Folder" : "Project Folder")
+                                Text(viewModel.selectedMode == .videoOnly ? "Videos Folder" : "Save Folder")
                                     .font(.subheadline.weight(.semibold))
-                                Text(viewModel.isSaveLocationReady ? "Ready" : "Not Chosen")
+                                Text("Ready")
                                     .font(.caption2.weight(.medium))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background((viewModel.isSaveLocationReady ? Color.green : Color.orange).opacity(0.15))
-                                    .foregroundStyle(viewModel.isSaveLocationReady ? .green : .orange)
+                                    .background(Color.green.opacity(0.15))
+                                    .foregroundStyle(.green)
                                     .clipShape(Capsule())
                             }
                             Text(saveLocationDescription)
@@ -278,6 +286,11 @@ private struct OnboardingView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if isUsingDefaultForCurrentMode {
+                                Text("Saves here by default. Pick your project folder anytime.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
 
                         Spacer(minLength: 8)
@@ -326,21 +339,26 @@ private struct OnboardingView: View {
         }
     }
 
+    private var isUsingDefaultForCurrentMode: Bool {
+        viewModel.selectedMode == .videoOnly
+            ? viewModel.isUsingDefaultVideoFolder
+            : viewModel.isUsingDefaultProjectFolder
+    }
+
     private var saveLocationDescription: String {
         if viewModel.selectedMode == .videoOnly {
-            return viewModel.abbreviateHome(viewModel.videoOnlyDirectory.path)
+            let base = viewModel.abbreviateHome(viewModel.videoOnlyDirectory.path)
+            return viewModel.isUsingDefaultVideoFolder ? "\(base) (Default)" : base
         }
-        if let url = viewModel.targetProjectURL {
-            return viewModel.abbreviateHome(url.path)
-        }
-        return "Not chosen yet — pick the folder for your feedback notes & screenshots."
+        let base = viewModel.abbreviateHome(viewModel.effectiveProjectURL.path)
+        return viewModel.isUsingDefaultProjectFolder ? "\(base) (Default)" : base
     }
 
     private var saveLocationButtonTitle: String {
         if viewModel.selectedMode == .videoOnly {
             return "Change Folder..."
         }
-        return viewModel.targetProjectURL != nil ? "Change Folder..." : "Choose Folder..."
+        return viewModel.isUsingDefaultProjectFolder ? "Choose Project Folder..." : "Change Folder..."
     }
 
     private func storyCard(icon: String, tint: Color, title: String, detail: String) -> some View {
@@ -697,6 +715,7 @@ private struct ScreenRecordingDragAnimationView: View {
 
 @MainActor
 final class OnboardingWindowController {
+    private let settings: AppSettings
     private let viewModel: OnboardingViewModel
     private let onDidClose: (() -> Void)?
     private var window: NSWindow?
@@ -710,6 +729,7 @@ final class OnboardingWindowController {
         onChooseVideoFolder: @escaping () -> Void,
         onDidClose: (() -> Void)? = nil
     ) {
+        self.settings = settings
         self.onDidClose = onDidClose
         var closeWindow: (() -> Void)?
         self.viewModel = OnboardingViewModel(
@@ -772,12 +792,17 @@ final class OnboardingWindowController {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.settings.wasInSetupBeforeQuit = false
                     self?.stopPolling()
                     NSApp.setActivationPolicy(.accessory)
                     self?.onDidClose?()
                 }
             }
         }
+
+        // Persist that the user is actively in Setup so macOS "Quit & Reopen"
+        // restores the Setup window cleanly upon relaunch.
+        settings.wasInSetupBeforeQuit = true
 
         // Show ReelBrief's vintage cameraman icon in the Dock & Cmd+Tab while Setup is open
         NSApp.setActivationPolicy(.regular)

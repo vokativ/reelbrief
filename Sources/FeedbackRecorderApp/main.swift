@@ -35,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         hotKeyManager.unregister()
     }
