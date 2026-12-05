@@ -155,7 +155,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             button.image = nil
             let pct = Int((progress * 100.0).rounded())
             button.title = "⏳ Model \(pct)%"
-            button.toolTip = "Downloading Whisper model (ggml-base.en.bin)..."
+            button.toolTip = "Downloading voice transcription model..."
         }
     }
 
@@ -164,7 +164,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         if !CGPreflightScreenCaptureAccess() {
             let permItem = NSMenuItem(
-                title: "⚠️ Grant Screen Recording Permission...",
+                title: "⚠️ Allow Screen Recording...",
                 action: #selector(handleOpenScreenRecordingSettings),
                 keyEquivalent: ""
             )
@@ -195,7 +195,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             toggleItem.isEnabled = false
         case .downloadingModel(let progress):
             let pct = Int((progress * 100.0).rounded())
-            toggleItem = NSMenuItem(title: "⏳ Downloading Whisper Model (\(pct)%)", action: nil, keyEquivalent: "")
+            toggleItem = NSMenuItem(title: "⏳ Downloading Voice Model (\(pct)%)", action: nil, keyEquivalent: "")
             toggleItem.isEnabled = false
         }
         menu.addItem(toggleItem)
@@ -208,11 +208,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 2. Target Project Folder
+        // 2. Save Folder (Project Folder)
         let projectURL = settings.targetProjectURL
         let projectMenu = NSMenu()
         let chooseItem = NSMenuItem(
-            title: "Choose Project Folder...",
+            title: "Choose Save Folder...",
             action: #selector(handleChooseProjectFolder),
             keyEquivalent: ""
         )
@@ -236,13 +236,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             }
         }
 
-        let projectTitle = projectURL.map { "Project: \($0.lastPathComponent)" } ?? "Project: Not Set (Choose...)"
+        let projectTitle = projectURL.map { "Save Folder: \($0.lastPathComponent)" } ?? "Save Folder: Not Set (Choose...)"
         let projectRootItem = NSMenuItem(
             title: projectTitle,
             action: nil,
             keyEquivalent: ""
         )
-        projectRootItem.toolTip = projectURL?.path ?? "No target project folder selected yet"
+        projectRootItem.toolTip = projectURL?.path ?? "No save folder selected yet"
         projectRootItem.submenu = projectMenu
         menu.addItem(projectRootItem)
 
@@ -326,7 +326,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         let videoDirURL = settings.videoOnlyOutputDirectory
         let videoFolderItem = NSMenuItem(
-            title: "Video Only Folder: \(videoDirURL.lastPathComponent)...",
+            title: "Videos Folder: \(videoDirURL.lastPathComponent)...",
             action: #selector(handleChooseVideoOnlyFolder),
             keyEquivalent: ""
         )
@@ -337,7 +337,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let micItem = NSMenuItem(
-            title: "Capture Microphone",
+            title: "Record Microphone",
             action: #selector(handleToggleMic),
             keyEquivalent: ""
         )
@@ -346,7 +346,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(micItem)
 
         let sysAudioItem = NSMenuItem(
-            title: "Capture System Audio",
+            title: "Record Computer Audio",
             action: #selector(handleToggleSystemAudio),
             keyEquivalent: ""
         )
@@ -355,7 +355,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(sysAudioItem)
 
         let keepVideoItem = NSMenuItem(
-            title: "Keep Raw .mp4",
+            title: "Keep Full Video (.mp4)",
             action: #selector(handleToggleKeepRawVideo),
             keyEquivalent: ""
         )
@@ -376,7 +376,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             sensitivityMenu.addItem(item)
         }
         let sensitivityRootItem = NSMenuItem(
-            title: "Visual Diff Sensitivity: \(settings.sensitivity.displayName)",
+            title: "Screenshot Change Sensitivity: \(settings.sensitivity.displayName)",
             action: nil,
             keyEquivalent: ""
         )
@@ -406,7 +406,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(openLatestItem)
 
         let copyPromptItem = NSMenuItem(
-            title: "Copy Agent Prompt",
+            title: "Copy AI Assistant Prompt",
             action: #selector(handleCopyAgentPrompt),
             keyEquivalent: ""
         )
@@ -431,10 +431,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 6. Whisper Model Status / Download
+        // 6. Voice Transcription Model Status / Download
         if ModelDownloader.isModelInstalled() {
             let modelReadyItem = NSMenuItem(
-                title: "✓ Whisper Model Ready (\(ModelDownloader.defaultModelName))",
+                title: "✓ Voice Transcription Ready",
                 action: nil,
                 keyEquivalent: ""
             )
@@ -442,7 +442,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(modelReadyItem)
         } else {
             let downloadItem = NSMenuItem(
-                title: "Download Whisper Model (\(ModelDownloader.defaultModelName))",
+                title: "Download Voice Transcription Model (~148 MB)",
                 action: #selector(handleDownloadModel),
                 keyEquivalent: ""
             )
@@ -651,15 +651,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                     let label: String
                     switch stage {
                     case .extractingAudio:
-                        label = "Extracting audio..."
+                        label = "Preparing audio..."
                     case .transcribing:
-                        label = "Transcribing..."
+                        label = "Writing down speech..."
                     case .analyzingFrames(let current, let total):
-                        label = "Frames \(current)/\(total)..."
+                        label = "Screenshots \(current)/\(total)..."
                     case .writingReport:
-                        label = "Writing report..."
+                        label = "Saving notes..."
                     case .cleaningUp:
-                        label = "Cleaning up..."
+                        label = "Finishing up..."
                     }
                     Task { @MainActor [weak self] in
                         self?.state = .processing(status: label)
@@ -841,8 +841,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         pasteboard.clearContents()
         pasteboard.setString(prompt, forType: .string)
         notifications.notify(
-            title: "Agent Prompt Copied",
-            body: "Paste into your coding agent to review feedback/latest/FEEDBACK.md."
+            title: "Prompt Copied",
+            body: "Paste into your AI assistant to share your latest feedback notes and screenshots."
         )
     }
 

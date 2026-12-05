@@ -121,18 +121,18 @@ private struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Welcome to FeedbackRecorder")
                         .font(.title2.bold())
-                    Text("100% local voice & visual feedback for coding agents — zero API tokens.")
+                    Text("Turn spoken screen walkthroughs into written notes and automatic screenshots — privately on your Mac.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            // Privacy & How It Works
+            // Privacy & What It Does
             GroupBox {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Private & 100% Local", systemImage: "lock.shield")
+                    Label("Private & 100% On Your Mac", systemImage: "lock.shield")
                         .font(.headline)
-                    Text("Everything runs on your Mac: local whisper.cpp transcription on Apple Silicon and local CoreGraphics frame diffing. Nothing is uploaded to the cloud, no LLM API keys are used, and temporary .mp4 recordings are deleted automatically by default.")
+                    Text("Record your screen while talking through bugs, ideas, or feedback. FeedbackRecorder automatically writes down what you said and pulls out the matching screenshots — including side-by-side before/after shots whenever something changes on screen. Everything runs privately on your Mac with no cloud uploads and no extra AI fees.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -148,17 +148,17 @@ private struct OnboardingView: View {
                 quickStepRow(
                     number: "1",
                     title: "Start Recording (\(HotKeyManager.defaultShortcutDisplay) or Menu Bar)",
-                    detail: "Walk through your app and describe what looks wrong or what you want changed."
+                    detail: "Show your screen and talk naturally about what looks wrong or what you want changed."
                 )
                 quickStepRow(
                     number: "2",
                     title: "Stop Recording (\(HotKeyManager.defaultShortcutDisplay))",
-                    detail: "Transcribes locally and extracts static or side-by-side BEFORE | AFTER screenshots into feedback/latest/."
+                    detail: "FeedbackRecorder writes down your notes and saves matching screenshots (including before/after pairs) into your folder."
                 )
                 quickStepRow(
                     number: "3",
-                    title: "Copy Agent Prompt",
-                    detail: "Click \"Copy Agent Prompt\" in the menu bar and paste it into your coding agent."
+                    title: "Share With Your AI Assistant",
+                    detail: "Click \"Copy AI Assistant Prompt\" in the menu bar and paste it into your coding assistant."
                 )
             }
 
@@ -179,11 +179,11 @@ private struct OnboardingView: View {
                 // 1. Screen Recording
                 VStack(alignment: .leading, spacing: 6) {
                     checklistRow(
-                        title: "Screen Recording Permission",
-                        subtitle: "Required to capture your selected display and extract before/after screenshots.",
+                        title: "Screen Recording",
+                        subtitle: "Lets FeedbackRecorder capture your screen and pull out screenshots.",
                         isReady: viewModel.screenRecordingGranted,
-                        statusText: viewModel.screenRecordingGranted ? "Granted" : "Needs Access",
-                        buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Grant Access"
+                        statusText: viewModel.screenRecordingGranted ? "Allowed" : "Needed",
+                        buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Allow Access"
                     ) {
                         if viewModel.screenRecordingGranted {
                             viewModel.openScreenRecordingSettings()
@@ -209,19 +209,19 @@ private struct OnboardingView: View {
 
                 // 2. Microphone
                 checklistRow(
-                    title: "Microphone Permission",
-                    subtitle: "Required to record your spoken commentary for local whisper.cpp transcription.",
+                    title: "Microphone",
+                    subtitle: "Lets FeedbackRecorder hear your voice so it can write down what you say.",
                     isReady: viewModel.microphoneStatus == .authorized,
                     statusText: microphoneStatusLabel,
-                    buttonTitle: viewModel.microphoneStatus == .authorized ? "Granted" : "Grant Access",
+                    buttonTitle: viewModel.microphoneStatus == .authorized ? "Allowed" : "Allow Access",
                     buttonDisabled: viewModel.microphoneStatus == .authorized
                 ) {
                     viewModel.requestMicrophone()
                 }
 
-                // 3. Target Project Folder
+                // 3. Save Folder
                 checklistRow(
-                    title: "Target Project Folder",
+                    title: "Save Folder",
                     subtitle: projectSubtitle,
                     isReady: viewModel.targetProjectURL != nil,
                     statusText: viewModel.targetProjectURL != nil ? "Selected" : "Not Set",
@@ -235,7 +235,7 @@ private struct OnboardingView: View {
 
             // Footer
             HStack {
-                Text("Tip: After toggling Screen Recording in System Settings, macOS may ask to reopen FeedbackRecorder.")
+                Text("Tip: After turning on Screen Recording in System Settings, macOS may ask to reopen FeedbackRecorder.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -248,17 +248,17 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 580, height: 650)
+        .frame(width: 580, height: 675)
     }
 
     private var microphoneStatusLabel: String {
         switch viewModel.microphoneStatus {
         case .authorized:
-            return "Granted"
+            return "Allowed"
         case .denied, .restricted:
-            return "Denied"
+            return "Blocked"
         case .notDetermined:
-            return "Not Requested"
+            return "Not Set"
         @unknown default:
             return "Unknown"
         }
@@ -266,9 +266,9 @@ private struct OnboardingView: View {
 
     private var projectSubtitle: String {
         if let url = viewModel.targetProjectURL {
-            return "Saving sessions to \(url.path)/feedback/latest/"
+            return "Saving feedback notes and screenshots to \(url.path)"
         }
-        return "Choose the repo or project folder where feedback/latest/FEEDBACK.md will be saved."
+        return "Choose the project folder where your feedback notes and screenshots should be saved."
     }
 
     private func quickStepRow(number: String, title: String, detail: String) -> some View {

@@ -10,22 +10,22 @@ enum RecordingMode: String, Codable, Sendable, CaseIterable {
     var title: String {
         switch self {
         case .feedbackOnly:
-            return "Feedback (Screenshots Only)"
+            return "Feedback Notes & Screenshots"
         case .feedbackAndVideo:
-            return "Feedback + Keep .mp4"
+            return "Feedback Notes + Keep Video"
         case .videoOnly:
-            return "Video Only (Save .mp4)"
+            return "Video Only"
         }
     }
 
     var subtitle: String {
         switch self {
         case .feedbackOnly:
-            return "Transcribe locally & extract before/after screenshots, delete raw .mp4."
+            return "Writes down what you say, pulls out matching before/after screenshots, and deletes the video file."
         case .feedbackAndVideo:
-            return "Transcribe locally, extract screenshots, and keep the raw .mp4."
+            return "Writes down what you say, pulls out matching screenshots, and keeps the full video file."
         case .videoOnly:
-            return "Save raw .mp4 directly — skip transcription & screenshots."
+            return "Saves a regular screen recording video — no written notes or screenshots."
         }
     }
 

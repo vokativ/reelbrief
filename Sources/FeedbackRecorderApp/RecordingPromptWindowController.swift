@@ -43,7 +43,7 @@ private struct RecordingPromptView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start Recording")
                         .font(.title3.bold())
-                    Text("Choose how this recording should be saved when you stop.")
+                    Text("Pick what you'd like to save when you finish recording.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -55,7 +55,7 @@ private struct RecordingPromptView: View {
                 }
             }
 
-            Toggle("Don't ask again (use menu bar setting)", isOn: $viewModel.dontAskAgain)
+            Toggle("Don't ask next time (use the menu bar choice)", isOn: $viewModel.dontAskAgain)
                 .toggleStyle(.checkbox)
                 .font(.caption)
                 .foregroundStyle(.secondary)
