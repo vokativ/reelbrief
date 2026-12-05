@@ -120,11 +120,13 @@ struct MenuBarPopoverView: View {
                     Text("Allow Screen Recording to capture your screen.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
                     Button("Setup") {
                         model.onShowOnboarding?()
                     }
                     .controlSize(.mini)
+                    .layoutPriority(1)
                 }
                 .padding(8)
                 .background(Color.orange.opacity(0.12))
@@ -179,6 +181,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     model.onToggleMic?()
                 }
+                .layoutPriority(1)
 
                 audioChip(
                     title: "System",
@@ -187,6 +190,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     model.onToggleSystemAudio?()
                 }
+                .layoutPriority(1)
             }
 
             // 5. Latest Result Card
@@ -329,32 +333,38 @@ struct MenuBarPopoverView: View {
                                     }
                                 }
                             } else {
-                                Text("Plug in an Android phone or boot an iOS Simulator to record mobile + logs.")
+                                Text("Connect Android or boot iOS Simulator.")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .padding(.top, 2)
                             }
                         }
 
                         Divider()
 
-                        // Sensitivity
-                        HStack {
-                            Text("Sensitivity")
-                                .font(.caption)
+                        // Screenshot Sensitivity (short segment titles — zero overflow!)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Screenshot Sensitivity")
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            Spacer()
-                            Picker("", selection: Binding(
+
+                            Picker("Screenshot Sensitivity", selection: Binding(
                                 get: { model.sensitivity },
                                 set: { model.onSelectSensitivity?($0) }
                             )) {
                                 ForEach(DiffSensitivity.allCases, id: \.self) { preset in
-                                    Text(preset.displayName).tag(preset)
+                                    Text(shortSensitivityTitle(preset)).tag(preset)
                                 }
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 170)
+                            .frame(maxWidth: .infinity)
+
+                            Text(shortSensitivityHint(model.sensitivity))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         // Ask before recording
@@ -582,6 +592,22 @@ struct MenuBarPopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func shortSensitivityTitle(_ preset: DiffSensitivity) -> String {
+        switch preset {
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+
+    private func shortSensitivityHint(_ preset: DiffSensitivity) -> String {
+        switch preset {
+        case .low: return "Major screen changes only."
+        case .medium: return "Catches modals and layout changes."
+        case .high: return "Catches subtle UI updates."
+        }
     }
 
     private func shortModeSubtitle(_ mode: RecordingMode) -> String {

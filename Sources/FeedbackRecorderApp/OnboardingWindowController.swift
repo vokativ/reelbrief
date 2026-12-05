@@ -3,7 +3,6 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
-import ScreenCaptureKit
 import SwiftUI
 
 @MainActor
@@ -15,7 +14,6 @@ final class OnboardingViewModel {
     private let onDone: () -> Void
 
     var screenRecordingGranted: Bool = false
-    var screenRecordingHint: String?
     var microphoneStatus: AVAuthorizationStatus = .notDetermined
     var selectedMode: RecordingMode = .feedbackOnly
     var targetProjectURL: URL?
@@ -49,9 +47,6 @@ final class OnboardingViewModel {
 
     func refreshStatus() {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
-        if screenRecordingGranted {
-            screenRecordingHint = nil
-        }
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         selectedMode = settings.lastRecordingMode
         targetProjectURL = settings.targetProjectURL
@@ -63,20 +58,14 @@ final class OnboardingViewModel {
         refreshStatus()
     }
 
-    func requestScreenRecording() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                self.screenRecordingGranted = true
-                self.screenRecordingHint = nil
-            } catch {
-                self.screenRecordingGranted = CGPreflightScreenCaptureAccess()
-                if !self.screenRecordingGranted {
-                    self.screenRecordingHint = "If ReelBrief isn't listed, click + in Settings or drag the app from Finder."
-                }
-            }
-            self.refreshStatus()
+    func openSettingsAndApplications() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+        let appURL = Bundle.main.bundleURL
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            NSWorkspace.shared.activateFileViewerSelecting([appURL])
         }
     }
 
@@ -84,11 +73,6 @@ final class OnboardingViewModel {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
-    }
-
-    func revealAppInFinder() {
-        let appURL = Bundle.main.bundleURL
-        NSWorkspace.shared.activateFileViewerSelecting([appURL])
     }
 
     func requestMicrophone() {
@@ -194,41 +178,56 @@ private struct OnboardingView: View {
                     .controlSize(.small)
                 }
 
-                // Screen Recording
-                VStack(alignment: .leading, spacing: 6) {
-                    checklistRow(
-                        title: "Screen Recording",
-                        subtitle: "Lets ReelBrief capture your screen and pull out screenshots.",
-                        isReady: viewModel.screenRecordingGranted,
-                        statusText: viewModel.screenRecordingGranted ? "Allowed" : "Needed",
-                        buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Grant Access"
-                    ) {
+                // Screen Recording (ONE clear button + looping drag-and-drop animation when needed)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: viewModel.screenRecordingGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("Screen Recording")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(viewModel.screenRecordingGranted ? "Allowed" : "Needed")
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((viewModel.screenRecordingGranted ? Color.green : Color.orange).opacity(0.15))
+                                    .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
+                                    .clipShape(Capsule())
+                            }
+                            Text(viewModel.screenRecordingGranted
+                                 ? "ReelBrief can capture your screen and screenshots."
+                                 : "Drag ReelBrief from Applications into Screen Recording, then flip it on.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 8)
+
                         if viewModel.screenRecordingGranted {
-                            viewModel.openScreenRecordingSettings()
+                            Button("Open Settings") {
+                                viewModel.openScreenRecordingSettings()
+                            }
+                            .controlSize(.small)
                         } else {
-                            viewModel.requestScreenRecording()
+                            Button("Open Settings & Applications") {
+                                viewModel.openSettingsAndApplications()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
                         }
                     }
 
                     if !viewModel.screenRecordingGranted {
-                        HStack(spacing: 8) {
-                            Text(viewModel.screenRecordingHint ?? "If ReelBrief isn't listed, click + in Settings or drag the app from Finder.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button("Open Settings") {
-                                viewModel.openScreenRecordingSettings()
-                            }
-                            .controlSize(.mini)
-                            Button("Show App in Finder") {
-                                viewModel.revealAppInFinder()
-                            }
-                            .controlSize(.mini)
-                        }
-                        .padding(.horizontal, 8)
+                        ScreenRecordingDragAnimationView()
                     }
                 }
+                .padding(10)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 // Microphone
                 checklistRow(
@@ -311,7 +310,7 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 600, height: 660)
+        .frame(width: 600, height: viewModel.screenRecordingGranted ? 620 : 755)
     }
 
     private var microphoneStatusLabel: String {
@@ -434,6 +433,265 @@ private struct OnboardingView: View {
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// Native, Retina-crisp looping SwiftUI visual guide showing how to drag ReelBrief.app
+/// from Applications (right) into System Settings -> Screen Recording (left) and flip it ON.
+/// Automatically cancels on disappear for 0.0% idle CPU.
+private struct ScreenRecordingDragAnimationView: View {
+    private enum Phase {
+        case idle
+        case pickedUp
+        case dragging
+        case dropped
+        case toggledOn
+    }
+
+    @State private var phase: Phase = .idle
+
+    private var isDragging: Bool {
+        phase == .pickedUp || phase == .dragging
+    }
+
+    private var showDropHighlight: Bool {
+        phase == .dragging
+    }
+
+    private var showAddedRow: Bool {
+        phase == .dropped || phase == .toggledOn
+    }
+
+    private var isToggleOn: Bool {
+        phase == .toggledOn
+    }
+
+    // Coordinates inside the 536 x 126 animation stage
+    private var iconOffset: CGSize {
+        switch phase {
+        case .idle:
+            return CGSize(width: 126, height: 12)
+        case .pickedUp:
+            return CGSize(width: 126, height: 6)
+        case .dragging, .dropped, .toggledOn:
+            return CGSize(width: -126, height: 10)
+        }
+    }
+
+    private var cursorOffset: CGSize {
+        switch phase {
+        case .idle:
+            return CGSize(width: 150, height: 28)
+        case .pickedUp:
+            return CGSize(width: 136, height: 18)
+        case .dragging:
+            return CGSize(width: -114, height: 22)
+        case .dropped:
+            return CGSize(width: -58, height: 18)
+        case .toggledOn:
+            return CGSize(width: -52, height: 18)
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            // Subtle backdrop stage
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.primary.opacity(0.035))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+
+            // Two mini macOS windows side-by-side
+            HStack(spacing: 22) {
+                // LEFT: System Settings -> Screen Recording
+                miniWindow(title: "Screen Recording", icon: "gearshape.fill", accent: .blue) {
+                    VStack(spacing: 5) {
+                        // Subtle placeholder row
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color.primary.opacity(0.10))
+                                .frame(width: 14, height: 14)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(Color.primary.opacity(0.10))
+                                .frame(width: 72, height: 6)
+                            Spacer()
+                            Capsule()
+                                .fill(Color.primary.opacity(0.12))
+                                .frame(width: 22, height: 12)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+
+                        // ReelBrief row (appears on drop, toggles ON green)
+                        HStack(spacing: 6) {
+                            if showAddedRow {
+                                Image(nsImage: NSApplication.shared.applicationIconImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 15, height: 15)
+                                    .clipShape(RoundedRectangle(cornerRadius: 3.5))
+                                Text("ReelBrief")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                // Animated mini macOS toggle switch
+                                ZStack(alignment: isToggleOn ? .trailing : .leading) {
+                                    Capsule()
+                                        .fill(isToggleOn ? Color.green : Color.primary.opacity(0.18))
+                                        .frame(width: 24, height: 13)
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 10, height: 10)
+                                        .padding(1.5)
+                                        .shadow(color: .black.opacity(0.2), radius: 1, x: 0, y: 0.5)
+                                }
+                            } else {
+                                Text(showDropHighlight ? "Drop ReelBrief here" : "Drag ReelBrief here")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(showDropHighlight ? Color.accentColor : Color.secondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(showDropHighlight ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(
+                                    showDropHighlight ? Color.accentColor : Color.primary.opacity(0.10),
+                                    style: StrokeStyle(lineWidth: showDropHighlight ? 1.5 : 1, dash: showAddedRow ? [] : [3, 2])
+                                )
+                        )
+                    }
+                    .padding(6)
+                }
+
+                // Subtle directional arrow between windows
+                Image(systemName: "arrow.left")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary.opacity(0.6))
+
+                // RIGHT: Finder -> Applications
+                miniWindow(title: "Applications", icon: "folder.fill", accent: .cyan) {
+                    HStack(spacing: 10) {
+                        VStack(spacing: 3) {
+                            Image(nsImage: NSApplication.shared.applicationIconImage)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 28, height: 28)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .opacity(isDragging ? 0.35 : 1.0)
+                            Text("ReelBrief.app")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.16))
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(8)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            // Flying dragged ReelBrief icon
+            if isDragging {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 28, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 4)
+                    .scaleEffect(phase == .pickedUp ? 1.08 : 1.0)
+                    .offset(iconOffset)
+            }
+
+            // Animated pointer cursor
+            Image(systemName: isDragging ? "hand.draw.fill" : "cursorarrow")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .shadow(color: .white.opacity(0.8), radius: 1, x: 0, y: 0)
+                .offset(cursorOffset)
+        }
+        .frame(height: 126)
+        .task {
+            while !Task.isCancelled {
+                phase = .idle
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { break }
+
+                withAnimation(.easeOut(duration: 0.25)) {
+                    phase = .pickedUp
+                }
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled else { break }
+
+                withAnimation(.easeInOut(duration: 0.95)) {
+                    phase = .dragging
+                }
+                try? await Task.sleep(for: .milliseconds(1000))
+                guard !Task.isCancelled else { break }
+
+                withAnimation(.easeOut(duration: 0.25)) {
+                    phase = .dropped
+                }
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { break }
+
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                    phase = .toggledOn
+                }
+                try? await Task.sleep(for: .milliseconds(1350))
+            }
+        }
+    }
+
+    private func miniWindow<Content: View>(
+        title: String,
+        icon: String,
+        accent: Color,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            // Mini macOS title bar
+            HStack(spacing: 4) {
+                Circle().fill(Color.red.opacity(0.75)).frame(width: 6, height: 6)
+                Circle().fill(Color.yellow.opacity(0.75)).frame(width: 6, height: 6)
+                Circle().fill(Color.green.opacity(0.75)).frame(width: 6, height: 6)
+                Spacer(minLength: 4)
+                Image(systemName: icon)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(accent)
+                Text(title)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.05))
+
+            Divider()
+
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: 102)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.08), radius: 3, x: 0, y: 1)
     }
 }
 
