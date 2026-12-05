@@ -31,18 +31,33 @@ public final class SessionProcessor: Sendable {
             try? fm.removeItem(at: tempWorkDir)
         }
 
-        // 1. Probe duration & extract 16 kHz mono WAV
+        // 1. Probe duration & extract 16 kHz mono WAV (from separate mic audio if provided, else video)
         onProgress?(.extractingAudio)
         let durationSec = try await FrameExtractor.probeDuration(
             videoURL: config.videoURL,
             ffprobePath: config.ffprobePath
         )
+        let audioSourceURL = config.separateAudioURL ?? config.videoURL
         let wavURL = tempWorkDir.appendingPathComponent("audio.wav")
         try await WhisperRunner.extractAudio(
-            from: config.videoURL,
+            from: audioSourceURL,
             to: wavURL,
             ffmpegPath: config.ffmpegPath
         )
+
+        // Optional: parse synchronized mobile device logs if provided
+        let parsedDeviceLogs: [DeviceLogEntry]
+        if let logURL = config.deviceLogURL,
+           let logPlatform = config.deviceLogPlatform,
+           fm.fileExists(atPath: logURL.path) {
+            parsedDeviceLogs = (try? LogSlicer.parse(
+                url: logURL,
+                platform: logPlatform,
+                recordingStartEpoch: config.recordingStartEpoch
+            )) ?? []
+        } else {
+            parsedDeviceLogs = []
+        }
 
         // 2. Local Whisper transcription
         onProgress?(.transcribing)
@@ -88,6 +103,14 @@ public final class SessionProcessor: Sendable {
             let secTag = TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)
                 .replacingOccurrences(of: ":", with: "-")
 
+            let logSlice: [DeviceLogEntry]?
+            if !parsedDeviceLogs.isEmpty {
+                let sliced = LogSlicer.slice(entries: parsedDeviceLogs, around: targetT)
+                logSlice = sliced.isEmpty ? nil : sliced
+            } else {
+                logSlice = nil
+            }
+
             if comparison.hasVisualChange, let before = comparison.beforeFrame {
                 let filename = String(format: "%02d_%@_change.png", momentNumber, secTag)
                 let relativePath = "screenshots/\(filename)"
@@ -123,7 +146,8 @@ public final class SessionProcessor: Sendable {
                         isSideBySide: true,
                         beforeTimestampSec: before.timestampSec,
                         afterTimestampSec: comparison.afterFrame.timestampSec,
-                        reusedPreviousScreenshot: false
+                        reusedPreviousScreenshot: false,
+                        logSnippet: logSlice
                     )
                 )
             } else {
@@ -166,7 +190,8 @@ public final class SessionProcessor: Sendable {
                         isSideBySide: false,
                         beforeTimestampSec: nil,
                         afterTimestampSec: comparison.afterFrame.timestampSec,
-                        reusedPreviousScreenshot: reused
+                        reusedPreviousScreenshot: reused,
+                        logSnippet: logSlice
                     )
                 )
             }
@@ -185,7 +210,8 @@ public final class SessionProcessor: Sendable {
             momentCount: moments.count,
             visualChangeCount: moments.filter(\.hasVisualChange).count,
             moments: moments,
-            rawTranscript: rawSegments
+            rawTranscript: rawSegments,
+            sourceLabel: config.sourceLabel
         )
 
         let reportPaths = try MarkdownReportWriter.writeReports(
@@ -194,10 +220,32 @@ public final class SessionProcessor: Sendable {
             feedbackRootDirectory: feedbackRoot
         )
 
-        // 5. Delete raw video unless keepRawVideo == true
+        // 5. Handle raw video / separate audio / temp logs
         onProgress?(.cleaningUp)
-        if !config.keepRawVideo {
+        if config.keepRawVideo {
+            if let separateAudio = config.separateAudioURL, fm.fileExists(atPath: separateAudio.path) {
+                let muxedURL = sessionDir.appendingPathComponent("recording.mp4")
+                _ = try? await ProcessRunner.run(
+                    executablePath: config.ffmpegPath,
+                    arguments: [
+                        "-nostdin", "-y",
+                        "-i", config.videoURL.path,
+                        "-i", separateAudio.path,
+                        "-c:v", "copy",
+                        "-c:a", "aac",
+                        "-shortest",
+                        muxedURL.path
+                    ]
+                )
+            }
+        } else {
             try? fm.removeItem(at: config.videoURL)
+            if let separateAudio = config.separateAudioURL {
+                try? fm.removeItem(at: separateAudio)
+            }
+            if let logURL = config.deviceLogURL {
+                try? fm.removeItem(at: logURL)
+            }
         }
 
         return SessionResult(
@@ -216,16 +264,16 @@ public final class SessionProcessor: Sendable {
             .appendingPathComponent("feedback/latest")
             .path
         return """
-        Please review my latest ReelBrief screen feedback in `\(latestDir)/` and address each feedback moment in order.
+        Review my latest ReelBrief feedback in `\(latestDir)/` and fix each moment in order.
 
-        Directory layout:
-        - `\(latestDir)/FEEDBACK.md` — Primary overview: chronological feedback moments with `[MM:SS]` timestamps, verbatim spoken quotes, `[Visual Change Detected]` / `[Static Screen]` tags, and links to the corresponding screenshots. Start here.
-        - `\(latestDir)/screenshots/` — Full-resolution PNGs: single frames for static moments, and labeled side-by-side `BEFORE | AFTER` comparison PNGs (`*_change.png`) whenever the screen changed in the 6-second window leading up to a comment. Inspect these images directly.
-        - `\(latestDir)/transcript.md` — Full verbatim timestamped transcript of the session.
-        - `\(latestDir)/session.json` — Structured JSON metadata (timestamps, visual diff scores, and screenshot paths).
+        Files:
+        - `\(latestDir)/FEEDBACK.md` — Start here. Lists each spoken quote with `[MM:SS]` timestamps, screen links, and synchronized mobile device logs when present.
+        - `\(latestDir)/screenshots/` — Full-res PNGs. Static screens are single images. Changes use labeled side-by-side `BEFORE | AFTER` images (`*_change.png`). Inspect these directly.
+        - `\(latestDir)/transcript.md` — Full timestamped transcript.
+        - `\(latestDir)/session.json` — Structured timestamps, diff scores, and paths.
 
-        Housekeeping:
-        - If this project is a Git repository and `feedback/` is not already ignored, please add `feedback/` to `.gitignore` so feedback screenshots and transcripts are not accidentally committed.
+        Git hygiene:
+        - If this is a Git repo and `feedback/` is not ignored, add `feedback/` to `.gitignore`.
         """
     }
 

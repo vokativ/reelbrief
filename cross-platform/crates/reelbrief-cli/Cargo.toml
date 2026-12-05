@@ -1,0 +1,15 @@
+[package]
+name = "reelbrief-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform CLI for turning recordings into ReelBrief feedback notes and screenshots."
+
+[[bin]]
+name = "reelbrief-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+reelbrief-core = { path = "../reelbrief-core" }

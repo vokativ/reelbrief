@@ -7,11 +7,16 @@ func printUsage() {
       reelbrief-process <video.mp4> --project <dir> [options]
 
     Options:
-      --project <dir>                 Target project directory (outputs to <dir>/feedback/YYYY-MM-DD_HH-mm-ss/)
+      --project <dir>                 Target project folder (saves to <dir>/feedback/YYYY-MM-DD_HH-mm-ss/)
       --model <path>                  Path to Whisper GGML model (default: ~/Library/Application Support/ReelBrief/models/ggml-base.en.bin)
-      --keep-video                    Do not delete the input video after processing
+      --audio <path>                  Separate microphone audio file (for phone/simulator recordings)
+      --logs <path>                   Synchronized device log file (Android logcat or iOS ndjson)
+      --log-format <android|ios>      Device log format (required with --logs)
+      --start-epoch <sec>             Recording start Unix epoch timestamp (anchors device logs)
+      --source <label>                Source label (e.g. "Desktop", "Android · Pixel 8")
+      --keep-video                    Keep the raw recording instead of deleting it
       --sensitivity <low|medium|high> Visual change sensitivity (default: medium)
-      --download-model                Download default ggml-base.en.bin model if missing before processing
+      --download-model                Download default ggml-base.en.bin model if missing
       -h, --help                      Show this help message
     """
     fputs(usage + "\n", stderr)
@@ -30,6 +35,11 @@ if args.isEmpty || args.contains("-h") || args.contains("--help") {
 var videoPath: String?
 var projectPath: String?
 var modelPath: String?
+var audioPath: String?
+var logsPath: String?
+var logPlatform: DeviceLogPlatform?
+var startEpoch: Double?
+var sourceLabel: String?
 var keepVideo = false
 var sensitivity: DiffSensitivity = .medium
 var autoDownloadModel = false
@@ -52,6 +62,49 @@ while i < args.count {
             exit(2)
         }
         modelPath = args[i]
+    case "--audio":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --audio requires a file path")
+            exit(2)
+        }
+        audioPath = args[i]
+    case "--logs":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --logs requires a file path")
+            exit(2)
+        }
+        logsPath = args[i]
+    case "--log-format":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --log-format requires 'android' or 'ios'")
+            exit(2)
+        }
+        switch args[i].lowercased() {
+        case "android", "androidlogcat", "logcat":
+            logPlatform = .androidLogcat
+        case "ios", "iosndjson", "ndjson":
+            logPlatform = .iosNdjson
+        default:
+            stderrPrint("Error: --log-format must be 'android' or 'ios'")
+            exit(2)
+        }
+    case "--start-epoch":
+        i += 1
+        guard i < args.count, let parsed = Double(args[i]) else {
+            stderrPrint("Error: --start-epoch requires a numeric Unix timestamp")
+            exit(2)
+        }
+        startEpoch = parsed
+    case "--source":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --source requires a label")
+            exit(2)
+        }
+        sourceLabel = args[i]
     case "--keep-video":
         keepVideo = true
     case "--download-model":
@@ -95,6 +148,12 @@ let projectURL = URL(fileURLWithPath: (projectPath as NSString).expandingTildeIn
 let explicitModelURL = modelPath.map {
     URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL
 }
+let separateAudioURL = audioPath.map {
+    URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL
+}
+let deviceLogURL = logsPath.map {
+    URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL
+}
 
 do {
     let resolvedModelURL: URL
@@ -111,7 +170,12 @@ do {
         projectDirectory: projectURL,
         modelPath: resolvedModelURL,
         keepRawVideo: keepVideo,
-        sensitivity: sensitivity
+        sensitivity: sensitivity,
+        separateAudioURL: separateAudioURL,
+        deviceLogURL: deviceLogURL,
+        deviceLogPlatform: logPlatform,
+        recordingStartEpoch: startEpoch,
+        sourceLabel: sourceLabel
     )
 
     let processor = SessionProcessor()

@@ -1,0 +1,83 @@
+# ReelBrief Cross-Platform Engine (Windows, Linux & macOS)
+
+One local Rust engine. Zero cloud uploads. Zero WebView overhead.
+
+Turn any screen or phone recording into timestamped feedback notes, side-by-side **BEFORE | AFTER** screenshots, and synced mobile device logs.
+
+---
+
+## What You Need
+
+1. **Rust toolchain** (`cargo` and `rustc` 1.78+): [rustup.rs](https://rustup.rs)
+2. **`ffmpeg` and `ffprobe`** in your `PATH`:
+   - **Windows**: `winget install Gyan.FFmpeg`
+   - **Ubuntu / Debian**: `sudo apt install ffmpeg`
+   - **Fedora**: `sudo dnf install ffmpeg`
+3. **Local `whisper-cli`** (`whisper.cpp`) and a GGML model (`ggml-base.en.bin`, ~148 MB):
+   - **Windows**: Download `whisper-cli.exe` (Vulkan or CPU build) from [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) and place `ggml-base.en.bin` in `%LOCALAPPDATA%\ReelBrief\models\`.
+   - **Linux**: Build or install `whisper-cli` (Vulkan, OpenVINO, or CPU) and place `ggml-base.en.bin` in `~/.local/share/reelbrief/models/`.
+
+---
+
+## Build & Test
+
+```bash
+cd cross-platform
+cargo test
+cargo build --release
+```
+
+Your binary is ready at `target/release/reelbrief-cli` (`reelbrief-cli.exe` on Windows).
+
+---
+
+## Run
+
+### Desktop Recording
+
+```bash
+reelbrief-cli recording.mp4 --project /path/to/your/repo
+```
+
+### Mobile Recording (Separate Mic + Synced Logs)
+
+```bash
+reelbrief-cli phone.mp4 \
+  --project /path/to/your/repo \
+  --audio mic.wav \
+  --logs logcat.txt \
+  --sensitivity medium \
+  --keep-video
+```
+
+### Flags
+
+| Flag | What it does |
+| :--- | :--- |
+| `--project <dir>` | Target repo where `feedback/<session>/` and `feedback/latest` are saved. |
+| `--audio <wav>` | Use a separate microphone track for speech-to-text. |
+| `--logs <file>` | Attach synced Android (`adb logcat -v epoch,usec`) or iOS (`ndjson`) logs. |
+| `--log-format android\|ios` | Override automatic log format detection. |
+| `--start-epoch <sec>` | Recording start time (Unix epoch seconds) for exact log alignment. |
+| `--sensitivity low\|medium\|high` | Visual diff threshold for before/after stitching (default: `medium`). |
+| `--keep-video` | Copy the video to `feedback/<session>/recording.mp4`. |
+| `--model <path>` | Use a custom `whisper.cpp` GGML model file. |
+
+---
+
+## Hardware Acceleration
+
+`reelbrief-core` picks the best local backend automatically:
+
+- **Windows**: OpenVINO (if `OPENVINO_DIR` is set) → Vulkan → DirectML → CPU.
+- **Linux**: OpenVINO (if `OPENVINO_DIR` is set) → Vulkan (`/dev/dri`) → CPU.
+- **macOS**: CoreML / Metal.
+
+Override anytime with `REELBRIEF_WHISPER_BACKEND=vulkan|openvino|directml|coreml|cpu`.
+
+---
+
+## Workspace Layout
+
+- `crates/reelbrief-core` — Pure-Rust visual diffing (`diff.rs`), local Whisper runner (`whisper.rs`), mobile log slicer (`logs.rs`), Hemingway-style report writer (`report.rs`), and OS capture backends (`capture.rs`).
+- `crates/reelbrief-cli` — Cross-platform command-line binary (`reelbrief-cli`).

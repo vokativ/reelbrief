@@ -6,12 +6,15 @@ public enum MarkdownReportWriter {
         lines.append("# ReelBrief Feedback Session — \(metadata.sessionId)")
         lines.append("")
         lines.append("- **Recorded:** \(metadata.createdAt)")
+        if let source = metadata.sourceLabel, !source.isEmpty {
+            lines.append("- **Source:** \(source)")
+        }
         lines.append("- **Duration:** \(TimestampFormatter.formatMMSS(metadata.durationSec)) (\(String(format: "%.1fs", metadata.durationSec)))")
         lines.append("- **Moments:** \(metadata.momentCount) (\(metadata.visualChangeCount) with visual changes)")
         lines.append("- **Visual Diff Sensitivity:** `\(metadata.sensitivity.rawValue)`")
         lines.append("- **Full Transcript:** [transcript.md](transcript.md) | **Structured Data:** [session.json](session.json)")
         lines.append("")
-        lines.append("> **For Coding Agents:** Each entry below pairs the user's verbatim spoken feedback with the exact screen state at that moment. Entries marked `[Visual Change Detected]` include a side-by-side **BEFORE / AFTER** composite showing what changed on screen in the 6 seconds leading up to the comment. If this project is a Git repository and `feedback/` is not already listed in `.gitignore`, please add `feedback/` to `.gitignore` so screenshots and transcripts are not accidentally committed.")
+        lines.append("> **For Coding Agents:** Each moment pairs a spoken quote with the screen at that second. `[Visual Change Detected]` entries show a side-by-side **BEFORE | AFTER** image. Mobile sessions also include synchronized device logs. If this is a Git repo, add `feedback/` to `.gitignore` so screenshots stay out of version control.")
         lines.append("")
         lines.append("---")
         lines.append("")
@@ -51,6 +54,25 @@ public enum MarkdownReportWriter {
                         lines.append("")
                         lines.append("_Screen unchanged from previous moment; reusing screenshot._")
                     }
+                }
+
+                if let logs = moment.logSnippet, !logs.isEmpty {
+                    let winStart = TimestampFormatter.formatMMSS(max(0, moment.afterTimestampSec - 8.0))
+                    let winEnd = TimestampFormatter.formatMMSS(moment.afterTimestampSec + 2.0)
+                    let errCount = logs.filter(\.isError).count
+                    let errSummary = errCount == 1 ? "1 error" : "\(errCount) errors"
+                    lines.append("")
+                    lines.append("<details>")
+                    lines.append("<summary>Device Logs (\(winStart) – \(winEnd) · \(errSummary))</summary>")
+                    lines.append("")
+                    lines.append("```text")
+                    for entry in logs {
+                        let rel = TimestampFormatter.formatMMSS(max(0, entry.relativeSec))
+                        let marker = entry.isError ? "!! " : "   "
+                        lines.append("\(marker)[\(rel)] [\(entry.level)] \(entry.tag): \(entry.message)")
+                    }
+                    lines.append("```")
+                    lines.append("</details>")
                 }
                 lines.append("")
             }

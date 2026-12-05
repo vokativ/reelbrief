@@ -351,4 +351,92 @@ final class FeedbackCoreTests: XCTestCase {
         let dest2 = try FileManager.default.destinationOfSymbolicLink(atPath: res2.latestSymlink.path)
         XCTAssertEqual(dest2, "2026-12-05_10-05-00")
     }
+
+    // MARK: - Mobile Device Mode Log Slicer
+
+    func testAndroidLogcatParsingWindowingAndErrorHighlight() {
+        let startEpoch: Double = 1733400000.0
+        let sampleLogcat = """
+        --------- beginning of main
+        1733400001.000000  1000  1001 I SurfaceFlinger : noisy frame info
+        1733400002.000000  1000  1002 I CheckoutVM : User opened cart
+        1733400008.500000  1000  1002 I CheckoutVM : Tapped Pay Now
+        1733400009.250000  1000  1002 E OkHttp : HTTP 500 Internal Server Error
+        1733400011.000000  1000  1002 W CheckoutVM : Retry dialog shown
+        1733400020.000000  1000  1002 I CheckoutVM : Too late for window
+        """
+
+        let entries = LogSlicer.parse(
+            contents: sampleLogcat,
+            platform: .androidLogcat,
+            recordingStartEpoch: startEpoch
+        )
+        // SurfaceFlinger non-error noise should be filtered out -> 5 entries left
+        XCTAssertEqual(entries.count, 5)
+
+        // Slice around t = 10.0s -> [2.0s, 12.0s] includes 2.0, 8.5, 9.25, 11.0 (excludes 20.0)
+        let sliced = LogSlicer.slice(entries: entries, around: 10.0)
+        XCTAssertEqual(sliced.count, 4)
+        XCTAssertEqual(sliced.filter(\.isError).count, 1)
+        XCTAssertEqual(sliced.first(where: \.isError)?.tag, "OkHttp")
+        XCTAssertEqual(sliced.first(where: \.isError)?.level, "ERROR")
+    }
+
+    func testIOSNdjsonParsingAndCollapsibleMarkdownLogs() throws {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"
+        let startDate = formatter.date(from: "2026-12-05 14:00:00.000000+0000")!
+        let startEpoch = startDate.timeIntervalSince1970
+
+        let sampleNdjson = """
+        {"timestamp":"2026-12-05 14:00:04.000000+0000","messageType":"Default","subsystem":"com.apple.runningboard","eventMessage":"noisy assertion"}
+        {"timestamp":"2026-12-05 14:00:06.500000+0000","messageType":"Info","subsystem":"com.example.shop","eventMessage":"Submitting payment"}
+        {"timestamp":"2026-12-05 14:00:08.250000+0000","messageType":"Error","subsystem":"com.example.shop","eventMessage":"Payment failed with HTTP 500"}
+        {"timestamp":"2026-12-05 14:00:25.000000+0000","messageType":"Info","subsystem":"com.example.shop","eventMessage":"Out of window"}
+        """
+
+        let entries = LogSlicer.parse(
+            contents: sampleNdjson,
+            platform: .iosNdjson,
+            recordingStartEpoch: startEpoch
+        )
+        XCTAssertEqual(entries.count, 3)
+
+        let sliced = LogSlicer.slice(entries: entries, around: 10.0)
+        XCTAssertEqual(sliced.count, 2)
+        XCTAssertEqual(sliced.filter(\.isError).count, 1)
+
+        let moment = FeedbackMoment(
+            index: 1,
+            startSec: 9.0,
+            endSec: 11.0,
+            text: "Payment failed right after tapping Pay.",
+            hasVisualChange: true,
+            diffScore: 0.12,
+            maxTileDiff: 0.45,
+            screenshotRelativePath: "screenshots/01_00-10_change.png",
+            isSideBySide: true,
+            beforeTimestampSec: 4.0,
+            afterTimestampSec: 10.0,
+            reusedPreviousScreenshot: false,
+            logSnippet: sliced
+        )
+        let meta = SessionMetadata(
+            sessionId: "2026-12-05_14-00-00",
+            createdAt: "2026-12-05T14:00:00Z",
+            durationSec: 15.0,
+            sensitivity: .medium,
+            momentCount: 1,
+            visualChangeCount: 1,
+            moments: [moment],
+            rawTranscript: [],
+            sourceLabel: "iOS Simulator · iPhone 16"
+        )
+        let md = MarkdownReportWriter.renderFeedbackMarkdown(metadata: meta)
+        XCTAssertTrue(md.contains("iOS Simulator · iPhone 16"))
+        XCTAssertTrue(md.contains("<details>"))
+        XCTAssertTrue(md.contains("Device Logs (00:02 – 00:12 · 1 error)"))
+        XCTAssertTrue(md.contains("Payment failed with HTTP 500"))
+    }
 }

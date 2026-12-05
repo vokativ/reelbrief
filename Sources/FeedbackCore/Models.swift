@@ -51,6 +51,11 @@ public struct ProcessingConfig: Sendable {
     public var ffmpegPath: String
     public var ffprobePath: String
     public var whisperPath: String
+    public var separateAudioURL: URL?
+    public var deviceLogURL: URL?
+    public var deviceLogPlatform: DeviceLogPlatform?
+    public var recordingStartEpoch: Double?
+    public var sourceLabel: String?
 
     public init(
         videoURL: URL,
@@ -60,7 +65,12 @@ public struct ProcessingConfig: Sendable {
         sensitivity: DiffSensitivity = .medium,
         ffmpegPath: String = "/opt/homebrew/bin/ffmpeg",
         ffprobePath: String = "/opt/homebrew/bin/ffprobe",
-        whisperPath: String = "/opt/homebrew/bin/whisper-cli"
+        whisperPath: String = "/opt/homebrew/bin/whisper-cli",
+        separateAudioURL: URL? = nil,
+        deviceLogURL: URL? = nil,
+        deviceLogPlatform: DeviceLogPlatform? = nil,
+        recordingStartEpoch: Double? = nil,
+        sourceLabel: String? = nil
     ) {
         self.videoURL = videoURL
         self.projectDirectory = projectDirectory
@@ -70,6 +80,11 @@ public struct ProcessingConfig: Sendable {
         self.ffmpegPath = ffmpegPath
         self.ffprobePath = ffprobePath
         self.whisperPath = whisperPath
+        self.separateAudioURL = separateAudioURL
+        self.deviceLogURL = deviceLogURL
+        self.deviceLogPlatform = deviceLogPlatform
+        self.recordingStartEpoch = recordingStartEpoch
+        self.sourceLabel = sourceLabel
     }
 }
 
@@ -98,6 +113,7 @@ public struct FeedbackMoment: Codable, Sendable, Equatable {
     public let beforeTimestampSec: Double?
     public let afterTimestampSec: Double
     public let reusedPreviousScreenshot: Bool
+    public let logSnippet: [DeviceLogEntry]?
 
     public init(
         index: Int,
@@ -111,7 +127,8 @@ public struct FeedbackMoment: Codable, Sendable, Equatable {
         isSideBySide: Bool,
         beforeTimestampSec: Double?,
         afterTimestampSec: Double,
-        reusedPreviousScreenshot: Bool
+        reusedPreviousScreenshot: Bool,
+        logSnippet: [DeviceLogEntry]? = nil
     ) {
         self.index = index
         self.startSec = startSec
@@ -125,6 +142,7 @@ public struct FeedbackMoment: Codable, Sendable, Equatable {
         self.beforeTimestampSec = beforeTimestampSec
         self.afterTimestampSec = afterTimestampSec
         self.reusedPreviousScreenshot = reusedPreviousScreenshot
+        self.logSnippet = logSnippet
     }
 }
 
@@ -137,6 +155,7 @@ public struct SessionMetadata: Codable, Sendable, Equatable {
     public let visualChangeCount: Int
     public let moments: [FeedbackMoment]
     public let rawTranscript: [TranscriptSegment]
+    public let sourceLabel: String?
 
     public init(
         sessionId: String,
@@ -146,7 +165,8 @@ public struct SessionMetadata: Codable, Sendable, Equatable {
         momentCount: Int,
         visualChangeCount: Int,
         moments: [FeedbackMoment],
-        rawTranscript: [TranscriptSegment]
+        rawTranscript: [TranscriptSegment],
+        sourceLabel: String? = nil
     ) {
         self.sessionId = sessionId
         self.createdAt = createdAt
@@ -156,6 +176,7 @@ public struct SessionMetadata: Codable, Sendable, Equatable {
         self.visualChangeCount = visualChangeCount
         self.moments = moments
         self.rawTranscript = rawTranscript
+        self.sourceLabel = sourceLabel
     }
 }
 

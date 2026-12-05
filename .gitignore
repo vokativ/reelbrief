@@ -6,6 +6,9 @@ Package.resolved
 *.xcworkspace
 DerivedData/
 
+# Rust / Cargo
+target/
+
 # macOS
 .DS_Store
 .AppleDouble

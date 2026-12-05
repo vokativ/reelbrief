@@ -43,7 +43,7 @@ private struct RecordingPromptView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start Recording")
                         .font(.title3.bold())
-                    Text("Pick what you'd like to save when you finish recording.")
+                    Text("Choose what to save when you stop.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

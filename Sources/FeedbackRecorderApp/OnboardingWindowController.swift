@@ -121,7 +121,7 @@ private struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Welcome to ReelBrief")
                         .font(.title2.bold())
-                    Text("Turn spoken screen walkthroughs into written notes and automatic screenshots — privately on your Mac.")
+                    Text("Show and tell for your screen. Private and free on your Mac.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -130,9 +130,9 @@ private struct OnboardingView: View {
             // Privacy & What It Does
             GroupBox {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Private & 100% On Your Mac", systemImage: "lock.shield")
+                    Label("100% On Your Mac", systemImage: "lock.shield")
                         .font(.headline)
-                    Text("Record your screen while talking through bugs, ideas, or feedback. ReelBrief automatically writes down what you said and pulls out the matching screenshots — including side-by-side before/after shots whenever something changes on screen. Everything runs privately on your Mac with no cloud uploads and no extra AI fees.")
+                    Text("Record your screen and talk through what you see. ReelBrief writes down your words and grabs matching screenshots. When something changes on screen, it pairs before and after shots side by side. Nothing leaves your Mac. No cloud. No API fees.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -143,22 +143,22 @@ private struct OnboardingView: View {
 
             // 3-Step Quick Guide
             VStack(alignment: .leading, spacing: 8) {
-                Text("How to Use")
+                Text("How It Works")
                     .font(.headline)
                 quickStepRow(
                     number: "1",
-                    title: "Start Recording (\(HotKeyManager.defaultShortcutDisplay) or Menu Bar)",
-                    detail: "Show your screen and talk naturally about what looks wrong or what you want changed."
+                    title: "Record (\(HotKeyManager.defaultShortcutDisplay) or Menu Bar)",
+                    detail: "Click through your app and speak naturally."
                 )
                 quickStepRow(
                     number: "2",
-                    title: "Stop Recording (\(HotKeyManager.defaultShortcutDisplay))",
-                    detail: "ReelBrief writes down your notes and saves matching screenshots (including before/after pairs) into your folder."
+                    title: "Stop (\(HotKeyManager.defaultShortcutDisplay))",
+                    detail: "ReelBrief writes your notes and pulls matching before/after screenshots."
                 )
                 quickStepRow(
                     number: "3",
-                    title: "Share With Your AI Assistant",
-                    detail: "Click \"Copy AI Assistant Prompt\" in the menu bar and paste it into your coding assistant."
+                    title: "Paste to Your AI",
+                    detail: "Click \"Copy AI Prompt\" in the menu bar and paste it into your coding assistant."
                 )
             }
 
