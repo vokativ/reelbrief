@@ -24,27 +24,20 @@ Use **Apple Developer ID + Notarization** instead. Users download a `.dmg` or `.
      --team-id "YOUR_TEAM_ID" \
      --password "app-specific-password"
    ```
-3. **Build & sign with Hardened Runtime** (supported directly by `scripts/build-app.sh`):
+3. **Build, sign, package `.dmg`, notarize, and staple** in one command using `scripts/release-macos.sh`:
    ```bash
    SIGN_IDENTITY="Developer ID Application: Your Name (YOUR_TEAM_ID)" \
-     ./scripts/build-app.sh
+   NOTARY_PROFILE="reelbrief-notary" \
+     ./scripts/release-macos.sh
    ```
-   Under the hood, this runs:
+   Under the hood, `scripts/build-app.sh` signs with Hardened Runtime:
    ```bash
    codesign --deep --force --options runtime --timestamp \
      --entitlements Resources/ReelBrief.entitlements \
      --sign "$SIGN_IDENTITY" \
      ~/Applications/ReelBrief.app
    ```
-4. **Zip, Notarize, and Staple**:
-   ```bash
-   ditto -c -k --keepParent ~/Applications/ReelBrief.app /tmp/ReelBrief.zip
-   xcrun notarytool submit /tmp/ReelBrief.zip \
-     --keychain-profile "reelbrief-notary" --wait
-   xcrun stapler staple ~/Applications/ReelBrief.app
-   spctl --assess --type execute --verbose ~/Applications/ReelBrief.app
-   ```
-   When `spctl` prints `accepted (source=Notarized Developer ID)`, you can ship the `.dmg` or `.zip` anywhere.
+   Then `release-macos.sh` builds `ReelBrief.dmg` (`hdiutil`), submits to Apple (`xcrun notarytool submit --wait`), staples the ticket (`xcrun stapler staple`), and verifies with `spctl --assess --type execute --verbose`. When `spctl` prints `accepted (source=Notarized Developer ID)`, the `.dmg` is ready to ship anywhere.
 
 ### Bonus: No More Permission Resets on Updates
 Ad-hoc signed builds (`--sign -`) change their code-directory hash (`cdhash`) every time you recompile. macOS TCC treats each new build as a stranger and forgets your Screen Recording and Microphone permissions.
@@ -74,26 +67,46 @@ Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** 
 | **Traditional OV / EV Code Signing Cert** (DigiCert, Sectigo, SSL.com) | **~$250–$600/yr** | Global (requires hardware USB token or cloud HSM) | EV/OV certs build reputation; slower & pricier than Azure Artifact Signing | Direct `.exe`/`.msi` if outside US/Canada and not using the Store |
 
 ### Recommended Windows Path: Microsoft Store (MSIX) First
-If you already have a **Microsoft Partner Center** account (e.g., from Edge Extensions):
-1. Enroll in the **Windows & Xbox** program in Partner Center (**$0** — Microsoft removed the individual registration fee).
-2. Package the Rust Windows build (`reelbrief.exe` + `reelbrief-process.exe` + `ffmpeg.exe`) as an **MSIX** (`MakeAppx.exe` or `cargo-packager`) with `runFullTrust` capability (standard for Win32/Rust desktop apps).
-3. Submit to the Microsoft Store. Microsoft reviews and **signs the MSIX automatically** — users install with one click, zero SmartScreen popups, and automatic background updates.
-4. For direct GitHub Releases `.msi` downloads alongside the Store, add **Azure Artifact Signing** (`$9.99/mo`) if eligible, or point Windows users to the Store listing for the frictionless install.
+If you already have a **Microsoft Partner Center** account (for example, from Edge Extensions):
+1. **Enroll in Windows & Xbox** inside Partner Center (**$0** — Microsoft removed the individual registration fee) and reserve the app name **ReelBrief**.
+2. **Update `cross-platform/packaging/windows/AppxManifest.xml`** with your Partner Center `Publisher` CN (`CN=XXXXXXXX-XXXX-...`) and `Identity Name`.
+3. **Build the `.msix` package** on Windows:
+   ```powershell
+   .\cross-platform\packaging\windows\build-msix.ps1
+   ```
+   This compiles the release binary, stages `AppxManifest.xml` and icons, and packs `ReelBrief.msix` using `makeappx.exe`.
+4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run local `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps.
+5. **Submit `ReelBrief.msix`**: Microsoft reviews and **signs the MSIX automatically** — users install with one click, zero SmartScreen popups, and automatic background updates.
+6. *(Optional)* For direct GitHub Releases `.msi`/`.exe` downloads outside the Store, add **Azure Artifact Signing** (`$9.99/mo`) if eligible, or point Windows users to the Store listing for the frictionless install.
 
 ---
 
-## 3. Linux (Zero Gatekeeper, Community Trust)
+## 3. Linux (Zero Gatekeeper & Getting on Every Distro's Radar)
 
-Linux has **no OS-level Gatekeeper or SmartScreen blocker** that stops unsigned binaries from running. Trust comes from clean packaging and verifiable checksums:
+Linux has **no OS-level Gatekeeper or SmartScreen blocker** that stops unsigned binaries from running. The real challenge on Linux is **discoverability and trust** across many distributions.
 
-1. **Flathub (Flatpak)** *(Best desktop trust)*:
-   - Appears natively in GNOME Software and KDE Discover.
-   - Integrates cleanly with `xdg-desktop-portal` (`ScreenCast` + `GlobalShortcuts`) on Wayland.
-   - Flathub signs the OSTree repository automatically.
-2. **Signed `.deb` / `.rpm` Packages**:
-   - Sign your APT/RPM repository metadata with a dedicated GPG key for Ubuntu, Debian, and Fedora users.
-3. **`.AppImage` on GitHub Releases**:
-   - Publish a `SHA256SUMS.txt` file and attach **GitHub Artifact Attestations (Sigstore)** in GitHub Actions so security-conscious users can verify exact provenance (`gh attestation verify`).
+### What Gets ReelBrief onto Linux Distributions' Radar
+
+| Channel | File / Recipe in This Repo | Distros Reached | Why It Matters |
+| :--- | :--- | :--- | :--- |
+| **AppStream Metadata** | `cross-platform/packaging/linux/com.reelbrief.app.metainfo.xml` | All modern desktops | Required for GNOME Software, KDE Discover, Flathub, and AppImageHub to display ReelBrief's name, icon, summary, and screenshots. |
+| **Flathub (Flatpak)** | Manifest + `metainfo.xml` + `.desktop` | Ubuntu, Fedora, Arch, SteamOS, Linux Mint, Pop!_OS | **Best single submission.** Appears natively in Software Centers, integrates cleanly with `xdg-desktop-portal` (`ScreenCast` + `GlobalShortcuts`), and Flathub signs the OSTree repo automatically. |
+| **Arch AUR** | `cross-platform/packaging/linux/PKGBUILD` | Arch, Manjaro, EndeavourOS, CachyOS | Lets Arch users install and update with `yay -S reelbrief`. |
+| **Fedora COPR / RPM** | `cross-platform/packaging/linux/reelbrief.spec` + `cargo generate-rpm` | Fedora, RHEL, openSUSE | Native `.rpm` packages and auto-built COPR repos (`dnf copr enable`). |
+| **Debian / Ubuntu `.deb`** | `[package.metadata.deb]` (`cargo deb`) · Ubuntu PPA / openSUSE Build Service (OBS) | Ubuntu, Debian, Mint, Pop!_OS | Native `.deb` downloads on GitHub Releases; publish to a PPA or OBS for `apt upgrade` updates with GPG-signed repo metadata. |
+| **AppImage + AppImageHub** | `cross-platform/packaging/linux/build-appimage.sh` | Any Linux distro (zero install) | Runs anywhere right away; submitting the release URL to **AppImageHub** adds ReelBrief to the main AppImage catalog. |
+
+### AppImage: Should You Enable `zsync`?
+**Yes — enable `zsync` (`gh-releases-zsync`).**
+
+- **Zero extra infrastructure**: `build-appimage.sh` embeds update metadata directly via:
+  ```bash
+  appimagetool -u "gh-releases-zsync|vokativ|reelbrief|latest|ReelBrief-*x86_64.AppImage.zsync" ...
+  ```
+  It outputs a tiny `.AppImage.zsync` file right alongside `.AppImage` on GitHub Releases.
+- **Fast delta updates**: Modern Linux AppImage managers (**Gear Lever**, **AppImageUpdate**) download only the changed binary blocks instead of re-downloading the whole app on every release.
+- **Zero downside for everyone else**: Users who just download and double-click `ReelBrief-x86_64.AppImage` never see or need the `.zsync` file.
+- **Extra trust**: Publish `SHA256SUMS.txt` and attach **GitHub Artifact Attestations (Sigstore)** in `.github/workflows/cross-platform.yml` so users can verify exact provenance (`gh attestation verify`).
 
 ---
 

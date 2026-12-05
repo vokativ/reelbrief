@@ -444,12 +444,13 @@ struct MenuBarPopoverView: View {
 
             // 7. Clean Footer
             HStack {
-                Button("How it Works") {
+                Button("Setup & Guide") {
                     model.onShowOnboarding?()
                 }
                 .buttonStyle(.plain)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer()
 
@@ -459,6 +460,7 @@ struct MenuBarPopoverView: View {
                 .buttonStyle(.plain)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(14)
@@ -488,6 +490,7 @@ struct MenuBarPopoverView: View {
     private func badgePill(_ text: String, color: Color) -> some View {
         Text(text)
             .font(.caption2.weight(.semibold))
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(color.opacity(0.15))
@@ -651,20 +654,20 @@ struct MenuBarPopoverView: View {
 
     private func shortSensitivityHint(_ preset: DiffSensitivity) -> String {
         switch preset {
-        case .low: return "Major screen changes only."
-        case .medium: return "Catches modals and layout changes."
-        case .high: return "Catches subtle UI updates."
+        case .low: return "Big changes only."
+        case .medium: return "Popups and layout shifts."
+        case .high: return "Small visual tweaks."
         }
     }
 
     private func shortModeSubtitle(_ mode: RecordingMode) -> String {
         switch mode {
         case .feedbackOnly:
-            return "Notes + before/after shots (deletes video)"
+            return "Notes and before/after shots. Deletes video."
         case .feedbackAndVideo:
-            return "Notes, before/after shots & full video"
+            return "Notes, shots, and full .mp4 video."
         case .videoOnly:
-            return "Clean .mp4 screen recording"
+            return "Clean .mp4 screen recording."
         }
     }
 }

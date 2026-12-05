@@ -157,19 +157,19 @@ private struct OnboardingView: View {
                     icon: "mic.fill",
                     tint: .red,
                     title: "1. Talk, don't type",
-                    detail: "Press \(HotKeyManager.defaultShortcutDisplay) and speak while clicking through your app."
+                    detail: "Press \(HotKeyManager.defaultShortcutDisplay). Speak as you click."
                 )
                 storyCard(
                     icon: "sparkles.rectangle.stack",
                     tint: .blue,
                     title: "2. Auto notes & shots",
-                    detail: "Writes your notes and pairs before/after changes."
+                    detail: "Writes your notes. Pairs before/after shots."
                 )
                 storyCard(
                     icon: "doc.on.doc.fill",
                     tint: .green,
-                    title: "3. Paste to any AI",
-                    detail: "Copy one prompt — or just save a clean video."
+                    title: "3. Paste or save",
+                    detail: "Copy one AI prompt, or save a video."
                 )
             }
 
@@ -221,12 +221,14 @@ private struct OnboardingView: View {
                                 viewModel.openScreenRecordingSettings()
                             }
                             .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                         } else {
                             Button("Open Settings & Applications") {
                                 viewModel.openSettingsAndApplications()
                             }
                             .controlSize(.small)
                             .buttonStyle(.borderedProminent)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
 
@@ -316,7 +318,7 @@ private struct OnboardingView: View {
 
             // Footer
             HStack {
-                Text("Tip: After turning on Screen Recording in System Settings, macOS may ask to reopen ReelBrief.")
+                Text("macOS may ask to reopen ReelBrief after you allow Screen Recording.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -326,6 +328,7 @@ private struct OnboardingView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(22)

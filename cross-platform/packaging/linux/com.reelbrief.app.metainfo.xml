@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>com.reelbrief.app</id>
+  <name>ReelBrief</name>
+  <summary>Turn spoken screen recordings into notes and before/after screenshots</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <developer id="com.vokativ">
+    <name>Vokativ</name>
+  </developer>
+
+  <description>
+    <p>
+      Talk instead of typing bug reports. ReelBrief turns local screen and phone
+      recordings into timestamped notes, side-by-side before/after screenshots,
+      and synced mobile device logs.
+    </p>
+    <p>
+      Everything runs locally on your machine. No cloud uploads, no accounts,
+      and no API fees.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">com.reelbrief.app.desktop</launchable>
+
+  <provides>
+    <binary>reelbrief-cli</binary>
+  </provides>
+
+  <url type="homepage">https://github.com/vokativ/reelbrief</url>
+  <url type="bugtracker">https://github.com/vokativ/reelbrief/issues</url>
+  <url type="vcs-browser">https://github.com/vokativ/reelbrief</url>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Development</category>
+    <category>Utility</category>
+  </categories>
+
+  <keywords>
+    <keyword>screen recorder</keyword>
+    <keyword>feedback</keyword>
+    <keyword>screenshots</keyword>
+    <keyword>whisper</keyword>
+    <keyword>offline</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-05">
+      <description>
+        <p>Initial cross-platform release with local Whisper transcription, 8x6 visual diffing, before/after PNG stitching, and synchronized Android/iOS log slicing.</p>
+      </description>
+    </release>
+  </releases>
+</component>

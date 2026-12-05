@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <!-- Replace Publisher with your Microsoft Partner Center identity (CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX) -->
+  <Identity
+    Name="Vokativ.ReelBrief"
+    Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER_ID"
+    Version="0.1.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>ReelBrief</DisplayName>
+    <PublisherDisplayName>Vokativ</PublisherDisplayName>
+    <Description>Record your screen and voice locally to create written feedback notes, before/after screenshots, and synced mobile device logs.</Description>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="ReelBrief"
+      Executable="reelbrief-cli.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="ReelBrief"
+        Description="100% local screen and voice feedback recorder with automatic before/after screenshots."
+        BackgroundColor="#18181B"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Required for desktop Win32/CLI binaries; declare once in Partner Center submission notes -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

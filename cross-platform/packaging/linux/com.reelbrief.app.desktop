@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ReelBrief
+GenericName=Screen & Voice Feedback Recorder
+Comment=Turn screen and voice recordings into written notes and before/after screenshots locally
+Exec=reelbrief-cli %f
+Icon=com.reelbrief.app
+Terminal=true
+Categories=AudioVideo;Recorder;Development;Utility;
+Keywords=screen;recorder;feedback;whisper;screenshots;logs;
+StartupNotify=false

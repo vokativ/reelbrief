@@ -77,7 +77,44 @@ Override anytime with `REELBRIEF_WHISPER_BACKEND=vulkan|openvino|directml|coreml
 
 ---
 
+## Packaging for Distribution
+
+### Windows (Microsoft Store MSIX)
+
+1. Put your Partner Center Publisher ID in `packaging/windows/AppxManifest.xml` (or pass `-Publisher`).
+2. Run PowerShell from `cross-platform/`:
+   ```powershell
+   .\packaging\windows\build-msix.ps1 -Version "0.1.0.0" -Publisher "CN=YOUR-PUBLISHER-ID"
+   ```
+3. Upload `dist/ReelBrief-0.1.0.0-x64.msix` to Microsoft Partner Center.
+
+### Linux (`.deb`, `.rpm`, `.AppImage` + `zsync`, AUR & COPR)
+
+- **Debian / Ubuntu (`.deb`)**:
+  ```bash
+  cargo install cargo-deb
+  cargo deb -p reelbrief-cli
+  ```
+- **Fedora / RHEL / openSUSE (`.rpm`)**:
+  ```bash
+  cargo install cargo-generate-rpm
+  cargo build --release -p reelbrief-cli
+  cargo generate-rpm -p crates/reelbrief-cli
+  ```
+  A full Fedora/COPR spec is also ready at `packaging/linux/reelbrief.spec`.
+- **Portable AppImage with `zsync` delta updates**:
+  ```bash
+  ./packaging/linux/build-appimage.sh
+  ```
+  This outputs both `ReelBrief-<ver>-x86_64.AppImage` and `ReelBrief-<ver>-x86_64.AppImage.zsync` wired to GitHub Releases (`gh-releases-zsync`).
+- **Arch Linux (AUR)**: Build from `packaging/linux/PKGBUILD` (`makepkg -si`).
+- **Software Centers**: `packaging/linux/com.reelbrief.app.desktop` and `packaging/linux/com.reelbrief.app.metainfo.xml` provide AppStream metadata for GNOME Software, KDE Discover, Flathub, and AppImageHub.
+
+---
+
 ## Workspace Layout
 
 - `crates/reelbrief-core` — Pure-Rust visual diffing (`diff.rs`), local Whisper runner (`whisper.rs`), mobile log slicer (`logs.rs`), Hemingway-style report writer (`report.rs`), and OS capture backends (`capture.rs`).
-- `crates/reelbrief-cli` — Cross-platform command-line binary (`reelbrief-cli`).
+- `crates/reelbrief-cli` — Cross-platform command-line binary (`reelbrief-cli`) with `cargo-deb` and `cargo-generate-rpm` metadata.
+- `packaging/windows/` — Microsoft Store MSIX manifest and `build-msix.ps1`.
+- `packaging/linux/` — `.desktop`, AppStream `metainfo.xml`, `build-appimage.sh` (`zsync`), `PKGBUILD`, and `reelbrief.spec`.

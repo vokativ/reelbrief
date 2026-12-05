@@ -13,3 +13,38 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 reelbrief-core = { path = "../reelbrief-core" }
+
+[package.metadata.deb]
+name = "reelbrief"
+maintainer = "Vokativ <maintainers@vokativ.dev>"
+copyright = "2026, Vokativ"
+license-file = ["../../../LICENSE", "0"]
+depends = "$auto, ffmpeg"
+recommends = "scrcpy, adb"
+section = "video"
+priority = "optional"
+extended-description = """\
+Turn local screen and phone recordings into timestamped feedback notes, \
+side-by-side before/after screenshots, and synced mobile device logs. \
+100% local with zero cloud uploads."""
+assets = [
+    ["target/release/reelbrief-cli", "usr/bin/reelbrief-cli", "755"],
+    ["../../packaging/linux/com.reelbrief.app.desktop", "usr/share/applications/com.reelbrief.app.desktop", "644"],
+    ["../../packaging/linux/com.reelbrief.app.metainfo.xml", "usr/share/metainfo/com.reelbrief.app.metainfo.xml", "644"],
+    ["../../../Resources/AppIcon.png", "usr/share/icons/hicolor/256x256/apps/com.reelbrief.app.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "reelbrief"
+summary = "Turn local screen and voice recordings into notes and before/after screenshots"
+license = "MIT"
+assets = [
+    { source = "target/release/reelbrief-cli", dest = "/usr/bin/reelbrief-cli", mode = "755" },
+    { source = "packaging/linux/com.reelbrief.app.desktop", dest = "/usr/share/applications/com.reelbrief.app.desktop", mode = "644" },
+    { source = "packaging/linux/com.reelbrief.app.metainfo.xml", dest = "/usr/share/metainfo/com.reelbrief.app.metainfo.xml", mode = "644" },
+    { source = "../Resources/AppIcon.png", dest = "/usr/share/icons/hicolor/256x256/apps/com.reelbrief.app.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+ffmpeg-free = "*"
+

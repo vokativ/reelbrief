@@ -9,6 +9,10 @@ DerivedData/
 # Rust / Cargo
 target/
 
+# Release artifacts
+dist/
+*.dmg
+
 # macOS
 .DS_Store
 .AppleDouble

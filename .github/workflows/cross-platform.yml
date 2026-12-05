@@ -1,0 +1,142 @@
+name: Cross-Platform Rust CI & Packaging
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "cross-platform/**"
+      - ".github/workflows/cross-platform.yml"
+  pull_request:
+    paths:
+      - "cross-platform/**"
+      - ".github/workflows/cross-platform.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cross-platform -> target
+
+      - name: Run cargo test
+        working-directory: cross-platform
+        run: cargo test --workspace --all-targets
+
+  package-linux:
+    name: Package Linux (.deb, .rpm, .AppImage + zsync)
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cross-platform -> target
+
+      - name: Install packaging tools
+        run: |
+          cargo install cargo-deb cargo-generate-rpm --locked
+          sudo apt-get update
+          sudo apt-get install -y appstream desktop-file-utils zsync
+
+      - name: Validate desktop & AppStream metadata
+        working-directory: cross-platform/packaging/linux
+        run: |
+          desktop-file-validate com.reelbrief.app.desktop
+          appstreamcli validate --no-net com.reelbrief.app.metainfo.xml
+
+      - name: Build release binary
+        working-directory: cross-platform
+        run: cargo build --release -p reelbrief-cli
+
+      - name: Build .deb package
+        working-directory: cross-platform
+        run: |
+          mkdir -p dist
+          cargo deb -p reelbrief-cli --no-build --output dist/
+
+      - name: Build .rpm package
+        working-directory: cross-platform
+        run: |
+          mkdir -p dist
+          cargo generate-rpm -p crates/reelbrief-cli -o dist/
+
+      - name: Build AppImage + zsync delta file
+        working-directory: cross-platform
+        run: |
+          curl -fsSL -o /tmp/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${VERSION}" == "${GITHUB_REF_NAME}" ]]; then VERSION="0.1.0"; fi
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=/tmp/appimagetool VERSION="${VERSION}" \
+            bash packaging/linux/build-appimage.sh
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: reelbrief-linux-x86_64
+          path: |
+            cross-platform/dist/*.deb
+            cross-platform/dist/*.rpm
+            cross-platform/dist/*.AppImage
+            cross-platform/dist/*.AppImage.zsync
+
+  package-windows:
+    name: Package Windows (.exe & MSIX)
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cross-platform -> target
+
+      - name: Build Windows release binary and MSIX package
+        shell: pwsh
+        working-directory: cross-platform
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "$($Matches[1]).0" } else { "0.1.0.0" }
+          .\packaging\windows\build-msix.ps1 -Version $ver -Arch x64 -OutputDir dist
+          Copy-Item target\release\reelbrief-cli.exe dist\reelbrief-cli-x64.exe
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: reelbrief-windows-x64
+          path: |
+            cross-platform/dist/reelbrief-cli-x64.exe
+            cross-platform/dist/*.msix
+            cross-platform/target/msix-stage/**
