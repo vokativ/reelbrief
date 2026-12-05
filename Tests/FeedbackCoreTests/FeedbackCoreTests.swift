@@ -439,4 +439,43 @@ final class FeedbackCoreTests: XCTestCase {
         XCTAssertTrue(md.contains("Device Logs (00:02 – 00:12 · 1 error)"))
         XCTAssertTrue(md.contains("Payment failed with HTTP 500"))
     }
+
+    // MARK: - Frame Cache Quantization & Reuse
+
+    func testFrameCacheKeyQuantizationAndCacheHitSkipsFFmpeg() async throws {
+        // 0.25s quantization buckets
+        XCTAssertEqual(FrameExtractor.frameCacheKey(for: 10.02), FrameExtractor.frameCacheKey(for: 10.10))
+        XCTAssertNotEqual(FrameExtractor.frameCacheKey(for: 10.00), FrameExtractor.frameCacheKey(for: 10.50))
+
+        // Populate cache for all 4 candidate timestamps of t = 14.0s (8, 11, 13, 14)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("feedback-frame-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var cache: [Int: URL] = [:]
+        for ts in [8.0, 11.0, 13.0, 14.0] {
+            let dummyURL = tempDir.appendingPathComponent("cached_\(Int(ts)).png")
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: dummyURL)
+            cache[FrameExtractor.frameCacheKey(for: ts)] = dummyURL
+        }
+
+        // Using a nonexistent ffmpeg binary proves all 4 candidates hit the cache without spawning ffmpeg
+        let frames = try await FrameExtractor.extractCandidateFrames(
+            videoURL: tempDir.appendingPathComponent("nonexistent.mp4"),
+            targetTimeSec: 14.0,
+            videoDurationSec: 30.0,
+            into: tempDir,
+            prefix: "m01",
+            ffmpegPath: "/nonexistent/ffmpeg",
+            frameCache: &cache
+        )
+        XCTAssertEqual(frames.count, 4)
+        XCTAssertEqual(frames.map(\.imageURL.lastPathComponent), [
+            "cached_8.png",
+            "cached_11.png",
+            "cached_13.png",
+            "cached_14.png"
+        ])
+    }
 }

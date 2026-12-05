@@ -65,8 +65,8 @@ public enum ImageDiffAndStitcher {
         }
     }
 
-    /// Downsamples image to 320x180 8-bit grayscale luma bytes for fast, noise-tolerant comparison.
-    static func lumaBuffer(for image: CGImage) throws -> [UInt8] {
+    /// Downsamples image to 320x180 8-bit grayscale luma bytes for fast, noise-tolerant comparison (~57 KB).
+    public static func lumaBuffer(for image: CGImage) throws -> [UInt8] {
         var buffer = [UInt8](repeating: 0, count: sampleWidth * sampleHeight)
         let colorSpace = CGColorSpaceCreateDeviceGray()
         guard let context = CGContext(
@@ -91,7 +91,7 @@ public enum ImageDiffAndStitcher {
         return computeDiff(lumaA: bufA, lumaB: bufB)
     }
 
-    static func computeDiff(lumaA: [UInt8], lumaB: [UInt8]) -> ImageDiffScore {
+    public static func computeDiff(lumaA: [UInt8], lumaB: [UInt8]) -> ImageDiffScore {
         let count = sampleWidth * sampleHeight
         precondition(lumaA.count == count && lumaB.count == count)
 
@@ -175,8 +175,10 @@ public enum ImageDiffAndStitcher {
         }
 
         let buffers: [[UInt8]] = try candidates.map { candidate in
-            let img = try loadCGImage(from: candidate.imageURL)
-            return try lumaBuffer(for: img)
+            try autoreleasepool {
+                let img = try loadCGImage(from: candidate.imageURL)
+                return try lumaBuffer(for: img)
+            }
         }
 
         let lastIndex = candidates.count - 1
@@ -248,79 +250,81 @@ public enum ImageDiffAndStitcher {
         to outputURL: URL,
         maxPanelWidth: Int = 1600
     ) throws -> CGImage {
-        let baseW = max(beforeImage.width, afterImage.width)
-        let baseH = max(beforeImage.height, afterImage.height)
+        try autoreleasepool {
+            let baseW = max(beforeImage.width, afterImage.width)
+            let baseH = max(beforeImage.height, afterImage.height)
 
-        let scale: Double = baseW > maxPanelWidth ? Double(maxPanelWidth) / Double(baseW) : 1.0
-        let panelW = max(1, Int((Double(baseW) * scale).rounded()))
-        let panelH = max(1, Int((Double(baseH) * scale).rounded()))
-        let dividerW = 4
-        let headerH = max(40, min(64, Int((Double(panelH) * 0.06).rounded())))
+            let scale: Double = baseW > maxPanelWidth ? Double(maxPanelWidth) / Double(baseW) : 1.0
+            let panelW = max(1, Int((Double(baseW) * scale).rounded()))
+            let panelH = max(1, Int((Double(baseH) * scale).rounded()))
+            let dividerW = 4
+            let headerH = max(40, min(64, Int((Double(panelH) * 0.06).rounded())))
 
-        let totalW = panelW * 2 + dividerW
-        let totalH = panelH + headerH
+            let totalW = panelW * 2 + dividerW
+            let totalH = panelH + headerH
 
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let ctx = CGContext(
-            data: nil,
-            width: totalW,
-            height: totalH,
-            bitsPerComponent: 8,
-            bytesPerRow: totalW * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            throw FeedbackError.imageProcessingFailed("Could not allocate CGContext for side-by-side composite")
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            guard let ctx = CGContext(
+                data: nil,
+                width: totalW,
+                height: totalH,
+                bitsPerComponent: 8,
+                bytesPerRow: totalW * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else {
+                throw FeedbackError.imageProcessingFailed("Could not allocate CGContext for side-by-side composite")
+            }
+
+            ctx.interpolationQuality = .high
+
+            // Background fill (dark slate)
+            ctx.setFillColor(CGColor(red: 0.094, green: 0.102, blue: 0.125, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+
+            // Draw images (CoreGraphics origin is bottom-left, so header is at y = panelH ... totalH)
+            ctx.draw(beforeImage, in: CGRect(x: 0, y: 0, width: panelW, height: panelH))
+            ctx.draw(afterImage, in: CGRect(x: panelW + dividerW, y: 0, width: panelW, height: panelH))
+
+            // Vertical divider
+            ctx.setFillColor(CGColor(red: 0.22, green: 0.25, blue: 0.32, alpha: 1.0))
+            ctx.fill(CGRect(x: panelW, y: 0, width: dividerW, height: totalH))
+
+            // Subtle accent bars along top edge of each header
+            let accentH: CGFloat = 3.0
+            // Amber accent for BEFORE
+            ctx.setFillColor(CGColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: CGFloat(totalH) - accentH, width: CGFloat(panelW), height: accentH))
+            // Emerald accent for AFTER
+            ctx.setFillColor(CGColor(red: 0.06, green: 0.73, blue: 0.51, alpha: 1.0))
+            ctx.fill(CGRect(x: CGFloat(panelW + dividerW), y: CGFloat(totalH) - accentH, width: CGFloat(panelW), height: accentH))
+
+            // Draw crisp header labels using CoreText
+            let fontSize = max(14.0, min(22.0, Double(headerH) * 0.42))
+            drawHeaderText(
+                beforeLabel,
+                in: ctx,
+                x: 16,
+                headerBottomY: CGFloat(panelH),
+                headerHeight: CGFloat(headerH),
+                fontSize: CGFloat(fontSize)
+            )
+            drawHeaderText(
+                afterLabel,
+                in: ctx,
+                x: CGFloat(panelW + dividerW) + 16,
+                headerBottomY: CGFloat(panelH),
+                headerHeight: CGFloat(headerH),
+                fontSize: CGFloat(fontSize)
+            )
+
+            guard let resultImage = ctx.makeImage() else {
+                throw FeedbackError.imageProcessingFailed("Failed to create CGImage from side-by-side context")
+            }
+            try savePNG(resultImage, to: outputURL)
+            return resultImage
         }
-
-        ctx.interpolationQuality = .high
-
-        // Background fill (dark slate)
-        ctx.setFillColor(CGColor(red: 0.094, green: 0.102, blue: 0.125, alpha: 1.0))
-        ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
-
-        // Draw images (CoreGraphics origin is bottom-left, so header is at y = panelH ... totalH)
-        ctx.draw(beforeImage, in: CGRect(x: 0, y: 0, width: panelW, height: panelH))
-        ctx.draw(afterImage, in: CGRect(x: panelW + dividerW, y: 0, width: panelW, height: panelH))
-
-        // Vertical divider
-        ctx.setFillColor(CGColor(red: 0.22, green: 0.25, blue: 0.32, alpha: 1.0))
-        ctx.fill(CGRect(x: panelW, y: 0, width: dividerW, height: totalH))
-
-        // Subtle accent bars along top edge of each header
-        let accentH: CGFloat = 3.0
-        // Amber accent for BEFORE
-        ctx.setFillColor(CGColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1.0))
-        ctx.fill(CGRect(x: 0, y: CGFloat(totalH) - accentH, width: CGFloat(panelW), height: accentH))
-        // Emerald accent for AFTER
-        ctx.setFillColor(CGColor(red: 0.06, green: 0.73, blue: 0.51, alpha: 1.0))
-        ctx.fill(CGRect(x: CGFloat(panelW + dividerW), y: CGFloat(totalH) - accentH, width: CGFloat(panelW), height: accentH))
-
-        // Draw crisp header labels using CoreText
-        let fontSize = max(14.0, min(22.0, Double(headerH) * 0.42))
-        drawHeaderText(
-            beforeLabel,
-            in: ctx,
-            x: 16,
-            headerBottomY: CGFloat(panelH),
-            headerHeight: CGFloat(headerH),
-            fontSize: CGFloat(fontSize)
-        )
-        drawHeaderText(
-            afterLabel,
-            in: ctx,
-            x: CGFloat(panelW + dividerW) + 16,
-            headerBottomY: CGFloat(panelH),
-            headerHeight: CGFloat(headerH),
-            fontSize: CGFloat(fontSize)
-        )
-
-        guard let resultImage = ctx.makeImage() else {
-            throw FeedbackError.imageProcessingFailed("Failed to create CGImage from side-by-side context")
-        }
-        try savePNG(resultImage, to: outputURL)
-        return resultImage
     }
 
     private static func drawHeaderText(

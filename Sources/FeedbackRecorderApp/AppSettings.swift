@@ -69,7 +69,7 @@ final class AppSettings {
             Keys.keepRawVideo: false,
             Keys.sensitivity: DiffSensitivity.medium.rawValue,
             Keys.hasCompletedOnboarding: false,
-            Keys.askBeforeRecording: true,
+            Keys.askBeforeRecording: false,
             Keys.lastRecordingMode: RecordingMode.feedbackOnly.rawValue
         ])
     }

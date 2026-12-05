@@ -123,7 +123,8 @@ final class ScreenRecorder {
     func startRecording(
         displayID: CGDirectDisplayID?,
         captureMic: Bool,
-        captureSystemAudio: Bool
+        captureSystemAudio: Bool,
+        excludedWindowIDs: Set<CGWindowID> = []
     ) async throws -> URL {
         guard stream == nil else {
             throw ScreenRecorderError.alreadyRecording
@@ -138,7 +139,8 @@ final class ScreenRecorder {
         let pixelWidth = max(2, (Int(Double(display.width) * scale) / 2) * 2)
         let pixelHeight = max(2, (Int(Double(display.height) * scale) / 2) * 2)
 
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let excludedWindows = content.windows.filter { excludedWindowIDs.contains($0.windowID) }
+        let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
         let config = SCStreamConfiguration()
         config.capturesAudio = captureSystemAudio
         config.excludesCurrentProcessAudio = true

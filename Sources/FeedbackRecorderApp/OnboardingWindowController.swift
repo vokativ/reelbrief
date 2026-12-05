@@ -19,6 +19,12 @@ final class OnboardingViewModel {
     var microphoneStatus: AVAuthorizationStatus = .notDetermined
     var targetProjectURL: URL?
 
+    var allReady: Bool {
+        screenRecordingGranted
+            && microphoneStatus == .authorized
+            && targetProjectURL != nil
+    }
+
     init(
         settings: AppSettings,
         onChooseProjectFolder: @escaping () -> URL?,
@@ -113,52 +119,46 @@ private struct OnboardingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            // Header
-            HStack(spacing: 12) {
-                Image(systemName: "record.circle.fill")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.red)
-                VStack(alignment: .leading, spacing: 2) {
+            // Header with vintage cameraman app icon
+            HStack(spacing: 14) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.15), radius: 4, x: 0, y: 2)
+
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Welcome to ReelBrief")
                         .font(.title2.bold())
                     Text("Show and tell for your screen. Private and free on your Mac.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                    Text("100% local · Zero cloud uploads · Zero API fees")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
                 }
             }
 
-            // Privacy & What It Does
-            GroupBox {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("100% On Your Mac", systemImage: "lock.shield")
-                        .font(.headline)
-                    Text("Record your screen and talk through what you see. ReelBrief writes down your words and grabs matching screenshots. When something changes on screen, it pairs before and after shots side by side. Nothing leaves your Mac. No cloud. No API fees.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(4)
-            }
-
-            // 3-Step Quick Guide
-            VStack(alignment: .leading, spacing: 8) {
-                Text("How It Works")
-                    .font(.headline)
-                quickStepRow(
-                    number: "1",
-                    title: "Record (\(HotKeyManager.defaultShortcutDisplay) or Menu Bar)",
-                    detail: "Click through your app and speak naturally."
+            // 3 Crisp Hemingway Visual Story Cards
+            HStack(spacing: 10) {
+                storyCard(
+                    icon: "mic.fill",
+                    tint: .red,
+                    title: "1. Talk, don't type",
+                    detail: "Press \(HotKeyManager.defaultShortcutDisplay) and speak while clicking through your app."
                 )
-                quickStepRow(
-                    number: "2",
-                    title: "Stop (\(HotKeyManager.defaultShortcutDisplay))",
-                    detail: "ReelBrief writes your notes and pulls matching before/after screenshots."
+                storyCard(
+                    icon: "sparkles.rectangle.stack",
+                    tint: .blue,
+                    title: "2. Auto notes & shots",
+                    detail: "Writes your notes and pairs before/after changes."
                 )
-                quickStepRow(
-                    number: "3",
-                    title: "Paste to Your AI",
-                    detail: "Click \"Copy AI Prompt\" in the menu bar and paste it into your coding assistant."
+                storyCard(
+                    icon: "doc.on.doc.fill",
+                    tint: .green,
+                    title: "3. Paste to any AI",
+                    detail: "Copy one prompt — or just save a clean video."
                 )
             }
 
@@ -240,7 +240,7 @@ private struct OnboardingView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Done") {
+                Button(viewModel.allReady ? "Done — Ready to Record" : "I'll Finish Later") {
                     viewModel.completeOnboarding()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -248,7 +248,25 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 580, height: 675)
+        .frame(width: 580, height: 590)
+    }
+
+    private func storyCard(icon: String, tint: Color, title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.caption.weight(.bold))
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
     private var microphoneStatusLabel: String {
@@ -269,25 +287,6 @@ private struct OnboardingView: View {
             return "Saving feedback notes and screenshots to \(url.path)"
         }
         return "Choose the project folder where your feedback notes and screenshots should be saved."
-    }
-
-    private func quickStepRow(number: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(number)
-                .font(.caption.bold())
-                .frame(width: 20, height: 20)
-                .background(Color.accentColor.opacity(0.15))
-                .foregroundStyle(Color.accentColor)
-                .clipShape(Circle())
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 
     private func checklistRow(
@@ -339,6 +338,8 @@ final class OnboardingWindowController {
     private let viewModel: OnboardingViewModel
     private var window: NSWindow?
     private var keyObserver: NSObjectProtocol?
+    private var closeObserver: NSObjectProtocol?
+    private var pollTimer: Timer?
 
     init(
         settings: AppSettings,
@@ -357,6 +358,7 @@ final class OnboardingWindowController {
             }
         )
         closeWindow = { [weak self] in
+            self?.stopPolling()
             self?.window?.close()
         }
         moveWindowToSide = { [weak self] in
@@ -376,6 +378,28 @@ final class OnboardingWindowController {
         window.setFrame(frame, display: true, animate: true)
     }
 
+    private func updateWindowLevel() {
+        window?.level = viewModel.allReady ? .normal : .floating
+    }
+
+    private func startPolling() {
+        stopPolling()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.viewModel.refreshStatus()
+                self.updateWindowLevel()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
     func show() {
         viewModel.refreshStatus()
 
@@ -385,6 +409,8 @@ final class OnboardingWindowController {
             newWindow.title = "ReelBrief — Setup & How to Use"
             newWindow.styleMask = [.titled, .closable, .miniaturizable]
             newWindow.isReleasedWhenClosed = false
+            newWindow.hidesOnDeactivate = false
+            newWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             newWindow.center()
             self.window = newWindow
 
@@ -395,10 +421,23 @@ final class OnboardingWindowController {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.viewModel.refreshStatus()
+                    self?.updateWindowLevel()
+                }
+            }
+
+            self.closeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: newWindow,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.stopPolling()
                 }
             }
         }
 
+        updateWindowLevel()
+        startPolling()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }

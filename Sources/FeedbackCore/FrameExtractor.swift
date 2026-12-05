@@ -108,6 +108,11 @@ public struct FrameExtractor: Sendable {
         }
     }
 
+    /// Quantizes a timestamp to 0.25s buckets so nearby moments reuse already-extracted PNG frames.
+    public static func frameCacheKey(for timestampSec: Double, quantumSec: Double = 0.25) -> Int {
+        Int((max(0.0, timestampSec) / quantumSec).rounded())
+    }
+
     public static func extractCandidateFrames(
         videoURL: URL,
         targetTimeSec: Double,
@@ -116,11 +121,45 @@ public struct FrameExtractor: Sendable {
         prefix: String,
         ffmpegPath: String = "/opt/homebrew/bin/ffmpeg"
     ) async throws -> [CandidateFrame] {
+        var emptyCache: [Int: URL] = [:]
+        return try await extractCandidateFrames(
+            videoURL: videoURL,
+            targetTimeSec: targetTimeSec,
+            videoDurationSec: videoDurationSec,
+            into: directory,
+            prefix: prefix,
+            ffmpegPath: ffmpegPath,
+            frameCache: &emptyCache
+        )
+    }
+
+    public static func extractCandidateFrames(
+        videoURL: URL,
+        targetTimeSec: Double,
+        videoDurationSec: Double,
+        into directory: URL,
+        prefix: String,
+        ffmpegPath: String = "/opt/homebrew/bin/ffmpeg",
+        frameCache: inout [Int: URL]
+    ) async throws -> [CandidateFrame] {
         let candidates = candidateTimestamps(for: targetTimeSec, videoDurationSec: videoDurationSec)
         var frames: [CandidateFrame] = []
         frames.reserveCapacity(candidates.count)
 
         for (idx, candidate) in candidates.enumerated() {
+            let bucket = frameCacheKey(for: candidate.timestampSec)
+            if let cachedURL = frameCache[bucket],
+               FileManager.default.fileExists(atPath: cachedURL.path) {
+                frames.append(
+                    CandidateFrame(
+                        offsetLabel: candidate.label,
+                        timestampSec: candidate.timestampSec,
+                        imageURL: cachedURL
+                    )
+                )
+                continue
+            }
+
             let safeLabel = candidate.label.replacingOccurrences(of: "-", with: "minus_")
             let url = directory.appendingPathComponent("\(prefix)_\(idx)_\(safeLabel).png")
             try await extractFrame(
@@ -129,6 +168,7 @@ public struct FrameExtractor: Sendable {
                 to: url,
                 ffmpegPath: ffmpegPath
             )
+            frameCache[bucket] = url
             frames.append(
                 CandidateFrame(
                     offsetLabel: candidate.label,

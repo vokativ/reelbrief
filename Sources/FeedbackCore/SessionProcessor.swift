@@ -69,72 +69,74 @@ public final class SessionProcessor: Sendable {
         )
         let coalescedSegments = WhisperRunner.coalesceSegments(rawSegments)
 
-        // 3. Multi-offset frame extraction, local diffing, and side-by-side stitching
+        // 3. Multi-offset frame extraction (with 0.25s timestamp cache), local diffing, and side-by-side stitching
         var moments: [FeedbackMoment] = []
-        var previousStaticImage: CGImage?
+        // Store only the 57 KB 320x180 luma buffer between moments instead of a full-resolution CGImage
+        var previousStaticLuma: [UInt8]?
         var previousStaticRelativePath: String?
+        var frameCache: [Int: URL] = [:]
+        let frameCacheDir = tempWorkDir.appendingPathComponent("frames", isDirectory: true)
+        try fm.createDirectory(at: frameCacheDir, withIntermediateDirectories: true)
 
         let totalMoments = coalescedSegments.count
         for (idx, segment) in coalescedSegments.enumerated() {
             let momentNumber = idx + 1
             onProgress?(.analyzingFrames(current: momentNumber, total: totalMoments))
 
-            // Use midpoint of the moment (or start + min(1.5, duration/2)) as anchor `t`
+            // Use midpoint of the moment as anchor `t`
             // so [t-6s, t-3s, t-1s, t] cleanly captures what the user was looking at and any UI transition.
             let targetT = min(durationSec, (segment.startSec + segment.endSec) / 2.0)
-
-            let momentTempDir = tempWorkDir.appendingPathComponent("moment_\(momentNumber)", isDirectory: true)
-            try fm.createDirectory(at: momentTempDir, withIntermediateDirectories: true)
 
             let candidates = try await FrameExtractor.extractCandidateFrames(
                 videoURL: config.videoURL,
                 targetTimeSec: targetT,
                 videoDurationSec: durationSec,
-                into: momentTempDir,
+                into: frameCacheDir,
                 prefix: String(format: "m%02d", momentNumber),
-                ffmpegPath: config.ffmpegPath
+                ffmpegPath: config.ffmpegPath,
+                frameCache: &frameCache
             )
 
-            let comparison = try ImageDiffAndStitcher.analyzeCandidates(
-                candidates,
-                sensitivity: config.sensitivity
-            )
-
-            let secTag = TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)
-                .replacingOccurrences(of: ":", with: "-")
-
-            let logSlice: [DeviceLogEntry]?
-            if !parsedDeviceLogs.isEmpty {
-                let sliced = LogSlicer.slice(entries: parsedDeviceLogs, around: targetT)
-                logSlice = sliced.isEmpty ? nil : sliced
-            } else {
-                logSlice = nil
-            }
-
-            if comparison.hasVisualChange, let before = comparison.beforeFrame {
-                let filename = String(format: "%02d_%@_change.png", momentNumber, secTag)
-                let relativePath = "screenshots/\(filename)"
-                let outputURL = screenshotsDir.appendingPathComponent(filename)
-
-                let beforeImg = try ImageDiffAndStitcher.loadCGImage(from: before.imageURL)
-                let afterImg = try ImageDiffAndStitcher.loadCGImage(from: comparison.afterFrame.imageURL)
-                let beforeLabel = "BEFORE · \(TimestampFormatter.formatMMSS(before.timestampSec)) (\(before.offsetLabel))"
-                let afterLabel = "AFTER · \(TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)) (\(comparison.afterFrame.offsetLabel))"
-
-                _ = try ImageDiffAndStitcher.renderSideBySide(
-                    beforeImage: beforeImg,
-                    beforeLabel: beforeLabel,
-                    afterImage: afterImg,
-                    afterLabel: afterLabel,
-                    to: outputURL
+            let moment: FeedbackMoment = try autoreleasepool {
+                let comparison = try ImageDiffAndStitcher.analyzeCandidates(
+                    candidates,
+                    sensitivity: config.sensitivity
                 )
 
-                // A visual change resets the static-screen dedup baseline to the new "after" frame
-                previousStaticImage = afterImg
-                previousStaticRelativePath = nil
+                let secTag = TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)
+                    .replacingOccurrences(of: ":", with: "-")
 
-                moments.append(
-                    FeedbackMoment(
+                let logSlice: [DeviceLogEntry]?
+                if !parsedDeviceLogs.isEmpty {
+                    let sliced = LogSlicer.slice(entries: parsedDeviceLogs, around: targetT)
+                    logSlice = sliced.isEmpty ? nil : sliced
+                } else {
+                    logSlice = nil
+                }
+
+                if comparison.hasVisualChange, let before = comparison.beforeFrame {
+                    let filename = String(format: "%02d_%@_change.png", momentNumber, secTag)
+                    let relativePath = "screenshots/\(filename)"
+                    let outputURL = screenshotsDir.appendingPathComponent(filename)
+
+                    let beforeImg = try ImageDiffAndStitcher.loadCGImage(from: before.imageURL)
+                    let afterImg = try ImageDiffAndStitcher.loadCGImage(from: comparison.afterFrame.imageURL)
+                    let beforeLabel = "BEFORE · \(TimestampFormatter.formatMMSS(before.timestampSec)) (\(before.offsetLabel))"
+                    let afterLabel = "AFTER · \(TimestampFormatter.formatMMSS(comparison.afterFrame.timestampSec)) (\(comparison.afterFrame.offsetLabel))"
+
+                    _ = try ImageDiffAndStitcher.renderSideBySide(
+                        beforeImage: beforeImg,
+                        beforeLabel: beforeLabel,
+                        afterImage: afterImg,
+                        afterLabel: afterLabel,
+                        to: outputURL
+                    )
+
+                    // A visual change resets the static-screen dedup baseline to the new "after" frame's luma
+                    previousStaticLuma = try ImageDiffAndStitcher.lumaBuffer(for: afterImg)
+                    previousStaticRelativePath = nil
+
+                    return FeedbackMoment(
                         index: momentNumber,
                         startSec: segment.startSec,
                         endSec: segment.endSec,
@@ -149,36 +151,35 @@ public final class SessionProcessor: Sendable {
                         reusedPreviousScreenshot: false,
                         logSnippet: logSlice
                     )
-                )
-            } else {
-                let currentImg = try ImageDiffAndStitcher.loadCGImage(from: comparison.afterFrame.imageURL)
-                var reused = false
-                var chosenRelativePath: String
+                } else {
+                    let currentImg = try ImageDiffAndStitcher.loadCGImage(from: comparison.afterFrame.imageURL)
+                    let currentLuma = try ImageDiffAndStitcher.lumaBuffer(for: currentImg)
+                    var reused = false
+                    var chosenRelativePath: String
 
-                if let prevImg = previousStaticImage, let prevPath = previousStaticRelativePath {
-                    let dedupScore = try ImageDiffAndStitcher.computeDiff(lhs: prevImg, rhs: currentImg)
-                    if !ImageDiffAndStitcher.isVisualChange(dedupScore, sensitivity: config.sensitivity) {
-                        reused = true
-                        chosenRelativePath = prevPath
+                    if let prevLuma = previousStaticLuma, let prevPath = previousStaticRelativePath {
+                        let dedupScore = ImageDiffAndStitcher.computeDiff(lumaA: prevLuma, lumaB: currentLuma)
+                        if !ImageDiffAndStitcher.isVisualChange(dedupScore, sensitivity: config.sensitivity) {
+                            reused = true
+                            chosenRelativePath = prevPath
+                        } else {
+                            let filename = String(format: "%02d_%@.png", momentNumber, secTag)
+                            chosenRelativePath = "screenshots/\(filename)"
+                            let outputURL = screenshotsDir.appendingPathComponent(filename)
+                            try fm.copyItem(at: comparison.afterFrame.imageURL, to: outputURL)
+                            previousStaticLuma = currentLuma
+                            previousStaticRelativePath = chosenRelativePath
+                        }
                     } else {
                         let filename = String(format: "%02d_%@.png", momentNumber, secTag)
                         chosenRelativePath = "screenshots/\(filename)"
                         let outputURL = screenshotsDir.appendingPathComponent(filename)
                         try fm.copyItem(at: comparison.afterFrame.imageURL, to: outputURL)
-                        previousStaticImage = currentImg
+                        previousStaticLuma = currentLuma
                         previousStaticRelativePath = chosenRelativePath
                     }
-                } else {
-                    let filename = String(format: "%02d_%@.png", momentNumber, secTag)
-                    chosenRelativePath = "screenshots/\(filename)"
-                    let outputURL = screenshotsDir.appendingPathComponent(filename)
-                    try fm.copyItem(at: comparison.afterFrame.imageURL, to: outputURL)
-                    previousStaticImage = currentImg
-                    previousStaticRelativePath = chosenRelativePath
-                }
 
-                moments.append(
-                    FeedbackMoment(
+                    return FeedbackMoment(
                         index: momentNumber,
                         startSec: segment.startSec,
                         endSec: segment.endSec,
@@ -193,8 +194,9 @@ public final class SessionProcessor: Sendable {
                         reusedPreviousScreenshot: reused,
                         logSnippet: logSlice
                     )
-                )
+                }
             }
+            moments.append(moment)
         }
 
         // 4. Write FEEDBACK.md, transcript.md, session.json & atomically update feedback/latest

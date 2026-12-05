@@ -2,9 +2,10 @@ import AppKit
 import CoreGraphics
 import FeedbackCore
 import Foundation
+import SwiftUI
 
 @MainActor
-final class MenuBarController: NSObject, NSMenuDelegate {
+final class MenuBarController: NSObject {
     private enum AppState {
         case idle
         case recording(startedAt: Date, sourceLabel: String)
@@ -13,15 +14,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private let statusItem: NSStatusItem
-    private let menu: NSMenu
+    private let popover: NSPopover
+    private let popoverModel: PopoverViewModel
     private let settings: AppSettings
     private let recorder: ScreenRecorder
     private let mobileRecorder = MobileRecorder()
+    private let recordingHUD = RecordingHUDController()
     private let notifications: NotificationHelper
 
     private var state: AppState = .idle {
         didSet {
             updateStatusItemTitle()
+            syncPopoverModel()
         }
     }
 
@@ -41,21 +45,37 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         notifications: NotificationHelper
     ) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        self.menu = NSMenu()
+        self.popover = NSPopover()
+        self.popoverModel = PopoverViewModel()
         self.settings = settings
         self.recorder = recorder
         self.notifications = notifications
 
         super.init()
 
-        self.menu.delegate = self
-        self.statusItem.menu = self.menu
+        // Configure custom vintage camera template icon & click action
+        if let button = statusItem.button {
+            button.image = MenuBarIcon.cameraTemplate
+            button.imagePosition = .imageLeading
+            button.target = self
+            button.action = #selector(handleStatusItemClick(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        statusItem.autosaveName = "ReelBriefStatusItem"
+
+        // Configure sleek native SwiftUI popover
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = NSHostingController(rootView: MenuBarPopoverView(model: popoverModel))
+
+        wirePopoverCallbacks()
 
         self.recorder.onUnexpectedError = { [weak self] error in
             guard let self else { return }
             self.stopTimer()
+            self.recordingHUD.hide()
             self.state = .idle
-            self.lastSummary = "Recording stopped: \(error.localizedDescription)"
+            self.lastSummary = "Stopped: \(error.localizedDescription)"
             self.notifications.notify(
                 title: "ReelBrief Error",
                 body: error.localizedDescription
@@ -63,23 +83,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         updateStatusItemTitle()
-        statusItem.autosaveName = "ReelBriefStatusItem"
-        refreshSourcesInBackground()
+        syncPopoverModel()
     }
 
-    // MARK: - Public Actions (called by HotKeyManager, AppDelegate, or menu)
+    // MARK: - Public Actions (called by HotKeyManager, AppDelegate)
 
     func showMenuFromReopen() {
-        rebuildMenu()
-        refreshSourcesInBackground()
+        syncPopoverModel()
         NSApp.activate(ignoringOtherApps: true)
         if let button = statusItem.button,
            let window = button.window,
            window.occlusionState.contains(.visible) {
-            button.performClick(nil)
+            if !popover.isShown {
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            }
         } else {
-            // Fallback when the menu bar icon is hidden behind a MacBook notch
-            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            // Fallback when the menu bar icon is hidden behind a MacBook notch:
+            // open onboarding/guide or show a quick menu at cursor.
+            showOnboarding()
         }
     }
 
@@ -89,6 +110,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     func showOnboarding() {
+        popover.performClose(nil)
         if onboardingController == nil {
             onboardingController = OnboardingWindowController(
                 settings: settings,
@@ -113,51 +135,184 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - NSMenuDelegate
+    // MARK: - Status Item Click & Popover Wiring
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        rebuildMenu()
-        refreshSourcesInBackground()
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            popover.performClose(nil)
+            showRightClickMenu(from: sender)
+            return
+        }
+
+        if popover.isShown {
+            popover.performClose(sender)
+        } else {
+            syncPopoverModel()
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        }
     }
 
-    // MARK: - Status Bar UI
+    private func showRightClickMenu(from button: NSStatusBarButton) {
+        let quickMenu = NSMenu()
+        let setupItem = NSMenuItem(title: "How it Works & Setup...", action: #selector(handleShowOnboarding), keyEquivalent: "")
+        setupItem.target = self
+        quickMenu.addItem(setupItem)
+        quickMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit ReelBrief", action: #selector(handleQuit), keyEquivalent: "q")
+        quitItem.target = self
+        quickMenu.addItem(quitItem)
+        statusItem.menu = quickMenu
+        button.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func wirePopoverCallbacks() {
+        popoverModel.onToggleRecording = { [weak self] in
+            self?.toggleRecording()
+        }
+        popoverModel.onSelectMode = { [weak self] mode in
+            guard let self else { return }
+            self.settings.lastRecordingMode = mode
+            self.syncPopoverModel()
+        }
+        popoverModel.onChooseSaveFolder = { [weak self] in
+            guard let self else { return }
+            self.popover.performClose(nil)
+            if self.settings.lastRecordingMode == .videoOnly {
+                self.presentVideoOnlyFolderPicker()
+            } else {
+                self.presentProjectFolderPicker()
+            }
+            self.syncPopoverModel()
+        }
+        popoverModel.onToggleMic = { [weak self] in
+            guard let self else { return }
+            self.settings.captureMic.toggle()
+            self.syncPopoverModel()
+        }
+        popoverModel.onToggleSystemAudio = { [weak self] in
+            guard let self else { return }
+            self.settings.captureSystemAudio.toggle()
+            self.syncPopoverModel()
+        }
+        popoverModel.onCopyPrompt = { [weak self] in
+            self?.copyAgentPrompt()
+        }
+        popoverModel.onOpenLatestFeedback = { [weak self] in
+            self?.openLatestFeedback()
+        }
+        popoverModel.onOpenLatestVideo = { [weak self] in
+            self?.openLatestVideo()
+        }
+        popoverModel.onRefreshSources = { [weak self] in
+            self?.refreshSourcesLazily()
+        }
+        popoverModel.onSelectDisplay = { [weak self] displayID in
+            guard let self else { return }
+            self.selectedMobileDevice = nil
+            self.settings.selectedDisplayID = displayID
+            self.syncPopoverModel()
+        }
+        popoverModel.onSelectMobileDevice = { [weak self] device in
+            guard let self else { return }
+            self.selectedMobileDevice = device
+            self.syncPopoverModel()
+        }
+        popoverModel.onSelectSensitivity = { [weak self] preset in
+            guard let self else { return }
+            self.settings.sensitivity = preset
+            self.syncPopoverModel()
+        }
+        popoverModel.onToggleAskBefore = { [weak self] in
+            guard let self else { return }
+            self.settings.askBeforeRecording.toggle()
+            self.syncPopoverModel()
+        }
+        popoverModel.onDownloadModel = { [weak self] in
+            self?.downloadVoiceModel()
+        }
+        popoverModel.onShowOnboarding = { [weak self] in
+            self?.showOnboarding()
+        }
+        popoverModel.onQuit = {
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func syncPopoverModel() {
+        switch state {
+        case .idle:
+            popoverModel.status = .ready
+        case .recording(let startedAt, _):
+            let elapsed = max(0, Int(Date().timeIntervalSince(startedAt)))
+            popoverModel.status = .recording(elapsed: String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
+        case .processing(let label):
+            popoverModel.status = .processing(label: label)
+        case .downloadingModel(let progress):
+            popoverModel.status = .downloading(percent: Int((progress * 100.0).rounded()))
+        }
+
+        popoverModel.selectedMode = settings.lastRecordingMode
+        popoverModel.captureMic = settings.captureMic
+        popoverModel.captureSystemAudio = settings.captureSystemAudio
+        popoverModel.askBeforeRecording = settings.askBeforeRecording
+        popoverModel.sensitivity = settings.sensitivity
+        popoverModel.targetProjectURL = settings.targetProjectURL
+        popoverModel.videoOnlyDirectory = settings.videoOnlyOutputDirectory
+        popoverModel.lastSummary = lastSummary
+        popoverModel.screenRecordingGranted = CGPreflightScreenCaptureAccess()
+        popoverModel.voiceModelInstalled = ModelDownloader.isModelInstalled()
+        popoverModel.displays = cachedDisplays
+        popoverModel.selectedDisplayID = settings.selectedDisplayID
+        popoverModel.mobileDevices = cachedMobileDevices
+        popoverModel.selectedMobileDevice = selectedMobileDevice
+
+        if let projectURL = settings.targetProjectURL {
+            let latestURL = projectURL
+                .appendingPathComponent("feedback", isDirectory: true)
+                .appendingPathComponent("latest", isDirectory: true)
+            popoverModel.latestFeedbackExists = FileManager.default.fileExists(atPath: latestURL.path)
+        } else {
+            popoverModel.latestFeedbackExists = false
+        }
+
+        if let latestVideo = settings.latestVideoURL {
+            popoverModel.latestVideoExists = FileManager.default.fileExists(atPath: latestVideo.path)
+        } else {
+            popoverModel.latestVideoExists = false
+        }
+    }
+
+    // MARK: - Status Bar Visuals
 
     private func updateStatusItemTitle() {
         guard let button = statusItem.button else { return }
         switch state {
         case .idle:
-            if let symbol = NSImage(
-                systemSymbolName: "record.circle",
-                accessibilityDescription: "ReelBrief"
-            ) {
-                symbol.isTemplate = true
-                button.image = symbol
-                button.title = ""
-            } else {
-                button.image = nil
-                button.title = "◉"
-            }
+            button.image = MenuBarIcon.cameraTemplate
+            button.title = ""
             button.toolTip = "ReelBrief — Ready (\(HotKeyManager.defaultShortcutDisplay) to record)"
         case .recording(let startedAt, let sourceLabel):
-            button.image = nil
             let elapsed = max(0, Int(Date().timeIntervalSince(startedAt)))
-            let mins = elapsed / 60
-            let secs = elapsed % 60
-            button.title = String(format: "🔴 %02d:%02d", mins, secs)
+            let timeStr = String(format: "%02d:%02d", elapsed / 60, elapsed % 60)
+            button.image = MenuBarIcon.cameraTemplate
+            button.title = " 🔴 \(timeStr)"
             button.toolTip = "ReelBrief — Recording \(sourceLabel) (\(HotKeyManager.defaultShortcutDisplay) to stop)"
+            recordingHUD.update(elapsedSeconds: elapsed)
         case .processing(let status):
-            button.image = nil
-            button.title = "⏳ \(status)"
+            button.image = MenuBarIcon.cameraTemplate
+            button.title = " ⏳"
             button.toolTip = "ReelBrief — \(status)"
         case .downloadingModel(let progress):
-            button.image = nil
             let pct = Int((progress * 100.0).rounded())
-            button.title = "⏳ Model \(pct)%"
+            button.image = MenuBarIcon.cameraTemplate
+            button.title = " \(pct)%"
             button.toolTip = "Downloading voice model..."
         }
     }
 
-    // MARK: - 8-Item Progressive-Disclosure Menu (Act -> Share -> Configure -> Help)
+    // MARK: - Recording & Processing Lifecycle
 
     private var currentCaptureSource: CaptureSource {
         if let mobile = selectedMobileDevice, cachedMobileDevices.contains(mobile) {
@@ -166,356 +321,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return .desktop(displayID: settings.selectedDisplayID)
     }
 
-    private func rebuildMenu() {
-        menu.removeAllItems()
-
-        if !currentCaptureSource.isMobile && !CGPreflightScreenCaptureAccess() {
-            let permItem = NSMenuItem(
-                title: "⚠️ Allow Screen Recording...",
-                action: #selector(handleOpenScreenRecordingSettings),
-                keyEquivalent: ""
-            )
-            permItem.target = self
-            menu.addItem(permItem)
-            menu.addItem(.separator())
-        }
-
-        // --- ACT ---
-        // 1. Start / Stop Recording
-        let toggleItem: NSMenuItem
-        switch state {
-        case .idle:
-            let suffix = currentCaptureSource.isMobile ? " · \(currentCaptureSource.shortLabel)" : ""
-            toggleItem = NSMenuItem(
-                title: "Start Recording\(suffix) (\(HotKeyManager.defaultShortcutDisplay))",
-                action: #selector(handleToggleRecording),
-                keyEquivalent: ""
-            )
-            toggleItem.target = self
-        case .recording:
-            toggleItem = NSMenuItem(
-                title: "Stop Recording (\(HotKeyManager.defaultShortcutDisplay))",
-                action: #selector(handleToggleRecording),
-                keyEquivalent: ""
-            )
-            toggleItem.target = self
-        case .processing(let status):
-            toggleItem = NSMenuItem(title: "⏳ \(status)", action: nil, keyEquivalent: "")
-            toggleItem.isEnabled = false
-        case .downloadingModel(let progress):
-            let pct = Int((progress * 100.0).rounded())
-            toggleItem = NSMenuItem(title: "⏳ Downloading Voice Model (\(pct)%)", action: nil, keyEquivalent: "")
-            toggleItem.isEnabled = false
-        }
-        menu.addItem(toggleItem)
-
-        if let lastSummary {
-            let summaryItem = NSMenuItem(title: lastSummary, action: nil, keyEquivalent: "")
-            summaryItem.isEnabled = false
-            menu.addItem(summaryItem)
-        }
-
-        // --- SHARE ---
-        let projectURL = settings.targetProjectURL
-
-        // 2. Copy AI Prompt
-        let copyPromptItem = NSMenuItem(
-            title: "Copy AI Prompt",
-            action: #selector(handleCopyAgentPrompt),
-            keyEquivalent: ""
-        )
-        copyPromptItem.target = self
-        copyPromptItem.isEnabled = (projectURL != nil)
-        menu.addItem(copyPromptItem)
-
-        // 3. Open Latest Feedback (+ Open Latest Video if one exists)
-        let latestExists: Bool
-        if let projectURL {
-            let latestURL = projectURL
-                .appendingPathComponent("feedback", isDirectory: true)
-                .appendingPathComponent("latest", isDirectory: true)
-            latestExists = FileManager.default.fileExists(atPath: latestURL.path)
-        } else {
-            latestExists = false
-        }
-
-        let openLatestItem = NSMenuItem(
-            title: "Open Latest Feedback",
-            action: #selector(handleOpenLatestFeedback),
-            keyEquivalent: ""
-        )
-        openLatestItem.target = self
-        openLatestItem.isEnabled = latestExists
-        menu.addItem(openLatestItem)
-
-        if let latestVideo = settings.latestVideoURL,
-           FileManager.default.fileExists(atPath: latestVideo.path) {
-            let openLatestVideoItem = NSMenuItem(
-                title: "Open Latest Video",
-                action: #selector(handleOpenLatestVideo),
-                keyEquivalent: ""
-            )
-            openLatestVideoItem.target = self
-            menu.addItem(openLatestVideoItem)
-        }
-
-        menu.addItem(.separator())
-
-        // --- CONFIGURE ---
-        // 4. Capture Source (Desktop default + connected Phones & Simulators)
-        let sourceMenu = NSMenu()
-        let desktopHeader = NSMenuItem(title: "Desktop (Default)", action: nil, keyEquivalent: "")
-        desktopHeader.isEnabled = false
-        sourceMenu.addItem(desktopHeader)
-
-        if cachedDisplays.isEmpty {
-            let item = NSMenuItem(
-                title: "Main Screen",
-                action: #selector(handleSelectDisplay(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = NSNumber(value: UInt32(0))
-            item.state = currentCaptureSource.isMobile ? .off : .on
-            sourceMenu.addItem(item)
-        } else {
-            let selectedID = settings.selectedDisplayID ?? cachedDisplays.first?.displayID
-            for display in cachedDisplays {
-                let item = NSMenuItem(
-                    title: display.label,
-                    action: #selector(handleSelectDisplay(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = NSNumber(value: display.displayID)
-                item.state = (!currentCaptureSource.isMobile && display.displayID == selectedID) ? .on : .off
-                sourceMenu.addItem(item)
-            }
-        }
-
-        sourceMenu.addItem(.separator())
-        let mobileHeader = NSMenuItem(title: "Phones & Simulators", action: nil, keyEquivalent: "")
-        mobileHeader.isEnabled = false
-        sourceMenu.addItem(mobileHeader)
-
-        if cachedMobileDevices.isEmpty {
-            let noneItem = NSMenuItem(title: "No phone or simulator detected", action: nil, keyEquivalent: "")
-            noneItem.isEnabled = false
-            sourceMenu.addItem(noneItem)
-        } else {
-            for device in cachedMobileDevices {
-                let item = NSMenuItem(
-                    title: device.menuTitle,
-                    action: #selector(handleSelectMobileDevice(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = device
-                item.state = (selectedMobileDevice == device) ? .on : .off
-                sourceMenu.addItem(item)
-            }
-        }
-
-        sourceMenu.addItem(.separator())
-        let refreshSourcesItem = NSMenuItem(
-            title: "Refresh Sources",
-            action: #selector(handleRefreshSources),
-            keyEquivalent: ""
-        )
-        refreshSourcesItem.target = self
-        sourceMenu.addItem(refreshSourcesItem)
-
-        let sourceLabel: String
-        if let mobile = selectedMobileDevice, cachedMobileDevices.contains(mobile) {
-            sourceLabel = mobile.menuTitle
-        } else {
-            sourceLabel = cachedDisplays.first(where: { $0.displayID == settings.selectedDisplayID })?.label
-                ?? "Desktop"
-        }
-        let sourceRootItem = NSMenuItem(
-            title: "Capture Source: \(sourceLabel)",
-            action: nil,
-            keyEquivalent: ""
-        )
-        sourceRootItem.submenu = sourceMenu
-        menu.addItem(sourceRootItem)
-
-        // 5. Save Folder
-        let projectMenu = NSMenu()
-        let chooseItem = NSMenuItem(
-            title: "Choose Folder...",
-            action: #selector(handleChooseProjectFolder),
-            keyEquivalent: ""
-        )
-        chooseItem.target = self
-        projectMenu.addItem(chooseItem)
-
-        let recents = settings.recentProjectPaths
-        if !recents.isEmpty {
-            projectMenu.addItem(.separator())
-            for path in recents {
-                let url = URL(fileURLWithPath: path, isDirectory: true)
-                let item = NSMenuItem(
-                    title: "\(url.lastPathComponent) — \(abbreviateHome(path))",
-                    action: #selector(handleSelectRecentProject(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = path
-                item.state = (path == projectURL?.path) ? .on : .off
-                projectMenu.addItem(item)
-            }
-        }
-
-        let projectTitle = projectURL.map { "Save Folder: \($0.lastPathComponent)" } ?? "Save Folder: Not Set..."
-        let projectRootItem = NSMenuItem(
-            title: projectTitle,
-            action: nil,
-            keyEquivalent: ""
-        )
-        projectRootItem.toolTip = projectURL?.path ?? "Pick where notes and screenshots are saved"
-        projectRootItem.submenu = projectMenu
-        menu.addItem(projectRootItem)
-
-        // 6. Audio
-        let audioMenu = NSMenu()
-        let micItem = NSMenuItem(
-            title: "Record Microphone",
-            action: #selector(handleToggleMic),
-            keyEquivalent: ""
-        )
-        micItem.target = self
-        micItem.state = settings.captureMic ? .on : .off
-        audioMenu.addItem(micItem)
-
-        let sysAudioItem = NSMenuItem(
-            title: "Record Computer Audio",
-            action: #selector(handleToggleSystemAudio),
-            keyEquivalent: ""
-        )
-        sysAudioItem.target = self
-        sysAudioItem.state = settings.captureSystemAudio ? .on : .off
-        audioMenu.addItem(sysAudioItem)
-
-        let audioRootItem = NSMenuItem(title: "Audio", action: nil, keyEquivalent: "")
-        audioRootItem.submenu = audioMenu
-        menu.addItem(audioRootItem)
-
-        // 7. Advanced (Modes, Ask Before Recording, Videos Folder, Sensitivity, Voice Model)
-        let advancedMenu = NSMenu()
-
-        let modeMenu = NSMenu()
-        for mode in RecordingMode.allCases {
-            let item = NSMenuItem(
-                title: mode.title,
-                action: #selector(handleSelectRecordingMode(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = mode.rawValue
-            item.state = (mode == settings.lastRecordingMode) ? .on : .off
-            modeMenu.addItem(item)
-        }
-        let modeRootItem = NSMenuItem(
-            title: "Mode: \(settings.lastRecordingMode.title)",
-            action: nil,
-            keyEquivalent: ""
-        )
-        modeRootItem.submenu = modeMenu
-        advancedMenu.addItem(modeRootItem)
-
-        let askBeforeItem = NSMenuItem(
-            title: "Ask Before Recording",
-            action: #selector(handleToggleAskBeforeRecording),
-            keyEquivalent: ""
-        )
-        askBeforeItem.target = self
-        askBeforeItem.state = settings.askBeforeRecording ? .on : .off
-        advancedMenu.addItem(askBeforeItem)
-
-        let videoDirURL = settings.videoOnlyOutputDirectory
-        let videoFolderItem = NSMenuItem(
-            title: "Videos Folder: \(videoDirURL.lastPathComponent)...",
-            action: #selector(handleChooseVideoOnlyFolder),
-            keyEquivalent: ""
-        )
-        videoFolderItem.target = self
-        videoFolderItem.toolTip = videoDirURL.path
-        advancedMenu.addItem(videoFolderItem)
-
-        advancedMenu.addItem(.separator())
-
-        let sensitivityMenu = NSMenu()
-        for preset in DiffSensitivity.allCases {
-            let item = NSMenuItem(
-                title: preset.displayName,
-                action: #selector(handleSelectSensitivity(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = preset.rawValue
-            item.state = (preset == settings.sensitivity) ? .on : .off
-            sensitivityMenu.addItem(item)
-        }
-        let sensitivityRootItem = NSMenuItem(
-            title: "Screenshot Sensitivity: \(settings.sensitivity.displayName)",
-            action: nil,
-            keyEquivalent: ""
-        )
-        sensitivityRootItem.submenu = sensitivityMenu
-        advancedMenu.addItem(sensitivityRootItem)
-
-        advancedMenu.addItem(.separator())
-
-        if ModelDownloader.isModelInstalled() {
-            let modelReadyItem = NSMenuItem(
-                title: "✓ Voice Model Ready",
-                action: nil,
-                keyEquivalent: ""
-            )
-            modelReadyItem.isEnabled = false
-            advancedMenu.addItem(modelReadyItem)
-        } else {
-            let downloadItem = NSMenuItem(
-                title: "Download Voice Model (~148 MB)",
-                action: #selector(handleDownloadModel),
-                keyEquivalent: ""
-            )
-            downloadItem.target = self
-            if case .downloadingModel = state {
-                downloadItem.isEnabled = false
-            }
-            advancedMenu.addItem(downloadItem)
-        }
-
-        let advancedRootItem = NSMenuItem(title: "Advanced", action: nil, keyEquivalent: "")
-        advancedRootItem.submenu = advancedMenu
-        menu.addItem(advancedRootItem)
-
-        menu.addItem(.separator())
-
-        // --- HELP ---
-        // 8. How to Use & Setup + Quit
-        let setupItem = NSMenuItem(
-            title: "How to Use & Setup...",
-            action: #selector(handleShowOnboarding),
-            keyEquivalent: ""
-        )
-        setupItem.target = self
-        menu.addItem(setupItem)
-
-        let quitItem = NSMenuItem(
-            title: "Quit ReelBrief",
-            action: #selector(handleQuit),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
-    }
-
-    // MARK: - Recording & Processing Lifecycle
-
     private func startRecording() {
+        popover.performClose(nil)
         let source = currentCaptureSource
         if !source.isMobile && !CGPreflightScreenCaptureAccess() {
             showOnboarding()
@@ -552,6 +359,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let captureMic = settings.captureMic
         let captureSystemAudio = settings.captureSystemAudio
 
+        // Show sleek floating HUD pill BEFORE starting ScreenCaptureKit so its windowID
+        // can be excluded from SCContentFilter (invisible in the recorded video!).
+        let targetDisplayID: CGDirectDisplayID?
+        if case .desktop(let displayID) = source {
+            targetDisplayID = displayID
+        } else {
+            targetDisplayID = nil
+        }
+        let hudWindowID = recordingHUD.show(
+            onDisplayID: targetDisplayID,
+            sourceLabel: source.shortLabel
+        ) { [weak self] in
+            self?.stopRecordingAndProcess()
+        }
+        let excludedIDs: Set<CGWindowID> = hudWindowID.map { [$0] } ?? []
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -560,7 +383,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                     _ = try await self.recorder.startRecording(
                         displayID: displayID,
                         captureMic: captureMic,
-                        captureSystemAudio: captureSystemAudio
+                        captureSystemAudio: captureSystemAudio,
+                        excludedWindowIDs: excludedIDs
                     )
                 case .android, .iosSimulator:
                     try await self.mobileRecorder.startRecording(
@@ -571,6 +395,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 self.state = .recording(startedAt: Date(), sourceLabel: source.shortLabel)
                 self.startTimer()
             } catch {
+                self.recordingHUD.hide()
                 self.state = .idle
                 self.lastSummary = "Start failed: \(error.localizedDescription)"
                 self.notifications.notify(
@@ -583,6 +408,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func stopRecordingAndProcess() {
         stopTimer()
+        recordingHUD.hide()
         state = .processing(status: "Finishing video...")
 
         let mode = activeRecordingMode
@@ -636,7 +462,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 return
             }
 
-            // Ensure voice model is ready
             if !ModelDownloader.isModelInstalled() {
                 self.state = .downloadingModel(progress: 0)
                 do {
@@ -698,17 +523,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
                 if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
 
-                self.state = .idle
                 let moments = result.metadata.momentCount
                 let changes = result.metadata.visualChangeCount
-                self.lastSummary = "Last: \(moments) note(s), \(changes) before/after"
+                self.lastSummary = "Last: \(moments) note(s) · \(changes) before/after"
+                self.state = .idle
                 self.notifications.notify(
                     title: "Brief Ready",
                     body: "Saved \(moments) note(s) and \(changes) before/after shot(s) in \(projectURL.lastPathComponent)."
                 )
             } catch {
+                self.lastSummary = "Failed: \(error.localizedDescription)"
                 self.state = .idle
-                self.lastSummary = "Processing failed: \(error.localizedDescription)"
                 self.notifications.notify(
                     title: "Processing Failed",
                     body: error.localizedDescription
@@ -733,15 +558,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             }
 
             settings.latestVideoURL = destinationURL
-            state = .idle
             lastSummary = "Saved: \(filename)"
+            state = .idle
             notifications.notify(
                 title: "Video Saved",
                 body: "Saved \(filename) to \(abbreviateHome(outputDir.path))."
             )
         } catch {
-            state = .idle
             lastSummary = "Save failed: \(error.localizedDescription)"
+            state = .idle
             notifications.notify(
                 title: "Could Not Save Video",
                 body: error.localizedDescription
@@ -754,6 +579,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.updateStatusItemTitle()
+                self?.syncPopoverModel()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -765,7 +591,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         recordingTimer = nil
     }
 
-    private func refreshSourcesInBackground() {
+    // MARK: - Lazy Source Discovery (Zero Background Polling)
+
+    private func refreshSourcesLazily() {
+        guard !popoverModel.isRefreshingSources else { return }
+        popoverModel.isRefreshingSources = true
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             if CGPreflightScreenCaptureAccess(),
@@ -777,22 +608,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             if let selected = self.selectedMobileDevice, !devices.contains(selected) {
                 self.selectedMobileDevice = nil
             }
+            self.popoverModel.isRefreshingSources = false
+            self.syncPopoverModel()
         }
     }
 
-    private func abbreviateHome(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
-    }
-
-    // MARK: - Menu Action Handlers
-
-    @objc private func handleToggleRecording() {
-        toggleRecording()
-    }
+    // MARK: - Folder Pickers & Actions
 
     @discardableResult
     private func presentProjectFolderPicker(message: String? = nil) -> URL? {
@@ -818,44 +639,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return nil
     }
 
-    @objc private func handleChooseProjectFolder() {
-        presentProjectFolderPicker()
-    }
-
-    @objc private func handleSelectRecentProject(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String else { return }
-        settings.targetProjectURL = URL(fileURLWithPath: path, isDirectory: true)
-    }
-
-    @objc private func handleSelectDisplay(_ sender: NSMenuItem) {
-        guard let num = sender.representedObject as? NSNumber else { return }
-        let raw = num.uint32Value
-        selectedMobileDevice = nil
-        settings.selectedDisplayID = raw == 0 ? nil : CGDirectDisplayID(raw)
-    }
-
-    @objc private func handleSelectMobileDevice(_ sender: NSMenuItem) {
-        guard let device = sender.representedObject as? MobileDevice else { return }
-        selectedMobileDevice = device
-    }
-
-    @objc private func handleRefreshSources() {
-        refreshSourcesInBackground()
-    }
-
-    @objc private func handleSelectRecordingMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let mode = RecordingMode(rawValue: raw) else {
-            return
-        }
-        settings.lastRecordingMode = mode
-    }
-
-    @objc private func handleToggleAskBeforeRecording() {
-        settings.askBeforeRecording.toggle()
-    }
-
-    @objc private func handleChooseVideoOnlyFolder() {
+    private func presentVideoOnlyFolderPicker() {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.title = "Choose Videos Folder"
@@ -872,51 +656,39 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc private func handleOpenLatestVideo() {
-        guard let latestVideo = settings.latestVideoURL,
-              FileManager.default.fileExists(atPath: latestVideo.path) else {
-            return
-        }
-        NSWorkspace.shared.activateFileViewerSelecting([latestVideo])
-    }
-
-    @objc private func handleToggleMic() {
-        settings.captureMic.toggle()
-    }
-
-    @objc private func handleToggleSystemAudio() {
-        settings.captureSystemAudio.toggle()
-    }
-
-    @objc private func handleSelectSensitivity(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let preset = DiffSensitivity(rawValue: raw) else {
-            return
-        }
-        settings.sensitivity = preset
-    }
-
-    @objc private func handleOpenLatestFeedback() {
-        guard let projectURL = settings.targetProjectURL else { return }
-        let latestURL = projectURL
-            .appendingPathComponent("feedback", isDirectory: true)
-            .appendingPathComponent("latest", isDirectory: true)
-        NSWorkspace.shared.open(latestURL)
-    }
-
-    @objc private func handleCopyAgentPrompt() {
+    private func copyAgentPrompt() {
         guard let projectURL = settings.targetProjectURL else { return }
         let prompt = SessionProcessor.agentPrompt(for: projectURL)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(prompt, forType: .string)
-        notifications.notify(
-            title: "Prompt Copied",
-            body: "Paste it into your AI assistant."
-        )
+
+        popoverModel.justCopiedPrompt = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            self?.popoverModel.justCopiedPrompt = false
+        }
     }
 
-    @objc private func handleDownloadModel() {
+    private func openLatestFeedback() {
+        guard let projectURL = settings.targetProjectURL else { return }
+        let latestURL = projectURL
+            .appendingPathComponent("feedback", isDirectory: true)
+            .appendingPathComponent("latest", isDirectory: true)
+        popover.performClose(nil)
+        NSWorkspace.shared.open(latestURL)
+    }
+
+    private func openLatestVideo() {
+        guard let latestVideo = settings.latestVideoURL,
+              FileManager.default.fileExists(atPath: latestVideo.path) else {
+            return
+        }
+        popover.performClose(nil)
+        NSWorkspace.shared.activateFileViewerSelecting([latestVideo])
+    }
+
+    private func downloadVoiceModel() {
         guard case .idle = state else { return }
         state = .downloadingModel(progress: 0)
 
@@ -934,8 +706,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                     body: "Offline speech-to-text is ready on your Mac."
                 )
             } catch {
-                self.state = .idle
                 self.lastSummary = "Download failed: \(error.localizedDescription)"
+                self.state = .idle
                 self.notifications.notify(
                     title: "Download Failed",
                     body: error.localizedDescription
@@ -944,8 +716,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc private func handleOpenScreenRecordingSettings() {
-        showOnboarding()
+    private func abbreviateHome(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
     }
 
     @objc private func handleShowOnboarding() {
