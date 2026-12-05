@@ -2,6 +2,45 @@ import CoreGraphics
 import FeedbackCore
 import Foundation
 
+enum RecordingMode: String, Codable, Sendable, CaseIterable {
+    case feedbackOnly
+    case feedbackAndVideo
+    case videoOnly
+
+    var title: String {
+        switch self {
+        case .feedbackOnly:
+            return "Feedback (Screenshots Only)"
+        case .feedbackAndVideo:
+            return "Feedback + Keep .mp4"
+        case .videoOnly:
+            return "Video Only (Save .mp4)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .feedbackOnly:
+            return "Transcribe locally & extract before/after screenshots, delete raw .mp4."
+        case .feedbackAndVideo:
+            return "Transcribe locally, extract screenshots, and keep the raw .mp4."
+        case .videoOnly:
+            return "Save raw .mp4 directly — skip transcription & screenshots."
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .feedbackOnly:
+            return "doc.text.image"
+        case .feedbackAndVideo:
+            return "film.stack"
+        case .videoOnly:
+            return "video.fill"
+        }
+    }
+}
+
 @MainActor
 final class AppSettings {
     private enum Keys {
@@ -13,6 +52,10 @@ final class AppSettings {
         static let keepRawVideo = "keepRawVideo"
         static let sensitivity = "sensitivity"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let askBeforeRecording = "askBeforeRecording"
+        static let lastRecordingMode = "lastRecordingMode"
+        static let videoOnlyOutputPath = "videoOnlyOutputPath"
+        static let latestVideoPath = "latestVideoPath"
     }
 
     private let defaults: UserDefaults
@@ -25,13 +68,68 @@ final class AppSettings {
             Keys.captureSystemAudio: true,
             Keys.keepRawVideo: false,
             Keys.sensitivity: DiffSensitivity.medium.rawValue,
-            Keys.hasCompletedOnboarding: false
+            Keys.hasCompletedOnboarding: false,
+            Keys.askBeforeRecording: true,
+            Keys.lastRecordingMode: RecordingMode.feedbackOnly.rawValue
         ])
     }
 
     var hasCompletedOnboarding: Bool {
         get { defaults.bool(forKey: Keys.hasCompletedOnboarding) }
         set { defaults.set(newValue, forKey: Keys.hasCompletedOnboarding) }
+    }
+
+    var askBeforeRecording: Bool {
+        get { defaults.bool(forKey: Keys.askBeforeRecording) }
+        set { defaults.set(newValue, forKey: Keys.askBeforeRecording) }
+    }
+
+    var lastRecordingMode: RecordingMode {
+        get {
+            guard let raw = defaults.string(forKey: Keys.lastRecordingMode),
+                  let mode = RecordingMode(rawValue: raw) else {
+                return .feedbackOnly
+            }
+            return mode
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.lastRecordingMode)
+            if newValue == .feedbackAndVideo {
+                defaults.set(true, forKey: Keys.keepRawVideo)
+            } else if newValue == .feedbackOnly {
+                defaults.set(false, forKey: Keys.keepRawVideo)
+            }
+        }
+    }
+
+    var videoOnlyOutputDirectory: URL {
+        get {
+            if let path = defaults.string(forKey: Keys.videoOnlyOutputPath), !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            return FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Movies", isDirectory: true)
+                .appendingPathComponent("FeedbackRecorder", isDirectory: true)
+        }
+        set {
+            defaults.set(newValue.standardizedFileURL.path, forKey: Keys.videoOnlyOutputPath)
+        }
+    }
+
+    var latestVideoURL: URL? {
+        get {
+            guard let path = defaults.string(forKey: Keys.latestVideoPath), !path.isEmpty else {
+                return nil
+            }
+            return URL(fileURLWithPath: path)
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue.standardizedFileURL.path, forKey: Keys.latestVideoPath)
+            } else {
+                defaults.removeObject(forKey: Keys.latestVideoPath)
+            }
+        }
     }
 
     var targetProjectURL: URL? {
@@ -93,7 +191,14 @@ final class AppSettings {
 
     var keepRawVideo: Bool {
         get { defaults.bool(forKey: Keys.keepRawVideo) }
-        set { defaults.set(newValue, forKey: Keys.keepRawVideo) }
+        set {
+            defaults.set(newValue, forKey: Keys.keepRawVideo)
+            if newValue && lastRecordingMode == .feedbackOnly {
+                defaults.set(RecordingMode.feedbackAndVideo.rawValue, forKey: Keys.lastRecordingMode)
+            } else if !newValue && lastRecordingMode == .feedbackAndVideo {
+                defaults.set(RecordingMode.feedbackOnly.rawValue, forKey: Keys.lastRecordingMode)
+            }
+        }
     }
 
     var sensitivity: DiffSensitivity {

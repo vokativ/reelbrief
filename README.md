@@ -71,10 +71,14 @@ Instead of uploading video to a cloud vision model or manually taking screenshot
    - You can reopen this guide and permission checklist anytime from the menu bar via **How to Use & Setup...**.
    - Tip for MacBooks with a notch: if your menu bar is crowded and the icon is hidden behind the notch, reopening `FeedbackRecorder.app` (via Spotlight, Finder, or `open ~/Applications/FeedbackRecorder.app`) pops the menu open directly at your cursor.
 
-3. **Record feedback**:
-   - Press **`⌘⇧9`** from any app (or click **Start Recording** in the menu bar) to start.
-   - Narrate what you're seeing and click through any bugs or UX issues.
-   - Press **`⌘⇧9`** again to stop and process.
+3. **Record feedback (or Video Only)**:
+   - Press **`⌘⇧9`** from any app (or click **Start Recording** in the menu bar).
+   - By default (**Ask Before Recording** enabled), a lightweight pre-recording prompt lets you pick one of three modes:
+     - **Feedback (Screenshots Only)** — transcribes locally, extracts static & `BEFORE | AFTER` screenshots into `feedback/latest/`, and deletes the raw `.mp4`.
+     - **Feedback + Keep `.mp4`** — runs the full feedback pipeline and keeps the raw `.mp4`.
+     - **Video Only (Save `.mp4`)** — saves the recording straight to `~/Movies/FeedbackRecorder/Recording_YYYY-MM-DD_HH-mm-ss.mp4` (configurable via **Video Only Folder...** in the menu bar), skips transcription & screenshots, and doesn't require a coding project folder.
+   - Check *"Don't ask again"* (or toggle **Ask Before Recording** in the menu bar) to start immediately using your selected mode.
+   - Press **`⌘⇧9`** again to stop and save/process. Use **Open Latest Video** in the menu bar to reveal the most recent Video Only recording in Finder.
 
 ---
 

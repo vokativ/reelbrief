@@ -27,7 +27,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var recordingTimer: Timer?
     private var cachedDisplays: [DisplayOption] = []
     private var lastSummary: String?
+    private var activeRecordingMode: RecordingMode = .feedbackOnly
     private var onboardingController: OnboardingWindowController?
+    private var recordingPromptController: RecordingPromptWindowController?
 
     init(
         settings: AppSettings,
@@ -292,7 +294,48 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 4. Recording & Processing Toggles
+        // 4. Recording Mode & Processing Toggles
+        let modeMenu = NSMenu()
+        for mode in RecordingMode.allCases {
+            let item = NSMenuItem(
+                title: mode.title,
+                action: #selector(handleSelectRecordingMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (mode == settings.lastRecordingMode) ? .on : .off
+            modeMenu.addItem(item)
+        }
+        let modeRootItem = NSMenuItem(
+            title: "Mode: \(settings.lastRecordingMode.title)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        modeRootItem.submenu = modeMenu
+        menu.addItem(modeRootItem)
+
+        let askBeforeItem = NSMenuItem(
+            title: "Ask Before Recording",
+            action: #selector(handleToggleAskBeforeRecording),
+            keyEquivalent: ""
+        )
+        askBeforeItem.target = self
+        askBeforeItem.state = settings.askBeforeRecording ? .on : .off
+        menu.addItem(askBeforeItem)
+
+        let videoDirURL = settings.videoOnlyOutputDirectory
+        let videoFolderItem = NSMenuItem(
+            title: "Video Only Folder: \(videoDirURL.lastPathComponent)...",
+            action: #selector(handleChooseVideoOnlyFolder),
+            keyEquivalent: ""
+        )
+        videoFolderItem.target = self
+        videoFolderItem.toolTip = videoDirURL.path
+        menu.addItem(videoFolderItem)
+
+        menu.addItem(.separator())
+
         let micItem = NSMenuItem(
             title: "Capture Microphone",
             action: #selector(handleToggleMic),
@@ -371,6 +414,21 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         copyPromptItem.isEnabled = (projectURL != nil)
         menu.addItem(copyPromptItem)
 
+        let latestVideoExists: Bool
+        if let latestVideo = settings.latestVideoURL {
+            latestVideoExists = FileManager.default.fileExists(atPath: latestVideo.path)
+        } else {
+            latestVideoExists = false
+        }
+        let openLatestVideoItem = NSMenuItem(
+            title: "Open Latest Video",
+            action: #selector(handleOpenLatestVideo),
+            keyEquivalent: ""
+        )
+        openLatestVideoItem.target = self
+        openLatestVideoItem.isEnabled = latestVideoExists
+        menu.addItem(openLatestVideoItem)
+
         menu.addItem(.separator())
 
         // 6. Whisper Model Status / Download
@@ -418,11 +476,36 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Recording & Processing Lifecycle
 
     private func startRecording() {
-        if !CGPreflightScreenCaptureAccess() || settings.targetProjectURL == nil {
+        if !CGPreflightScreenCaptureAccess() {
             showOnboarding()
             return
         }
 
+        if settings.askBeforeRecording {
+            if recordingPromptController == nil {
+                recordingPromptController = RecordingPromptWindowController()
+            }
+            recordingPromptController?.show(initialMode: settings.lastRecordingMode) { [weak self] mode, dontAskAgain in
+                guard let self else { return }
+                self.settings.lastRecordingMode = mode
+                if dontAskAgain {
+                    self.settings.askBeforeRecording = false
+                }
+                self.beginRecording(mode: mode)
+            }
+            return
+        }
+
+        beginRecording(mode: settings.lastRecordingMode)
+    }
+
+    private func beginRecording(mode: RecordingMode) {
+        if mode != .videoOnly && settings.targetProjectURL == nil {
+            showOnboarding()
+            return
+        }
+
+        activeRecordingMode = mode
         let displayID = settings.selectedDisplayID
         let captureMic = settings.captureMic
         let captureSystemAudio = settings.captureSystemAudio
@@ -452,6 +535,57 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         stopTimer()
         state = .processing(status: "Finalizing video...")
 
+        let mode = activeRecordingMode
+        if mode == .videoOnly {
+            let outputDir = settings.videoOnlyOutputDirectory
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let videoURL: URL
+                do {
+                    videoURL = try await recorder.stopRecording()
+                } catch {
+                    self.state = .idle
+                    self.lastSummary = "Stop failed: \(error.localizedDescription)"
+                    self.notifications.notify(
+                        title: "Recording Error",
+                        body: error.localizedDescription
+                    )
+                    return
+                }
+
+                do {
+                    try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+                    let filename = "Recording_\(formatter.string(from: Date())).mp4"
+                    let destinationURL = outputDir.appendingPathComponent(filename)
+                    try? FileManager.default.removeItem(at: destinationURL)
+                    do {
+                        try FileManager.default.moveItem(at: videoURL, to: destinationURL)
+                    } catch {
+                        try FileManager.default.copyItem(at: videoURL, to: destinationURL)
+                        try? FileManager.default.removeItem(at: videoURL)
+                    }
+
+                    self.settings.latestVideoURL = destinationURL
+                    self.state = .idle
+                    self.lastSummary = "Saved: \(filename)"
+                    self.notifications.notify(
+                        title: "Video Saved",
+                        body: "Saved \(filename) to \(self.abbreviateHome(outputDir.path))."
+                    )
+                } catch {
+                    self.state = .idle
+                    self.lastSummary = "Save failed: \(error.localizedDescription)"
+                    self.notifications.notify(
+                        title: "Could Not Save Video",
+                        body: error.localizedDescription
+                    )
+                }
+            }
+            return
+        }
+
         guard let projectURL = settings.targetProjectURL ?? presentProjectFolderPicker(
             message: "Choose a project folder to save this feedback session."
         ) else {
@@ -462,7 +596,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             }
             return
         }
-        let keepRawVideo = settings.keepRawVideo
+        let keepRawVideo = (mode == .feedbackAndVideo)
         let sensitivity = settings.sensitivity
 
         Task { @MainActor [weak self] in
@@ -633,6 +767,43 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleRefreshDisplays() {
         refreshDisplaysInBackground()
+    }
+
+    @objc private func handleSelectRecordingMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = RecordingMode(rawValue: raw) else {
+            return
+        }
+        settings.lastRecordingMode = mode
+    }
+
+    @objc private func handleToggleAskBeforeRecording() {
+        settings.askBeforeRecording.toggle()
+    }
+
+    @objc private func handleChooseVideoOnlyFolder() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = "Select Video Only Output Folder"
+        panel.message = "Choose where Video Only (.mp4) recordings will be saved."
+        panel.prompt = "Select"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = settings.videoOnlyOutputDirectory
+
+        if panel.runModal() == .OK, let selectedURL = panel.url {
+            settings.videoOnlyOutputDirectory = selectedURL
+        }
+    }
+
+    @objc private func handleOpenLatestVideo() {
+        guard let latestVideo = settings.latestVideoURL,
+              FileManager.default.fileExists(atPath: latestVideo.path) else {
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([latestVideo])
     }
 
     @objc private func handleToggleMic() {
