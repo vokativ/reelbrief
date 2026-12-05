@@ -11,6 +11,7 @@ import SwiftUI
 final class OnboardingViewModel {
     private let settings: AppSettings
     private let onChooseProjectFolder: () -> URL?
+    private let onMoveWindowToSide: () -> Void
     private let onDone: () -> Void
 
     var screenRecordingGranted: Bool = false
@@ -21,10 +22,12 @@ final class OnboardingViewModel {
     init(
         settings: AppSettings,
         onChooseProjectFolder: @escaping () -> URL?,
+        onMoveWindowToSide: @escaping () -> Void,
         onDone: @escaping () -> Void
     ) {
         self.settings = settings
         self.onChooseProjectFolder = onChooseProjectFolder
+        self.onMoveWindowToSide = onMoveWindowToSide
         self.onDone = onDone
         refreshStatus()
     }
@@ -50,7 +53,7 @@ final class OnboardingViewModel {
             } catch {
                 self.screenRecordingGranted = CGPreflightScreenCaptureAccess()
                 if !self.screenRecordingGranted {
-                    self.screenRecordingHint = "Drag FeedbackRecorder.app from Finder (right) into Screen Recording (left), then toggle it on."
+                    self.screenRecordingHint = "Drag FeedbackRecorder.app from Finder into Screen Recording, then toggle it on."
                 }
             }
             self.refreshStatus()
@@ -63,68 +66,16 @@ final class OnboardingViewModel {
         }
     }
 
-    func openSettingsAndAppSideBySide() {
+    func openSettingsAndRevealApp() {
+        // Move our own onboarding window to the right edge so it stays out of the way
+        // without controlling other apps (zero Automation permissions required).
+        onMoveWindowToSide()
+
         let appURL = Bundle.main.bundleURL
+        NSWorkspace.shared.activateFileViewerSelecting([appURL])
+
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
-        }
-
-        // Compute left/right halves of the main screen's visible frame in top-left AppleScript coordinates
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let fullFrame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 875)
-
-        let pad = 16
-        let gap = 12
-        let top = Int(fullFrame.maxY - visible.maxY) + pad
-        let bottom = Int(fullFrame.maxY - visible.minY) - pad
-        let left = Int(visible.minX) + pad
-        let right = Int(visible.maxX) - pad
-        let midX = (left + right) / 2
-
-        let leftBounds = "{\(left), \(top), \(midX - gap / 2), \(bottom)}"
-        let rightBounds = "{\(midX + gap / 2), \(top), \(right), \(bottom)}"
-        let escapedPath = appURL.path
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-
-        let script = """
-        delay 0.45
-        tell application "System Settings"
-            activate
-            if (count of windows) > 0 then
-                set bounds of front window to \(leftBounds)
-            end if
-        end tell
-        tell application "Finder"
-            reveal POSIX file "\(escapedPath)"
-            activate
-            if (count of Finder windows) > 0 then
-                set bounds of front Finder window to \(rightBounds)
-            end if
-        end tell
-        """
-
-        Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", script]
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-                process.waitUntilExit()
-                if process.terminationStatus != 0 {
-                    await MainActor.run {
-                        NSWorkspace.shared.activateFileViewerSelecting([appURL])
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    NSWorkspace.shared.activateFileViewerSelecting([appURL])
-                }
-            }
         }
     }
 
@@ -242,13 +193,13 @@ private struct OnboardingView: View {
                     }
                     if !viewModel.screenRecordingGranted {
                         HStack(spacing: 8) {
-                            Text(viewModel.screenRecordingHint ?? "Drag FeedbackRecorder.app from Finder (right) into Screen Recording (left), then toggle it on.")
+                            Text(viewModel.screenRecordingHint ?? "Drag FeedbackRecorder.app from Finder into Screen Recording, then toggle it on.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
-                            Button("Open Settings & App Side-by-Side") {
-                                viewModel.openSettingsAndAppSideBySide()
+                            Button("Open Settings & Reveal App") {
+                                viewModel.openSettingsAndRevealApp()
                             }
                             .controlSize(.mini)
                         }
@@ -394,9 +345,13 @@ final class OnboardingWindowController {
         onChooseProjectFolder: @escaping () -> URL?
     ) {
         var closeWindow: (() -> Void)?
+        var moveWindowToSide: (() -> Void)?
         self.viewModel = OnboardingViewModel(
             settings: settings,
             onChooseProjectFolder: onChooseProjectFolder,
+            onMoveWindowToSide: {
+                moveWindowToSide?()
+            },
             onDone: {
                 closeWindow?()
             }
@@ -404,6 +359,21 @@ final class OnboardingWindowController {
         closeWindow = { [weak self] in
             self?.window?.close()
         }
+        moveWindowToSide = { [weak self] in
+            self?.positionWindowToRightEdge()
+        }
+    }
+
+    private func positionWindowToRightEdge() {
+        guard let window, let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first else {
+            return
+        }
+        let visible = screen.visibleFrame
+        let margin: CGFloat = 24
+        var frame = window.frame
+        frame.origin.x = max(visible.minX + margin, visible.maxX - frame.width - margin)
+        frame.origin.y = max(visible.minY + margin, visible.maxY - frame.height - margin)
+        window.setFrame(frame, display: true, animate: true)
     }
 
     func show() {
