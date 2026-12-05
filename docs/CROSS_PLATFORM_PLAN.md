@@ -1,28 +1,57 @@
-# ReelBrief Cross-Platform Plan: 100% Local on Windows & Linux
+# ReelBrief Cross-Platform Plan: 100% Local on Windows & Linux (Native GUI vs. Tauri Deep Dive)
 
 > **Goal**: Bring **ReelBrief**'s exact zero-cloud, zero-API-fee workflow — screen + microphone + system audio recording, local speech-to-text, multi-offset (`t-6s / t-3s / t-1s / t`) visual diffing, side-by-side before/after PNG stitching, and AI-agent-ready `FEEDBACK.md` output — to **Windows 11** and **Linux (Wayland & X11)** while keeping the macOS native Swift app fast and first-class.
 
 ---
 
-## 1. Architecture Comparison & Recommendation
+## 1. The Key Architectural Insight: ReelBrief's Real UI Surface
 
-| Option | Binary Size & RAM | Native OS Capture Access | Shared Processing Engine | Tray / Hotkey UX | Verdict |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Tauri v2 + Shared Rust `reelbrief-core`** | ~12–20 MB app, low idle RAM (~25–40 MB) | Direct Rust FFI to WinRT (`windows-capture`), Linux portals (`ashpd` + PipeWire), and `whisper-rs` | **Yes** — single Rust library powers CLI + Windows + Linux (and optionally macOS) | Native system tray (`tauri::tray`) + `tauri-plugin-global-shortcut` | **Recommended** |
-| **Electron + Node/C++ addons** | ~150–200 MB app, high idle RAM (~150+ MB) | Requires fragile native N-API bindings or shelling out to `ffmpeg` for everything | Harder to share cleanly with native CLI | Mature tray, heavy runtime footprint | Too heavy for an always-on tray utility |
-| **Python (PySide6 / Qt + CLI)** | ~80–120 MB bundled (PyInstaller/Nuitka) | Good CLI wrapping, weaker native WGC/PipeWire integration | Easy prototyping, slower image diffing without NumPy/Pillow bloat | Acceptable tray, awkward signing/notarization | Good for prototypes only |
+Before picking a cross-platform GUI stack, look closely at what **ReelBrief** actually renders:
+- **95% of the time, ReelBrief has ZERO open windows.** It lives silently in the system tray / menu bar with a live status icon (`Idle`, `🔴 01:23`, `⏳ Processing…`) and a native right-click/click context menu.
+- **5% of the time**, it opens **only two small, transient windows**:
+  1. **Welcome / Setup Guide** (plain-English overview + permission/model status)
+  2. **3-Option Recording Chooser** (select mode, save folder, capture source → Start)
 
-### Recommended Architecture: Workspace with Shared `reelbrief-core` (Rust)
+**Why this changes the GUI decision dramatically:**
+Shipping a browser engine (Electron) — or even a system WebView (Tauri v2's WebView2 / WebKitGTK) — for an app that spends 95% of its life with **no open window** introduces WebView memory overhead, Linux Wayland/NVIDIA rendering bugs, and a separate JS/TS/Vite frontend build pipeline just to render two tiny dialogs.
 
-Keep today's native macOS Swift app (`ReelBrief.app`) shipping cleanly, while introducing a Rust workspace that powers **Windows**, **Linux**, and a unified cross-platform CLI (`reelbrief-process`):
+---
+
+## 2. Deep Re-Evaluation: Native GUI Stacks vs. Tauri v2 (2026)
+
+We evaluated **four concrete architectures** for Windows 11 and Linux, all sharing one OS-agnostic Rust post-processing engine (`reelbrief-core`):
+
+| Dimension | 1. **100% Pure Rust (`reelbrief-core` + `iced` or `Slint` + Native OS Tray)** | 2. **Shared Rust `reelbrief-core` + Pure Native OS Shells** *(Win32/WinUI3 + GTK4/libadwaita)* | 3. **Tauri v2** *(WebView2 on Win / WebKitGTK on Linux)* | 4. **Qt 6 (C++/QML or `cxx-qt`) + `reelbrief-core` FFI** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Idle RAM (Tray-Only, No Window)** | **~5 – 15 MB** *(window dropped when closed; only `tray-icon` / `ksni` resident)* | **Win32: ~3 – 10 MB** / **GTK4: ~15 – 25 MB** *(WinUI 3 is ~100–150 MB — avoid!)* | **~40 – 100 MB** *(WebView2/WebKitGTK runtime; lower only if WebView is destroyed on close, causing open lag)* | **~30 – 50 MB** |
+| **App Binary Size (excl. `ffmpeg`)** | **~8 – 15 MB** single native executable | **Win32: ~1 – 4 MB** / **GTK4: ~5 – 10 MB** (uses system GTK4) | **~12 – 20 MB** *(depends on system WebView2 / WebKitGTK)* | **~15 – 30 MB** (bundled QtCore/Gui/Widgets DLLs) |
+| **Linux Wayland & NVIDIA Reliability** | **High** (`iced` supports `wgpu` + `tiny-skia` software fallback; `Slint` uses FemtoVG/Skia/software — **zero WebKitGTK DMA-BUF crashes**) | **Best** (`gtk4-rs` / `relm4` + `libadwaita` is native Wayland + `xdg-desktop-portal` first-class) | **Pain Point**: WebKitGTK DMA-BUF renderer frequently causes blank windows or Wayland Error 71 crashes on NVIDIA unless forcing `WEBKIT_DISABLE_DMABUF_RENDERER=1` | **Good** (mature Wayland QPA plugin, occasional fractional-scaling quirks) |
+| **Native Look & Feel** | **Very Good** (native OS tray menu via `tray-icon`/`ksni`; clean custom dark/light dialogs) | **100% Native** (authentic OS controls, fonts, DPI, accessibility) | Web-styled dialogs (easy CSS polish, feels slightly webby on Linux) | Good on KDE/Windows; feels slightly non-native on GNOME |
+| **Codebase & Maintenance Cost** | **Lowest** — **1 language (Rust)**, 1 build system (`cargo`), 0 JS/Node, 0 CMake | **High** — 3 separate UI codebases (Swift/AppKit + Win32/C# + GTK4) | **Medium** — Rust backend + JS/TS/HTML/CSS (`npm`/`vite`) toolchain | **Medium-High** — Rust core + C++/QML UI + FFI boundary + CMake |
+| **Licensing** | **`iced`: MIT** (100% permissive) · **`Slint`**: GPLv3 or Royalty-Free commercial (with attribution) | **MIT / Apache-2.0** (Win32 / `gtk4-rs` / `relm4`) | **MIT / Apache-2.0** | **LGPLv3** (must dynamically link Qt DLLs/SOs so users can swap them) |
+
+### Key Platform-Specific Findings (2026)
+
+1. **Why NOT WinUI 3 on Windows**: Even with Native AOT trimming, a WinUI 3 tray app consumes **100–150+ MB idle RAM** and **30–50+ MB** binary size because the XAML composition engine stays loaded. By contrast, a pure Win32 tray shell (`Shell_NotifyIconW` via `tray-icon` or `windows-rs`) uses **3–10 MB RAM** and starts in `< 0.1s`.
+2. **Why Tauri v2 Hurts on Linux Wayland**: In 2025–2026, Tauri v2 apps on Linux Wayland + NVIDIA proprietary drivers still hit WebKitGTK DMA-BUF framebuffer failures (white/blank windows or Wayland Error 71 crashes), requiring `WEBKIT_DISABLE_DMABUF_RENDERER=1` workarounds. That's a poor trade-off when ReelBrief only has two small modal dialogs.
+3. **Why Pure Rust (`iced` or `Slint` + `tray-icon` / `ksni`) Shines for ReelBrief**:
+   - **Native tray menus** (`tray-icon` on Windows Win32 `Shell_NotifyIconW`, `ksni` D-Bus StatusNotifierItem on Linux Wayland/X11) give a **100% native OS context menu** where users spend 95% of their time.
+   - The **two transient windows** (Setup Guide & 3-Option Recording Chooser) are spawned only when clicked and completely dropped when closed — keeping idle RAM around **~5–15 MB**!
+   - **Zero WebView, zero Node/npm toolchain, zero C++/CMake FFI, zero LGPLv3 dynamic-linking headaches** (especially with `iced`, which is pure MIT).
+
+---
+
+## 3. Recommended Architecture: Shared Rust `reelbrief-core` + Pure Rust Tray App (`iced` + Native OS Tray)
+
+Keep today's native macOS Swift/AppKit app (`ReelBrief.app`) shipping cleanly, while building a single **100% Rust workspace** for **Windows 11**, **Linux**, and the cross-platform CLI:
 
 ```text
 reelbrief-cross/
-├── Cargo.toml                  # Rust workspace
+├── Cargo.toml                  # Single Rust workspace (zero JS/Node, zero WebView)
 ├── crates/
 │   ├── reelbrief-core/         # 100% OS-agnostic post-processing engine
-│   │   ├── whisper.rs          # whisper-rs (0.15.1) OR managed whisper-cli fallback
-│   │   ├── frames.rs           # Bundled/system ffmpeg frame + 16kHz WAV extractor
+│   │   ├── whisper.rs          # whisper-rs (0.15.1) + Vulkan/CPU + whisper-cli fallback
+│   │   ├── frames.rs           # Bundled/system ffmpeg 16kHz WAV + PNG extractor
 │   │   ├── diff_stitch.rs      # Pure-Rust downsampled grid diff + side-by-side PNG stitcher
 │   │   ├── report.rs           # FEEDBACK.md, transcript.md, session.json, latest pointer
 │   │   └── models.rs           # ggml-base.en.bin downloader + SHA256 verifier
@@ -30,114 +59,90 @@ reelbrief-cross/
 │   │   ├── windows.rs          # Windows.Graphics.Capture (WGC) + WASAPI loopback/mic
 │   │   ├── linux_wayland.rs    # xdg-desktop-portal (ashpd 0.14.3) + PipeWire
 │   │   └── linux_x11.rs        # x11grab + PipeWire/PulseAudio fallback
-│   └── reelbrief-cli/          # Standalone `reelbrief-process` binary (Win/Linux/macOS)
-└── apps/
-    └── desktop-tauri/          # Tauri v2 (2.x) tray-first app (Windows & Linux)
-        ├── src-tauri/          # Tray menu, global shortcut, recording state machine
-        └── src/                # Lightweight HTML/TS modal for Welcome, Mode Picker & Settings
+│   ├── reelbrief-cli/          # Standalone `reelbrief-process` binary (Win/Linux/macOS)
+│   └── reelbrief-desktop/      # Pure-Rust tray-first desktop app (Windows & Linux)
+│       ├── tray.rs             # Native OS tray: `tray-icon` (Win32) / `ksni` (Linux SNI)
+│       ├── hotkey.rs           # Win32 RegisterHotKey / Linux Portal GlobalShortcuts
+│       └── windows/            # On-demand `iced` (MIT) dialogs (dropped when closed!)
+│           ├── welcome.rs      # Plain-English Setup & How-to-Use window
+│           └── chooser.rs      # 3-Mode Recording Chooser (Desktop default)
 ```
 
-**Why this works cleanly:**
-- **Zero duplicated business logic**: Moment coalescing, `t-6s / t-3s / t-1s / t` frame selection, visual diff thresholds (`low` / `medium` / `high`), side-by-side PNG headers, and `FEEDBACK.md` schema live in one tested crate (`reelbrief-core`) that produces byte-compatible output with macOS `FeedbackCore`.
-- **Optional future macOS unification**: macOS can keep its ultra-lightweight Swift/AppKit shell (`ScreenCaptureKit` + `NSStatusItem`) indefinitely, or optionally call `reelbrief-core` via UniFFI / CLI later without touching the UI.
+> **Alternative if Ultra-Native GNOME/Win11 Fidelity Becomes Priority #1 Later**: Because `reelbrief-core` and `reelbrief-capture` are completely decoupled Rust crates, you can swap `reelbrief-desktop/windows/` for thin OS-native shells (`relm4`/`gtk4-rs` + `libadwaita` on Linux, pure Win32 on Windows) at any point without touching a single line of capture or processing code.
 
 ---
 
-## 2. Screen + Mic + System Audio Capture per OS
+## 4. Screen + Mic + System Audio Capture per OS
 
 ### Windows 11 (and Windows 10 1903+)
 
 | Layer | Primary Native Approach | Fallback Approach |
 | :--- | :--- | :--- |
-| **Screen Video** | **Windows.Graphics.Capture (WGC)** via `windows-capture` / `windows` Rust crate (hardware-accelerated DXGI, supports per-monitor & cursor capture, zero yellow border on Win11 22H2+ via `IsBorderRequired = false`) | `ffmpeg` with `-f lavfi -i ddagrab=output_idx=0:framerate=30` (DXGI Desktop Duplication, GPU-accelerated) or `gdigrab` |
-| **System Audio** | **WASAPI Loopback** (`AUDCLNT_STREAMFLAGS_LOOPBACK` via `wasapi` / `cpal` crate) | `ffmpeg` `-f wasapi` (or `dshow` loopback) |
+| **Screen Video** | **Windows.Graphics.Capture (WGC)** via `windows-capture` / `windows` crate (hardware-accelerated DXGI, per-monitor + cursor, no yellow border on Win11 22H2+ via `IsBorderRequired = false`) | `ffmpeg` `-f lavfi -i ddagrab=output_idx=0:framerate=30` (DXGI Desktop Duplication) or `gdigrab` |
+| **System Audio** | **WASAPI Loopback** (`AUDCLNT_STREAMFLAGS_LOOPBACK` via `wasapi` / `cpal`) | `ffmpeg` `-f wasapi` / `dshow` loopback |
 | **Microphone** | **WASAPI Capture** (`cpal` default input device) | `ffmpeg` `-f dshow -i audio="<Mic Name>"` |
-| **Muxing** | Encode H.264 (`Media Foundation` hardware encoder or piped to bundled `ffmpeg` `-c:v h264_mf` / `libx264 -preset ultrafast`) + AAC audio mix into temp `.mp4` | Direct `ffmpeg` single-process capture + mux |
+| **Muxing** | Hardware H.264 (`Media Foundation` or piped to bundled `ffmpeg` `-c:v h264_mf` / `libx264 -preset ultrafast`) + AAC audio into temp `.mp4` | Direct `ffmpeg` single-process capture + mux |
 
-**Key Windows Details:**
-- **Dual-track or mixed audio**: Mix mic + system audio into a clean stereo/mono AAC track in the `.mp4` (or keep mic on track 0 so Whisper transcribes the speaker cleanly even when system audio is playing!).
-  - *Pro tip*: Recording mic as a dedicated audio stream (`-map 0:v -map 1:a -map 2:a`) lets `reelbrief-core` feed **only the mic stream** to Whisper for cleaner transcription while preserving system audio in the kept `.mp4`!
-- **Permissions**: No scary elevation/UAC needed; WGC and WASAPI work in standard user space.
-- **Global Hotkey**: `tauri-plugin-global-shortcut` wraps Win32 `RegisterHotKey` (`Ctrl+Shift+9` default on Windows/Linux, matching `Cmd+Shift+9` on macOS).
+- **Dual-stream audio tip**: Recording mic on audio track 0 and system audio on track 1 lets `reelbrief-core` feed **only the speaker's mic** to Whisper for cleaner transcription while preserving system audio in the kept `.mp4`.
+- **Permissions & Hotkeys**: Works in standard user space (no admin/UAC prompt). Global shortcut (`Ctrl+Shift+9`) uses Win32 `RegisterHotKey` (`global-hotkey` crate).
 
 ### Linux (Wayland Primary + X11 Fallback)
 
-Linux display servers split cleanly into **Wayland** (default on Ubuntu, Fedora, GNOME, KDE Plasma 6) and **X11**:
-
 | Environment | Screen Capture | Audio Capture (Mic + System) | Notes |
 | :--- | :--- | :--- | :--- |
-| **Wayland** (`$XDG_SESSION_TYPE == "wayland"`) | **`xdg-desktop-portal` ScreenCast** via **`ashpd` (`0.14.3`)** → yields a **PipeWire** node ID, recorded via GStreamer (`pipewiresrc ! videoconvert ! x264enc/vaapih264enc ! mp4mux`) or `ffmpeg` | **PipeWire** (`pw-record` / GStreamer `pipewiresrc` targeting default mic + default sink `.monitor` for system audio) | Portal shows the native OS monitor/window picker once; pass `persist_mode = PersistMode::ExplicitlyRevoked` so the user doesn't re-approve every recording! |
-| **X11** (`$XDG_SESSION_TYPE == "x11"`) | **`ffmpeg` `x11grab`** (`-f x11grab -framerate 30 -video_size WxH -i :0.0+X,Y`) | **PipeWire-Pulse / PulseAudio** (`-f pulse -i default` for mic + `-f pulse -i <sink>.monitor` for system audio) | Detect monitor geometry via `xrandr --listmonitors` |
+| **Wayland** (`$XDG_SESSION_TYPE == "wayland"`) | **`xdg-desktop-portal` ScreenCast** via **`ashpd` (`0.14.3`)** → PipeWire node ID, recorded via GStreamer (`pipewiresrc ! videoconvert ! x264enc/vaapih264enc ! mp4mux`) or `ffmpeg` | **PipeWire** (default mic + default sink `.monitor` for system audio) | Pass `persist_mode = PersistMode::ExplicitlyRevoked` so the user approves screen access once, not every take. |
+| **X11** (`$XDG_SESSION_TYPE == "x11"`) | **`ffmpeg` `x11grab`** (`-f x11grab -framerate 30 -video_size WxH -i :0.0+X,Y`) | **PipeWire-Pulse / PulseAudio** (`-f pulse -i default` + `<sink>.monitor`) | Detect monitor geometry via `xrandr --listmonitors`. |
 
-**Linux Global Hotkey Caveat (Wayland):**
-- Wayland intentionally restricts arbitrary background keylogging. Use **`xdg-desktop-portal` GlobalShortcuts** via `ashpd::desktop::global_shortcuts` (supported on KDE Plasma 5.27+/6, Hyprland, GNOME 48+) with a clean fallback to X11 `XGrabKey` (via `tauri-plugin-global-shortcut`) and a CLI trigger (`reelbrief-cli toggle-recording`) that users can bind in any DE's keyboard settings.
-
-**Linux System Tray:**
-- Tauri v2 uses `libayatana-appindicator3` / StatusNotifierItem (SNI), which works across GNOME (with AppIndicator extension), KDE Plasma, Sway/Waybar, and XFCE.
+- **Linux Global Hotkey**: Use **`xdg-desktop-portal` GlobalShortcuts** via `ashpd::desktop::global_shortcuts` (KDE Plasma 5.27+/6, Hyprland, GNOME 48+), falling back to X11 `XGrabKey` (`global-hotkey` crate) plus a CLI trigger (`reelbrief-desktop --toggle`) bindable in any desktop environment's keyboard settings.
+- **Linux System Tray**: **`ksni`** (pure Rust D-Bus StatusNotifierItem) works reliably across GNOME (with AppIndicator), KDE Plasma, Sway/Waybar, and XFCE without pulling in GTK3/WebKitGTK.
 
 ---
 
-## 3. 100% Local Transcription & Hardware Acceleration
+## 5. 100% Local Transcription & Hardware Acceleration
 
-`reelbrief-core` embeds **`whisper-rs` (`0.15.1`)** (direct Rust bindings to `whisper.cpp`), eliminating external `whisper-cli` install friction while keeping a `whisper-cli` fallback option for power users.
-
-### GPU Acceleration Matrix
+`reelbrief-core` embeds **`whisper-rs` (`0.15.1`)** (direct Rust bindings to `whisper.cpp`), removing external `whisper-cli` install friction while retaining a `whisper-cli` fallback for power users.
 
 | OS | Primary GPU Backend | Fallback Backend | Expected Speed (`ggml-base.en.bin`, 60s audio) |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | **Metal** (built-in) | Accelerate / CPU NEON | ~1.5–3s |
-| **Windows 11** | **Vulkan** (works on NVIDIA, AMD, and Intel Arc/iGPU with zero CUDA toolkit install!) | **CUDA** (optional build for NVIDIA) → **CPU AVX2/OpenMP** | ~2–4s (Vulkan/CUDA), ~8–15s (CPU) |
-| **Linux** | **Vulkan** (universal across AMD RADV, Intel ANV, NVIDIA) | **CUDA** / **ROCm** → **CPU AVX2** | ~2–4s (Vulkan/CUDA), ~8–15s (CPU) |
+| **macOS (Apple Silicon)** | **Metal** (built-in) | Accelerate / CPU NEON | ~1.5 – 3s |
+| **Windows 11** | **Vulkan** *(works out-of-the-box on NVIDIA, AMD, and Intel Arc/iGPU — zero CUDA toolkit needed)* | **CUDA** (optional build) → **CPU AVX2/OpenMP** | ~2 – 4s (Vulkan/CUDA), ~8 – 15s (CPU) |
+| **Linux** | **Vulkan** *(universal across AMD RADV, Intel ANV, NVIDIA)* | **CUDA** / **ROCm** → **CPU AVX2** | ~2 – 4s (Vulkan/CUDA), ~8 – 15s (CPU) |
 
-**Why Vulkan is the #1 default for Windows & Linux builds:**
-- Unlike CUDA (which requires gigabytes of NVIDIA runtime DLLs and only works on NVIDIA cards), `whisper.cpp`'s **Vulkan** backend runs locally on almost every modern Windows/Linux GPU (NVIDIA, AMD, Intel integrated) out of the box, and gracefully falls back to multi-threaded AVX2 CPU if no Vulkan ICD is present.
-
-### Model Management & First-Run UX
-- **Default model**: `ggml-base.en.bin` (~141 MB, downloaded on first run from Hugging Face with progress bar + SHA-256 verification).
-- **Model directory** (using `directories` crate):
-  - **Windows**: `%LOCALAPPDATA%\ReelBrief\models\`
-  - **Linux**: `$XDG_DATA_HOME/reelbrief/models/` (default `~/.local/share/reelbrief/models/`)
-  - **macOS**: `~/Library/Application Support/ReelBrief/models/`
-- **Optional model switcher** (future): Allow choosing `tiny.en` (75 MB, ultra-fast CPU), `base.en` (141 MB, default), or `small.en` / `large-v3-turbo` for multilingual or noisy-room accuracy.
+### Model Storage Locations (`directories` crate)
+- **Windows**: `%LOCALAPPDATA%\ReelBrief\models\ggml-base.en.bin`
+- **Linux**: `$XDG_DATA_HOME/reelbrief/models/ggml-base.en.bin` (`~/.local/share/reelbrief/models/`)
+- **macOS**: `~/Library/Application Support/ReelBrief/models/ggml-base.en.bin`
 
 ---
 
-## 4. Cross-Platform Visual Diff & Side-by-Side Stitching
+## 6. Cross-Platform Visual Diff & Side-by-Side Stitching
 
-Replace macOS-only `CoreGraphics` in `reelbrief-core` with 100% pure Rust crates (zero OS graphics dependencies):
-
-- **Frame Extraction**: Call bundled or system `ffmpeg`:
+Replace macOS `CoreGraphics` in `reelbrief-core` with 100% pure Rust crates:
+- **Frame & Audio Extraction** (via bundled LGPL `ffmpeg` sidecar or system `ffmpeg`):
   - Audio: `ffmpeg -y -i <input.mp4> -vn -acodec pcm_s16le -ar 16000 -ac 1 <audio.wav>`
   - Candidate frames (`t-6s`, `t-3s`, `t-1s`, `t`, clamped to `[0, duration - 0.05]`):
     `ffmpeg -y -ss <sec> -i <input.mp4> -frames:v 1 -c:v png <frame.png>`
 - **Visual Diff (`image` crate)**:
-  - Downsample candidate PNGs to `320×180` grayscale/luma (`image::imageops::resize(..., FilterType::Triangle)`).
-  - Divide into an `8×6` (or `16×9`) tile grid; compute both **overall mean absolute pixel diff** and **peak tile diff** (ignoring top/bottom OS taskbar/menu-bar strips by 5% if needed so clock ticks don't false-trigger).
-  - Apply identical sensitivity presets (`Low`, `Medium`, `High`) so behavior matches macOS.
-  - Deduplicate static consecutive moments against the previous saved frame.
+  - Downsample candidate PNGs to `320×180` grayscale/luma, run tiled grid max-diff + overall mean diff (masking OS taskbar/menu-bar strips so clock ticks never false-trigger), matching macOS `Low` / `Medium` / `High` presets.
 - **Side-by-Side Before/After PNG Stitcher (`image` + `imageproc` + `ab_glyph`)**:
-  - Allocate canvas `(before.width + after.width + divider_px) × (max_height + header_bar_px)`.
-  - Draw dark charcoal header bar (`#18181B`) with crisp embedded sans-serif font (`Inter` or `JetBrains Mono` bundled via `include_bytes!`) rendering `BEFORE · 00:08 (t-6s)` and `AFTER · 00:14 (t)`.
-  - Blit both full-resolution frames side-by-side and encode lossless PNG.
-- **Cross-Platform `latest` Pointer**:
+  - Draw crisp dark header bar (`BEFORE · 00:08` | `AFTER · 00:14`) with an embedded sans-serif font (`include_bytes!`) and blit both full-res frames side-by-side into a lossless PNG.
+- **Cross-Platform `feedback/latest` Pointer**:
   - **Linux / macOS**: Atomic symlink `feedback/latest -> <session-folder>`.
-  - **Windows**: Prefer a **Directory Junction** (`junction` crate — requires **no Developer Mode or Admin privileges**, unlike Windows symlinks!) plus a `feedback/LATEST.txt` fallback file containing the folder name.
+  - **Windows**: **Directory Junction** (`junction` crate — works with **zero Admin or Developer Mode privileges**, unlike Windows symlinks!) plus a `feedback/LATEST.txt` fallback.
 
 ---
 
-## 5. Packaging, Signing & Phased Implementation Roadmap
+## 7. Packaging, Signing & Phased Implementation Roadmap
 
-### Bundled Dependencies & Distribution
-- **Bundled `ffmpeg` sidecar**: Tauri v2's `externalBin` bundles a static LGPL-compatible `ffmpeg` + `ffprobe` binary per platform (or auto-detects system `ffmpeg` on Linux) so non-technical users never touch a terminal.
-- **Packaging**:
-  - **Windows**: `.msi` / NSIS `.exe` installer via `tauri build` (Authenticode code signing via Azure Trusted Signing or EV cert when publicly distributed).
-  - **Linux**: `.AppImage` (universal), `.deb` (Ubuntu/Debian), and `.rpm` / Flatpak (with `org.freedesktop.portal.ScreenCast` permission).
+### Distribution Format
+- **Windows**: Single signed `.msi` (WiX) or Inno Setup `.exe` bundling `reelbrief.exe` + `reelbrief-process.exe` + static LGPL `ffmpeg.exe`/`ffprobe.exe` (~25–35 MB total installer).
+- **Linux**: `.AppImage` (universal), `.deb` (Ubuntu/Debian), and Flatpak (with `org.freedesktop.portal.ScreenCast` + `org.freedesktop.portal.GlobalShortcuts`).
 
-### Phased Implementation Roadmap
+### Phased Rollout
 
 | Phase | Deliverable | Scope & Verification |
 | :--- | :--- | :--- |
-| **Phase 1: Shared `reelbrief-core` + CLI** *(1–2 weeks)* | Cross-platform `reelbrief-process` binary (Rust) | Implements `ffmpeg` WAV/frame extraction, `whisper-rs` (Vulkan/CPU), pure-Rust visual diff + side-by-side PNG stitcher, `FEEDBACK.md` / `session.json` writer, and unit tests matching macOS `FeedbackCoreTests`. Usable immediately on Windows & Linux with any `.mp4`! |
-| **Phase 2: Windows 11 Tray App** *(2 weeks)* | Tauri v2 `.msi` / `.exe` installer | Native WGC screen capture + WASAPI loopback & mic, system tray icon states (`Idle` / `Recording 00:42` / `Processing`), `Ctrl+Shift+9` hotkey, Welcome & 3-mode picker UI, auto-download `ggml-base.en.bin`, Directory Junction for `feedback/latest`. |
-| **Phase 3: Linux Wayland + X11 Tray App** *(2 weeks)* | `.AppImage` + `.deb` packages | `ashpd` (`xdg-desktop-portal` ScreenCast + PipeWire) for Wayland, `x11grab` + PulseAudio/PipeWire fallback for X11, GlobalShortcuts portal + CLI toggle, tested on Ubuntu GNOME & Fedora KDE Plasma. |
-| **Phase 4: Unified Releases & Auto-Updater** *(1 week)* | GitHub Actions CI matrix | Automated builds for macOS (Swift `.dmg`), Windows (`.msi`), and Linux (`.AppImage` / `.deb`) on tagged releases, plus Tauri updater manifest. |
+| **Phase 1: Shared `reelbrief-core` + CLI** *(1–2 weeks)* | Cross-platform `reelbrief-process` binary (Rust) | `ffmpeg` WAV/frame extraction, `whisper-rs` (Vulkan/CPU), pure-Rust visual diff + side-by-side PNG stitcher, `FEEDBACK.md` / `session.json` writer, and unit tests matching macOS `FeedbackCoreTests`. Usable immediately on Windows & Linux with any `.mp4`. |
+| **Phase 2: Windows 11 Native Tray App** *(2 weeks)* | Pure-Rust `.msi` / `.exe` installer | Native WGC screen capture + WASAPI loopback & mic, Win32 tray icon (`tray-icon`, ~5–15 MB idle RAM), `Ctrl+Shift+9` hotkey, on-demand `iced` Welcome & 3-Mode Chooser windows, auto-download `ggml-base.en.bin`, Directory Junction for `feedback/latest`. |
+| **Phase 3: Linux Wayland + X11 Tray App** *(2 weeks)* | `.AppImage` + `.deb` packages | `ashpd` (`xdg-desktop-portal` ScreenCast + PipeWire) on Wayland, `x11grab` + PulseAudio/PipeWire fallback on X11, `ksni` native SNI tray, `iced` (`wgpu` + `tiny-skia`) dialogs tested on Ubuntu GNOME & Fedora KDE Plasma (including NVIDIA Wayland). |
+| **Phase 4: Unified CI Releases** *(1 week)* | GitHub Actions release matrix | Tagged builds producing macOS `.dmg` (Swift), Windows `.msi` (Rust), and Linux `.AppImage` / `.deb` (Rust) with SHA-256 checksums. |
