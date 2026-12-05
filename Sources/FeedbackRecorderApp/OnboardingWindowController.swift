@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
+import ScreenCaptureKit
 import SwiftUI
 
 @MainActor
@@ -35,10 +36,17 @@ final class OnboardingViewModel {
 
     func requestScreenRecording() {
         _ = CGRequestScreenCaptureAccess()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+        Task { @MainActor [weak self] in
+            // Triggering SCShareableContent forces macOS ScreenCaptureKit TCC to register
+            // com.feedbackrecorder.app in System Settings -> Screen & System Audio Recording.
+            _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if !CGPreflightScreenCaptureAccess(),
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+            self?.refreshStatus()
         }
-        refreshStatus()
     }
 
     func requestMicrophone() {
@@ -139,14 +147,22 @@ private struct OnboardingView: View {
                 }
 
                 // 1. Screen Recording
-                checklistRow(
-                    title: "Screen Recording Permission",
-                    subtitle: "Required to capture your selected display and extract before/after screenshots.",
-                    isReady: viewModel.screenRecordingGranted,
-                    statusText: viewModel.screenRecordingGranted ? "Granted" : "Needs Access",
-                    buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Grant Access"
-                ) {
-                    viewModel.requestScreenRecording()
+                VStack(alignment: .leading, spacing: 4) {
+                    checklistRow(
+                        title: "Screen Recording Permission",
+                        subtitle: "Required to capture your selected display and extract before/after screenshots.",
+                        isReady: viewModel.screenRecordingGranted,
+                        statusText: viewModel.screenRecordingGranted ? "Granted" : "Needs Access",
+                        buttonTitle: viewModel.screenRecordingGranted ? "Open Settings" : "Grant Access"
+                    ) {
+                        viewModel.requestScreenRecording()
+                    }
+                    if !viewModel.screenRecordingGranted {
+                        Text("Tip: If FeedbackRecorder isn't listed yet, click '+' at the bottom of the list and select ~/Applications/FeedbackRecorder.app.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 8)
+                    }
                 }
 
                 // 2. Microphone
@@ -190,7 +206,7 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 580, height: 610)
+        .frame(width: 580, height: 630)
     }
 
     private var microphoneStatusLabel: String {
