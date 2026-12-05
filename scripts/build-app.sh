@@ -64,8 +64,18 @@ if [[ -f "$ICON_ICNS" ]]; then
     cp "$ICON_ICNS" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
-echo "==> Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+ENTITLEMENTS_FILE="$REPO_ROOT/Resources/ReelBrief.entitlements"
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "==> Ad-hoc signing $APP_BUNDLE..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    echo "==> Signing $APP_BUNDLE with Developer ID ($SIGN_IDENTITY) + Hardened Runtime..."
+    codesign --force --deep --options runtime --timestamp \
+        --entitlements "$ENTITLEMENTS_FILE" \
+        --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Installing reelbrief-process symlink to $LOCAL_BIN_DIR/reelbrief-process..."

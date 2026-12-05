@@ -112,6 +112,7 @@ final class OnboardingViewModel {
     func completeOnboarding() {
         settings.hasCompletedOnboarding = true
         settings.wasInSetupBeforeQuit = false
+        UserDefaults.standard.synchronize()
         onDone()
     }
 
@@ -232,6 +233,11 @@ private struct OnboardingView: View {
                     if !viewModel.screenRecordingGranted {
                         ScreenRecordingDragAnimationView()
                     }
+
+                    Text("Heads up: On your first recording, macOS asks to 'bypass the private window picker.' Click **Allow** — every 1-click Mac screen recorder needs this.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(10)
                 .background(Color(nsColor: .controlBackgroundColor))
@@ -323,7 +329,7 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 600, height: viewModel.screenRecordingGranted ? 620 : 755)
+        .frame(width: 600, height: viewModel.screenRecordingGranted ? 650 : 785)
     }
 
     private var microphoneStatusLabel: String {
@@ -793,6 +799,7 @@ final class OnboardingWindowController {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.settings.wasInSetupBeforeQuit = false
+                    UserDefaults.standard.synchronize()
                     self?.stopPolling()
                     NSApp.setActivationPolicy(.accessory)
                     self?.onDidClose?()
@@ -801,8 +808,9 @@ final class OnboardingWindowController {
         }
 
         // Persist that the user is actively in Setup so macOS "Quit & Reopen"
-        // restores the Setup window cleanly upon relaunch.
+        // restores the Setup window cleanly upon relaunch (even if TCC sends SIGKILL).
         settings.wasInSetupBeforeQuit = true
+        UserDefaults.standard.synchronize()
 
         // Show ReelBrief's vintage cameraman icon in the Dock & Cmd+Tab while Setup is open
         NSApp.setActivationPolicy(.regular)
