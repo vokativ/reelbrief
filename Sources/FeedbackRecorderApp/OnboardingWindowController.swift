@@ -50,7 +50,7 @@ final class OnboardingViewModel {
             } catch {
                 self.screenRecordingGranted = CGPreflightScreenCaptureAccess()
                 if !self.screenRecordingGranted {
-                    self.screenRecordingHint = "If macOS didn't add FeedbackRecorder automatically, click Open Settings, then click '+' (or drag the app from Reveal App) and select FeedbackRecorder.app."
+                    self.screenRecordingHint = "Drag FeedbackRecorder.app from Finder (right) into Screen Recording (left), then toggle it on."
                 }
             }
             self.refreshStatus()
@@ -63,9 +63,69 @@ final class OnboardingViewModel {
         }
     }
 
-    func revealAppInFinder() {
+    func openSettingsAndAppSideBySide() {
         let appURL = Bundle.main.bundleURL
-        NSWorkspace.shared.activateFileViewerSelecting([appURL])
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+
+        // Compute left/right halves of the main screen's visible frame in top-left AppleScript coordinates
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let fullFrame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 875)
+
+        let pad = 16
+        let gap = 12
+        let top = Int(fullFrame.maxY - visible.maxY) + pad
+        let bottom = Int(fullFrame.maxY - visible.minY) - pad
+        let left = Int(visible.minX) + pad
+        let right = Int(visible.maxX) - pad
+        let midX = (left + right) / 2
+
+        let leftBounds = "{\(left), \(top), \(midX - gap / 2), \(bottom)}"
+        let rightBounds = "{\(midX + gap / 2), \(top), \(right), \(bottom)}"
+        let escapedPath = appURL.path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+
+        let script = """
+        delay 0.45
+        tell application "System Settings"
+            activate
+            if (count of windows) > 0 then
+                set bounds of front window to \(leftBounds)
+            end if
+        end tell
+        tell application "Finder"
+            reveal POSIX file "\(escapedPath)"
+            activate
+            if (count of Finder windows) > 0 then
+                set bounds of front Finder window to \(rightBounds)
+            end if
+        end tell
+        """
+
+        Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", script]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    await MainActor.run {
+                        NSWorkspace.shared.activateFileViewerSelecting([appURL])
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    NSWorkspace.shared.activateFileViewerSelecting([appURL])
+                }
+            }
+        }
     }
 
     func requestMicrophone() {
@@ -182,17 +242,13 @@ private struct OnboardingView: View {
                     }
                     if !viewModel.screenRecordingGranted {
                         HStack(spacing: 8) {
-                            Text(viewModel.screenRecordingHint ?? "Not listed in System Settings? Click Open Settings and '+' (or drag from Reveal App).")
+                            Text(viewModel.screenRecordingHint ?? "Drag FeedbackRecorder.app from Finder (right) into Screen Recording (left), then toggle it on.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
-                            Button("Open Settings") {
-                                viewModel.openScreenRecordingSettings()
-                            }
-                            .controlSize(.mini)
-                            Button("Reveal App") {
-                                viewModel.revealAppInFinder()
+                            Button("Open Settings & App Side-by-Side") {
+                                viewModel.openSettingsAndAppSideBySide()
                             }
                             .controlSize(.mini)
                         }
