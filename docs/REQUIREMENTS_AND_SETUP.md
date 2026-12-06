@@ -1,0 +1,138 @@
+# System Tools & Dependencies Guide (By Mode)
+
+You only need to install the tools for the modes you actually use. Everything below is free and runs 100% locally on your computer.
+
+---
+
+## Beginner Shortcut — Paste This to Your AI Agent
+
+Don't want to touch terminal commands? Paste this into **Cursor, Claude Code, Antigravity, or ChatGPT**:
+
+> *"Check my OS and install the free local tools needed for ReelBrief ([Desktop Feedback / Android Mobile / iOS Simulator] mode) using my system package manager. Verify each tool is on my PATH."*
+
+---
+
+## Quick Overview by Mode
+
+| Mode | macOS | Windows 11 | Linux (Ubuntu / Fedora / Arch) |
+| :--- | :--- | :--- | :--- |
+| **1. Video Only** *(Desktop Screen Recording)* | **Nothing extra!** *(Built-in macOS ScreenCaptureKit)* | `ffmpeg` | `ffmpeg` *(+ PipeWire / `xdg-desktop-portal` on Wayland)* |
+| **2. Feedback Notes & Screenshots** *(Desktop)* | `ffmpeg` + `whisper-cpp` + local model (~141 MB, auto-downloaded) | `ffmpeg` + `whisper-cli` (`whisper.cpp`) + local model | `ffmpeg` + `whisper-cli` (`whisper.cpp`) + local model |
+| **3. Android Mobile Mode** *(Screen + Voice + Logs)* | `adb` + `scrcpy` *(recommended)* | `adb` + `scrcpy` *(recommended)* | `adb` + `scrcpy` *(recommended)* |
+| **4. iOS Simulator / iPhone Mode** | **Xcode** (`xcrun simctl` for Simulator; `xcrun devicectl` or `pymobiledevice3` for physical iPhone roadmap) | Physical iPhone roadmap: `pymobiledevice3` | Physical iPhone roadmap: `pymobiledevice3` |
+
+---
+
+## Mode 1: Video Only (Plain Screen Recorder)
+
+### macOS
+- **Nothing extra required.** ReelBrief uses macOS's built-in `ScreenCaptureKit` to record your screen, microphone, and computer audio natively. No virtual audio drivers needed.
+
+### Windows 11
+```powershell
+winget install Gyan.FFmpeg
+```
+
+### Linux
+- **Ubuntu / Debian**:
+  ```bash
+  sudo apt update && sudo apt install -y ffmpeg
+  ```
+- **Fedora**:
+  ```bash
+  sudo dnf install -y ffmpeg-free
+  ```
+- **Arch Linux**:
+  ```bash
+  sudo pacman -S ffmpeg
+  ```
+*(On Wayland desktops, PipeWire and `xdg-desktop-portal` are already pre-installed on modern Ubuntu, Fedora, and KDE Plasma.)*
+
+---
+
+## Mode 2: Feedback Notes & Screenshots (Desktop)
+
+Requires **`ffmpeg`** (for audio/frame extraction), **`whisper-cli`** (`whisper.cpp` for local speech-to-text), and the offline **`ggml-base.en.bin`** voice model (~141 MB, downloaded automatically by ReelBrief on first run).
+
+### macOS (Homebrew)
+```bash
+brew install ffmpeg whisper-cpp
+```
+
+### Windows 11 (`winget`)
+1. Install `ffmpeg`:
+   ```powershell
+   winget install Gyan.FFmpeg
+   ```
+2. Install `whisper-cli` (`whisper.cpp`):
+   Download the latest Windows release (`whisper-bin-x64.zip` or `whisper-blas-bin-x64.zip`) from [`ggml-org/whisper.cpp` Releases](https://github.com/ggml-org/whisper.cpp/releases) and add `whisper-cli.exe` to your `PATH` (or pass `--whisper <path>` to `reelbrief-cli`).
+
+### Linux
+- **Ubuntu / Debian**:
+  ```bash
+  sudo apt update && sudo apt install -y ffmpeg cmake build-essential
+  # Build whisper-cli from source (takes ~1 min):
+  git clone https://github.com/ggml-org/whisper.cpp.git && cd whisper.cpp
+  cmake -B build && cmake --build build -j && sudo cp build/bin/whisper-cli /usr/local/bin/
+  ```
+- **Fedora**:
+  ```bash
+  sudo dnf install -y ffmpeg-free cmake gcc-c++
+  # Build whisper-cli from source:
+  git clone https://github.com/ggml-org/whisper.cpp.git && cd whisper.cpp
+  cmake -B build && cmake --build build -j && sudo cp build/bin/whisper-cli /usr/local/bin/
+  ```
+- **Arch Linux**:
+  ```bash
+  sudo pacman -S ffmpeg
+  yay -S whisper.cpp   # installs whisper-cli directly from AUR
+  ```
+
+---
+
+## Mode 3: Android Mobile Mode (Phone Screen + Voice + Live Logs)
+
+Requires **`adb`** (Android Platform Tools) for device discovery and `adb logcat` logs, plus **`scrcpy`** *(recommended)* for smooth, unlimited-length background screen recording. Without `scrcpy`, ReelBrief falls back to `adb shell screenrecord` (which Android caps at 3 minutes).
+
+### macOS
+```bash
+brew install android-platform-tools scrcpy
+```
+
+### Windows 11
+```powershell
+winget install Google.PlatformTools Genymobile.scrcpy
+```
+
+### Linux
+- **Ubuntu / Debian**:
+  ```bash
+  sudo apt update && sudo apt install -y android-tools-adb scrcpy
+  ```
+- **Fedora**:
+  ```bash
+  sudo dnf install -y android-tools scrcpy
+  ```
+- **Arch Linux**:
+  ```bash
+  sudo pacman -S android-tools scrcpy
+  ```
+
+*(Make sure **USB Debugging** is turned on in your Android phone's Developer Options and tap **Allow** when you plug it in.)*
+
+---
+
+## Mode 4: iOS Simulator & iPhone Mode (macOS)
+
+- **iOS Simulator (supported today)**: Install **Xcode** from the Mac App Store. It provides `xcrun simctl` for both Simulator screen recording and live structured system logs (`log stream --style ndjson`).
+- **Physical iPhone over USB (roadmap)**: Uses macOS built-in `CoreMediaIO` / `AVFoundation` for 60fps screen video plus **Xcode Command Line Tools** (`xcrun devicectl`) or **`pymobiledevice3`** (`pipx install pymobiledevice3`) for live device logs.
+
+---
+
+## Quick Verify Command
+
+Run this in your terminal to confirm what's installed:
+
+```bash
+which ffmpeg ffprobe whisper-cli adb scrcpy xcrun
+```

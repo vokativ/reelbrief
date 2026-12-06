@@ -191,6 +191,13 @@ Works great for:
 3:50 Mobile Device Mode (Android + iOS Simulator + Live Logs)
 4:45 Windows & Linux Rust engine + What's next
 
+🛠️ Tools Needed (Free & Local):
+• Video Only (Mac): Nothing extra! Uses built-in macOS ScreenCaptureKit.
+• Desktop Feedback (Mac): brew install ffmpeg whisper-cpp
+• Android Mobile Mode (Mac): brew install android-platform-tools scrcpy
+• iOS Simulator Mode (Mac): Xcode (xcrun simctl)
+• Windows / Linux full install commands: see docs/REQUIREMENTS_AND_SETUP.md in the repo.
+
 🔗 Links:
 • ReelBrief on GitHub: https://github.com/vokativ/reelbrief
 

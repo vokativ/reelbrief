@@ -30,19 +30,35 @@ Check **"Don't ask next time"** to skip the prompt and start right away.
 
 ---
 
-## Quick Start
+## What You Need Installed (By Mode)
+
+You only need the tools for the modes you use. Everything is free and runs locally. *(See [docs/REQUIREMENTS_AND_SETUP.md](docs/REQUIREMENTS_AND_SETUP.md) for Windows & Linux commands.)*
+
+| Mode | What You Need on Mac |
+| :--- | :--- |
+| **Video Only** *(Plain Screen Recorder)* | **Nothing extra!** Uses built-in macOS ScreenCaptureKit (screen + mic + system audio). |
+| **Feedback Notes & Screenshots** *(Desktop)* | `brew install ffmpeg whisper-cpp` *(+ offline ~141 MB voice model, auto-downloaded)* |
+| **Android Mobile Mode** *(Screen + Voice + Logs)* | `brew install android-platform-tools scrcpy` |
+| **iOS Simulator Mode** *(Screen + Voice + Logs)* | **Xcode** *(provides `xcrun simctl`)* |
+
+**Windows & Linux quick commands**:
+- **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy` *(+ `whisper-cli` from `ggml-org/whisper.cpp`)*
+- **Ubuntu / Debian**: `sudo apt install -y ffmpeg android-tools-adb scrcpy`
+- **Fedora**: `sudo dnf install -y ffmpeg-free android-tools scrcpy`
+- **Arch**: `sudo pacman -S ffmpeg android-tools scrcpy` + `yay -S whisper.cpp`
+
+> **Beginner Shortcut:** Don't want to run terminal commands? Paste this into your AI coding assistant:
+> *"Check my OS and install the free local tools needed for ReelBrief (Desktop Feedback / Android / iOS mode) using my system package manager."*
+
+---
+
+## Quick Start (macOS)
 
 ### 1. Prerequisites
 
 - **macOS 15+** (Apple Silicon recommended)
-- [Homebrew](https://brew.sh) + two free tools:
-  ```bash
-  brew install ffmpeg whisper-cpp
-  ```
-- Xcode Command Line Tools:
-  ```bash
-  xcode-select --install
-  ```
+- [Homebrew](https://brew.sh) + `brew install ffmpeg whisper-cpp` (for Feedback modes)
+- Xcode Command Line Tools (`xcode-select --install`) to build from source
 
 ### 2. Build & Install
 
@@ -84,6 +100,9 @@ Every feedback session saves into `<your-folder>/feedback/latest/`:
 
 ## Plans & Cross-Platform Engine
 
+- **[System Tools & Dependencies Guide](docs/REQUIREMENTS_AND_SETUP.md)** — Exact per-mode install commands for macOS, Windows, and Linux.
+- **[Signing & Distribution Guide](docs/SIGNING_AND_DISTRIBUTION.md)** — macOS Developer ID notarization, Windows Microsoft Store (MSIX), and Linux packaging.
+- **[Market Positioning (2026)](docs/MARKET_POSITIONING.md)** — Honest comparison with Loom, OBS, CleanShot X, Screen Studio, and Jam.dev.
 - **[Cross-Platform Rust Engine (`cross-platform/`)](cross-platform/README.md)** — Shared pure-Rust core and CLI (`reelbrief-core` + `reelbrief-cli`) for Windows, Linux, and macOS.
 - **[UX & Communication Plan](docs/UX_COMMUNICATION_PLAN.md)** — Plain-English messaging and 3-tier progressive disclosure.
 - **[Cross-Platform Plan (Windows & Linux)](docs/CROSS_PLATFORM_PLAN.md)** — Native GUI vs. Tauri analysis and Rust `iced` + native tray roadmap.
