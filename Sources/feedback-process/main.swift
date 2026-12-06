@@ -5,8 +5,10 @@ func printUsage() {
     let usage = """
     Usage:
       reelbrief-process <video.mp4> --project <dir> [options]
+      reelbrief-process --doctor
 
     Options:
+      --doctor                        Check installed local tools and print install commands if missing
       --project <dir>                 Target project folder (saves to <dir>/feedback/YYYY-MM-DD_HH-mm-ss/)
       --model <path>                  Path to Whisper GGML model (default: ~/Library/Application Support/ReelBrief/models/ggml-base.en.bin)
       --audio <path>                  Separate microphone audio file (for phone/simulator recordings)
@@ -30,6 +32,46 @@ let args = Array(CommandLine.arguments.dropFirst())
 if args.isEmpty || args.contains("-h") || args.contains("--help") {
     printUsage()
     exit(args.isEmpty ? 2 : 0)
+}
+
+if args.contains("--doctor") {
+    let status = DependencyChecker.check()
+    func mark(_ ok: Bool) -> String { ok ? "OK" : "MISSING" }
+    print("ReelBrief Doctor (macOS)")
+    print("------------------------")
+    print("Feedback & + Video modes:")
+    print("  ffmpeg:      \(mark(status.hasFFmpeg))")
+    print("  ffprobe:     \(mark(status.hasFFprobe))")
+    print("  whisper-cli: \(mark(status.hasWhisperCLI))")
+    print("  model:       \(ModelDownloader.isModelInstalled() ? "OK (\(ModelDownloader.resolveModelURL().path))" : "Not downloaded yet (auto-downloads on first run)")")
+    print("")
+    print("Mobile modes (optional):")
+    print("  adb:         \(mark(status.hasADB))")
+    print("  scrcpy:      \(mark(status.hasScrcpy))")
+    print("  simctl:      \(mark(status.hasSimctl))")
+    print("")
+    if status.isFeedbackReady {
+        print("Status: Ready for Feedback, + Video, and Video Only modes.")
+    } else {
+        print("Status: Missing tools for Feedback mode (\(status.missingFeedbackPackages.joined(separator: ", "))).")
+        print("Note: Video Only mode still works without these tools.")
+        if let cmd = status.brewInstallCommand {
+            print("")
+            print("Install command:")
+            print("  \(cmd)")
+        }
+        if let prompt = status.aiInstallPrompt {
+            print("")
+            print("Or paste this to your AI coding agent:")
+            print("  \(prompt)")
+        }
+    }
+    if !status.isAndroidReady {
+        print("")
+        print("Optional Android install:")
+        print("  brew install \(status.missingAndroidPackages.joined(separator: " "))")
+    }
+    exit(status.isFeedbackReady ? 0 : 1)
 }
 
 var videoPath: String?

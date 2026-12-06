@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod deps;
 pub mod diff;
 pub mod logs;
 pub mod report;

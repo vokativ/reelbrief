@@ -478,4 +478,79 @@ final class FeedbackCoreTests: XCTestCase {
             "cached_14.png"
         ])
     }
+
+    // MARK: - Dependency Checker
+
+    func testDependencyStatusMissingCombinations() {
+        let ready = DependencyStatus(
+            hasFFmpeg: true,
+            hasFFprobe: true,
+            hasWhisperCLI: true,
+            hasADB: true,
+            hasScrcpy: true,
+            hasSimctl: true
+        )
+        XCTAssertTrue(ready.isFeedbackReady)
+        XCTAssertTrue(ready.isAndroidReady)
+        XCTAssertEqual(ready.missingFeedbackPackages, [])
+        XCTAssertEqual(ready.missingAndroidPackages, [])
+        XCTAssertNil(ready.brewInstallCommand)
+        XCTAssertNil(ready.aiInstallPrompt)
+
+        let missingBoth = DependencyStatus(
+            hasFFmpeg: false,
+            hasFFprobe: false,
+            hasWhisperCLI: false,
+            hasADB: false,
+            hasScrcpy: false,
+            hasSimctl: false
+        )
+        XCTAssertFalse(missingBoth.isFeedbackReady)
+        XCTAssertEqual(missingBoth.missingFeedbackPackages, ["ffmpeg", "whisper-cpp"])
+        XCTAssertEqual(missingBoth.missingAndroidPackages, ["android-platform-tools", "scrcpy"])
+        XCTAssertEqual(missingBoth.brewInstallCommand, "brew install ffmpeg whisper-cpp")
+        XCTAssertTrue(missingBoth.aiInstallPrompt?.contains("brew install ffmpeg whisper-cpp") == true)
+
+        let missingWhisperOnly = DependencyStatus(
+            hasFFmpeg: true,
+            hasFFprobe: true,
+            hasWhisperCLI: false,
+            hasADB: true,
+            hasScrcpy: false,
+            hasSimctl: false
+        )
+        XCTAssertFalse(missingWhisperOnly.isFeedbackReady)
+        XCTAssertEqual(missingWhisperOnly.missingFeedbackPackages, ["whisper-cpp"])
+        XCTAssertEqual(missingWhisperOnly.missingAndroidPackages, ["scrcpy"])
+        XCTAssertEqual(missingWhisperOnly.brewInstallCommand, "brew install whisper-cpp")
+    }
+
+    func testDependencyCheckerFilesystemScan() throws {
+        let tempBin = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reelbrief-dep-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempBin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempBin) }
+
+        func makeExecutable(_ name: String) throws {
+            let file = tempBin.appendingPathComponent(name)
+            try "#!/bin/sh\nexit 0\n".write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+
+        try makeExecutable("ffmpeg")
+        try makeExecutable("ffprobe")
+        try makeExecutable("adb")
+
+        let status = DependencyChecker.check(
+            searchDirectories: [tempBin.path],
+            xcrunPath: "/nonexistent/xcrun"
+        )
+        XCTAssertTrue(status.hasFFmpeg)
+        XCTAssertTrue(status.hasFFprobe)
+        XCTAssertFalse(status.hasWhisperCLI)
+        XCTAssertTrue(status.hasADB)
+        XCTAssertFalse(status.hasScrcpy)
+        XCTAssertFalse(status.hasSimctl)
+        XCTAssertEqual(status.missingFeedbackPackages, ["whisper-cpp"])
+    }
 }

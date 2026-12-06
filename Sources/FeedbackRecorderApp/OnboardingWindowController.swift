@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import FeedbackCore
 import Foundation
 import Observation
 import SwiftUI
@@ -15,6 +16,9 @@ final class OnboardingViewModel {
 
     var screenRecordingGranted: Bool = false
     var microphoneStatus: AVAuthorizationStatus = .notDetermined
+    var dependencyStatus: DependencyStatus = DependencyChecker.check()
+    var justCopiedInstallPrompt: Bool = false
+    var justCopiedInstallCommand: Bool = false
     var selectedMode: RecordingMode = .feedbackOnly
     var targetProjectURL: URL?
     var effectiveProjectURL: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -32,8 +36,12 @@ final class OnboardingViewModel {
         !settings.captureMic || microphoneStatus == .authorized
     }
 
+    var isToolsReady: Bool {
+        selectedMode == .videoOnly || dependencyStatus.isFeedbackReady
+    }
+
     var allReady: Bool {
-        screenRecordingGranted && isMicrophoneReady && isSaveLocationReady
+        screenRecordingGranted && isMicrophoneReady && isSaveLocationReady && isToolsReady
     }
 
     init(
@@ -52,6 +60,7 @@ final class OnboardingViewModel {
     func refreshStatus() {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        dependencyStatus = DependencyChecker.check()
         selectedMode = settings.lastRecordingMode
         targetProjectURL = settings.targetProjectURL
         effectiveProjectURL = settings.effectiveProjectURL
@@ -97,6 +106,32 @@ final class OnboardingViewModel {
             refreshStatus()
         @unknown default:
             refreshStatus()
+        }
+    }
+
+    func copyInstallPrompt() {
+        guard let prompt = dependencyStatus.aiInstallPrompt else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(prompt, forType: .string)
+
+        justCopiedInstallPrompt = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            self?.justCopiedInstallPrompt = false
+        }
+    }
+
+    func copyInstallCommand() {
+        guard let command = dependencyStatus.brewInstallCommand else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(command, forType: .string)
+
+        justCopiedInstallCommand = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            self?.justCopiedInstallCommand = false
         }
     }
 
@@ -256,6 +291,89 @@ private struct OnboardingView: View {
                 ) {
                     viewModel.requestMicrophone()
                 }
+
+                // Local Tools (ffmpeg + whisper-cpp for Feedback modes)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: viewModel.dependencyStatus.isFeedbackReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("Local Tools")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(viewModel.dependencyStatus.isFeedbackReady ? "All tools ready" : "Needed")
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((viewModel.dependencyStatus.isFeedbackReady ? Color.green : Color.orange).opacity(0.15))
+                                    .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
+                                    .clipShape(Capsule())
+                            }
+                            Text(viewModel.dependencyStatus.isFeedbackReady
+                                 ? "ffmpeg and whisper-cpp are ready on your Mac."
+                                 : "Missing: \(viewModel.dependencyStatus.missingFeedbackPackages.joined(separator: ", ")). Needed for notes & screenshots (Video Only works without them).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        if !viewModel.dependencyStatus.isFeedbackReady {
+                            Button("Re-check") {
+                                viewModel.refreshStatus()
+                            }
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+
+                    if !viewModel.dependencyStatus.isFeedbackReady {
+                        HStack(spacing: 8) {
+                            Button {
+                                viewModel.copyInstallPrompt()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: viewModel.justCopiedInstallPrompt ? "checkmark" : "sparkles")
+                                        .font(.caption2)
+                                    Text(viewModel.justCopiedInstallPrompt ? "Copied!" : "Copy AI Prompt")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(viewModel.justCopiedInstallPrompt ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.14))
+                                .foregroundStyle(viewModel.justCopiedInstallPrompt ? Color.green : Color.accentColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                viewModel.copyInstallCommand()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: viewModel.justCopiedInstallCommand ? "checkmark" : "terminal")
+                                        .font(.caption2)
+                                    Text(viewModel.justCopiedInstallCommand ? "Copied!" : "Copy Command")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(viewModel.justCopiedInstallCommand ? Color.green.opacity(0.18) : Color.primary.opacity(0.08))
+                                .foregroundStyle(viewModel.justCopiedInstallCommand ? Color.green : Color.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.leading, 32)
+                    }
+                }
+                .padding(10)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
             // 2. Unified Default Mode & Save Location Card
@@ -332,7 +450,10 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(width: 600, height: viewModel.screenRecordingGranted ? 650 : 785)
+        .frame(
+            width: 600,
+            height: (viewModel.screenRecordingGranted ? 690 : 815) + (viewModel.dependencyStatus.isFeedbackReady ? 0 : 40)
+        )
     }
 
     private var microphoneStatusLabel: String {

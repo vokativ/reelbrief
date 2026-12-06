@@ -32,8 +32,11 @@ final class PopoverViewModel {
     var lastSummary: String?
     var screenRecordingGranted: Bool = true
     var microphoneGranted: Bool = true
+    var dependencyStatus: DependencyStatus = DependencyChecker.check()
     var voiceModelInstalled: Bool = true
     var justCopiedPrompt: Bool = false
+    var justCopiedInstallPrompt: Bool = false
+    var justCopiedInstallCommand: Bool = false
 
     // Lazy-loaded when "More & Devices" opens
     var displays: [DisplayOption] = []
@@ -49,6 +52,9 @@ final class PopoverViewModel {
     var onToggleMic: (() -> Void)?
     var onToggleSystemAudio: (() -> Void)?
     var onCopyPrompt: (() -> Void)?
+    var onCopyInstallPrompt: (() -> Void)?
+    var onCopyInstallCommand: (() -> Void)?
+    var onRecheckDependencies: (() -> Void)?
     var onOpenLatestFeedback: (() -> Void)?
     var onOpenLatestVideo: (() -> Void)?
     var onRefreshSources: (() -> Void)?
@@ -93,6 +99,14 @@ final class PopoverViewModel {
         case (false, false):
             return nil
         }
+    }
+
+    var needsFeedbackTools: Bool {
+        selectedMode != .videoOnly && !dependencyStatus.isFeedbackReady
+    }
+
+    var needsAnySetup: Bool {
+        missingPermissionsText != nil || needsFeedbackTools
     }
 
     var activeSaveFolderName: String {
@@ -183,6 +197,79 @@ struct MenuBarPopoverView: View {
                     )
                 }
                 .buttonStyle(.plain)
+            }
+
+            // Missing Local Tools Banner (hidden immediately in Video Only mode)
+            if model.needsFeedbackTools {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wrench.and.screwdriver.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text("Missing tools: \(model.dependencyStatus.missingFeedbackPackages.joined(separator: ", "))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Re-check") {
+                            model.onRecheckDependencies?()
+                        }
+                        .font(.caption2.weight(.medium))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Text("Needed for notes and screenshots. Video Only works without them.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 6) {
+                        Button {
+                            model.onCopyInstallPrompt?()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: model.justCopiedInstallPrompt ? "checkmark" : "sparkles")
+                                    .font(.caption2)
+                                Text(model.justCopiedInstallPrompt ? "Copied!" : "Copy AI Prompt")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(model.justCopiedInstallPrompt ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.14))
+                            .foregroundStyle(model.justCopiedInstallPrompt ? Color.green : Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            model.onCopyInstallCommand?()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: model.justCopiedInstallCommand ? "checkmark" : "terminal")
+                                    .font(.caption2)
+                                Text(model.justCopiedInstallCommand ? "Copied!" : "Copy Command")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(model.justCopiedInstallCommand ? Color.green.opacity(0.18) : Color.primary.opacity(0.08))
+                            .foregroundStyle(model.justCopiedInstallCommand ? Color.green : Color.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.orange.opacity(0.32), lineWidth: 1)
+                )
             }
 
             // 3. Big Hero CTA Button
@@ -473,7 +560,7 @@ struct MenuBarPopoverView: View {
     private var statusBadge: some View {
         switch model.status {
         case .ready:
-            if model.missingPermissionsText != nil {
+            if model.needsAnySetup {
                 badgePill("Setup Needed", color: .orange)
             } else {
                 badgePill("Ready", color: .green)

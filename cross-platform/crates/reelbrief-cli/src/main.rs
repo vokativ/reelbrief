@@ -1,4 +1,5 @@
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
+use reelbrief_core::deps::check_dependencies;
 use reelbrief_core::diff::Sensitivity;
 use reelbrief_core::logs::DeviceLogPlatform;
 use reelbrief_core::whisper::WhisperConfig;
@@ -38,16 +39,30 @@ impl From<CliLogFormat> for DeviceLogPlatform {
     }
 }
 
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Check local tools (ffmpeg, ffprobe, whisper-cli, adb, scrcpy) and print install help.
+    Doctor,
+}
+
 /// Turn a local screen recording into written feedback notes, before/after screenshots, and synced device logs.
 #[derive(Debug, Parser)]
-#[command(name = "reelbrief-cli", version, about)]
+#[command(
+    name = "reelbrief-cli",
+    version,
+    about,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     /// Path to the recorded video file (.mp4, .mov, .mkv).
-    video: PathBuf,
+    video: Option<PathBuf>,
 
     /// Project folder where `feedback/<session>/` and `feedback/latest` will be saved.
     #[arg(long)]
-    project: PathBuf,
+    project: Option<PathBuf>,
 
     /// Optional separate microphone audio file (.wav, .m4a) for mobile or dual-track recordings.
     #[arg(long)]
@@ -89,6 +104,25 @@ struct Cli {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
+    if matches!(cli.command, Some(Commands::Doctor)) {
+        let status = check_dependencies();
+        print!("{}", status.format_doctor_report());
+        return if status.is_feedback_ready() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    let Some(video) = cli.video else {
+        eprintln!("Missing <video> path. Run `reelbrief-cli --help` or `reelbrief-cli doctor`.");
+        return ExitCode::FAILURE;
+    };
+    let Some(project) = cli.project else {
+        eprintln!("Missing `--project <dir>`. Run `reelbrief-cli --help` for usage.");
+        return ExitCode::FAILURE;
+    };
+
     let mut whisper = WhisperConfig::default();
     if let Some(model) = cli.model {
         whisper.model_path = model;
@@ -97,7 +131,7 @@ fn main() -> ExitCode {
         whisper.binary_path = Some(bin);
     }
 
-    let mut config = ProcessConfig::new(cli.video, cli.project);
+    let mut config = ProcessConfig::new(video, project);
     config.separate_audio_path = cli.audio;
     config.device_log_path = cli.logs;
     config.device_log_platform = cli.log_format.map(Into::into);
@@ -143,11 +177,20 @@ mod tests {
         ])
         .expect("CLI arguments should parse");
 
-        assert_eq!(parsed.video, PathBuf::from("demo.mp4"));
-        assert_eq!(parsed.project, PathBuf::from("/tmp/my-app"));
+        assert!(parsed.command.is_none());
+        assert_eq!(parsed.video, Some(PathBuf::from("demo.mp4")));
+        assert_eq!(parsed.project, Some(PathBuf::from("/tmp/my-app")));
         assert_eq!(parsed.audio, Some(PathBuf::from("mic.wav")));
         assert_eq!(parsed.logs, Some(PathBuf::from("logcat.txt")));
         assert!(matches!(parsed.sensitivity, CliSensitivity::High));
         assert!(parsed.keep_video);
+    }
+
+    #[test]
+    fn parses_doctor_subcommand() {
+        let parsed =
+            Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
+        assert!(matches!(parsed.command, Some(Commands::Doctor)));
+        assert!(parsed.video.is_none());
     }
 }

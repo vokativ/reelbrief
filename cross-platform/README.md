@@ -33,6 +33,14 @@ Your binary is ready at `target/release/reelbrief-cli` (`reelbrief-cli.exe` on W
 
 ## Run
 
+### Check Your Setup (`doctor`)
+
+```bash
+reelbrief-cli doctor
+```
+
+Shows which local tools are installed, which are missing, the exact command for your OS, and a ready-to-paste AI agent prompt.
+
 ### Desktop Recording
 
 ```bash

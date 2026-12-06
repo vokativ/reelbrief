@@ -209,6 +209,15 @@ final class MenuBarController: NSObject {
         popoverModel.onCopyPrompt = { [weak self] in
             self?.copyAgentPrompt()
         }
+        popoverModel.onCopyInstallPrompt = { [weak self] in
+            self?.copyInstallPrompt()
+        }
+        popoverModel.onCopyInstallCommand = { [weak self] in
+            self?.copyInstallCommand()
+        }
+        popoverModel.onRecheckDependencies = { [weak self] in
+            self?.syncPopoverModel()
+        }
         popoverModel.onOpenLatestFeedback = { [weak self] in
             self?.openLatestFeedback()
         }
@@ -275,6 +284,7 @@ final class MenuBarController: NSObject {
         popoverModel.lastSummary = lastSummary
         popoverModel.screenRecordingGranted = CGPreflightScreenCaptureAccess()
         popoverModel.microphoneGranted = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        popoverModel.dependencyStatus = DependencyChecker.check()
         popoverModel.voiceModelInstalled = ModelDownloader.isModelInstalled()
         popoverModel.displays = cachedDisplays
         popoverModel.selectedDisplayID = settings.selectedDisplayID
@@ -666,6 +676,32 @@ final class MenuBarController: NSObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(1500))
             self?.popoverModel.justCopiedPrompt = false
+        }
+    }
+
+    private func copyInstallPrompt() {
+        guard let prompt = popoverModel.dependencyStatus.aiInstallPrompt else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(prompt, forType: .string)
+
+        popoverModel.justCopiedInstallPrompt = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            self?.popoverModel.justCopiedInstallPrompt = false
+        }
+    }
+
+    private func copyInstallCommand() {
+        guard let command = popoverModel.dependencyStatus.brewInstallCommand else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(command, forType: .string)
+
+        popoverModel.justCopiedInstallCommand = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            self?.popoverModel.justCopiedInstallCommand = false
         }
     }
 
