@@ -9,19 +9,19 @@
 
 ---
 
-## 0:00 – 0:25 · Hook
+## 0:00 – 0:30 · Hook
 
 **[VISUAL / SCREEN CUE]**
 *Quick 3-second montage: taking 5 manual screenshots, dragging them into chat, typing a giant wall of text. Cut to a clean shot of `FEEDBACK.md` opening with a crisp `BEFORE | AFTER` side-by-side screenshot and a 2-sentence quote.*
 
 **[SPOKEN]**
-If you build apps with AI — Cursor, Claude, Lovable, Antigravity — you know this pain.
+If you've ever tried to just record your screen with audio on a Mac — without installing virtual audio drivers or learning OBS — you know how annoying it is.
 
-Something looks wrong on screen. So you take four screenshots. You crop them. Then you write three paragraphs trying to explain what happened *before* you clicked the button and what broke *after*.
+And if you build apps with AI — Cursor, Claude, Lovable, Antigravity — it's even worse. Something breaks on screen, so you take five manual screenshots, crop them, and write three paragraphs explaining what happened *before* you clicked and what broke *after*.
 
-Or you upload a whole screen recording to a cloud AI and burn a pile of tokens.
+Tools like Loom upload your private screen to the cloud. Jam.dev is awesome, but it lives inside your browser. CleanShot and Screen Studio are great paid tools, just not built for AI feedback folders.
 
-So I built a tiny, 100% local Mac app to fix that. It's called **ReelBrief**. You just hit record, talk for twenty seconds, and it writes the notes and pulls the exact before-and-after screenshots for you. No cloud. No API bills. Let me show you how it works.
+So I built a tiny, 100% local app to fill that exact gap. It's called **ReelBrief**. You hit record, talk for twenty seconds, and it writes the notes and pulls automatic before-and-after screenshots straight into your project folder. No cloud. No API bills. Let me show you how it works.
 
 ---
 
@@ -104,11 +104,11 @@ That's it. The AI reads the exact notes and sees the exact before-and-after visu
 *Click ReelBrief menu bar icon → select **Video Only** mode → point out `Movies/ReelBrief` folder + Mic / System Audio chips.*
 
 **[SPOKEN]**
-One more thing I love using it for: sometimes you don't want notes or AI prompts at all. You just want a clean screen recording.
+One more thing I love using it for: sometimes you don't want notes or AI prompts at all. You just want a clean screen recording with system audio.
 
-Switch to **Video Only**, pick whether you want your mic and computer audio, and hit **Command + Shift + 9**.
+Built-in macOS screen recording still won't capture your computer's audio without virtual audio drivers. OBS is amazing for streaming, but overkill for a quick clip.
 
-No watermarks. No time limits. No monthly subscription. It drops a crisp `.mp4` right into your `Movies/ReelBrief` folder. It replaced my old screen recorder completely.
+In ReelBrief, just switch to **Video Only**, toggle your mic and computer audio, and hit **Command + Shift + 9**. No watermarks. No 5-minute cloud cap. No subscription. It drops a crisp `.mp4` straight into your `Movies/ReelBrief` folder.
 
 ---
 
