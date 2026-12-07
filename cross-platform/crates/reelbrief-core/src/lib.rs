@@ -560,7 +560,8 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         assert!(prompt.starts_with(&format!(
             "Read my app feedback in `{}` and open every image it links",
-            Path::new("/work/app/feedback/latest/FEEDBACK.md").display()
+            // built like the code does, so the separators match on Windows (`\`) too
+            Path::new("/work/app").join("feedback").join("latest").join("FEEDBACK.md").display()
         )));
         assert!(prompt.contains(&format!("screenshots{sep}`).")));
         assert!(prompt
