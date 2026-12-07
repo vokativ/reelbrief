@@ -29,7 +29,7 @@ Linux is not blocked by anything technical. It is a **"same app, three integrati
 | 3 | Default shortcuts | **Ctrl+Shift+9 / Ctrl+Shift+8** (same as the Windows plan) |
 | 4 | Omarchy shortcut setup | Setup offers a button that **adds the bind to `~/.config/hypr/bindings.lua`** (backup first) |
 | 5 | Recorder / video format | **Use the desktop's own fast recorder when it's there**: gpu-screen-recorder on Omarchy (installed by default **[local]**, hardware H.264). Find the equivalent on the other big distros (least hassle for the user, fast). Otherwise portal → GStreamer, **WebM (VP8/VP9) fallback** when no H.264 encoder |
-| 6 | GUI toolkit | **Recommendation: Qt Quick**, pending a second-desktop test. The three Omarchy prototypes are compared in §4; native shell behavior and maintainability matter more than binary size alone |
+| 6 | GUI toolkit | **Qt Quick (decided 2026-12-07)** for Linux and Windows. The app lives in `cross-platform/desktop/`; the three Omarchy prototypes are compared in §4. Other distros are tested in containers and nested compositors, not installs (§4) |
 | 7 | Validation | Rust 1.100.1 installed via user-local rustup. Ran the Omarchy recorder and toolkit experiments, fixed six issues in §6, and smoke-tested the Linux CLI packages in Fedora 44, Tumbleweed and Arch containers |
 | 8 | Android phone mode on Linux | **First release** |
 | 9 | Windows distribution | **Microsoft Store (MSIX) only.** Publisher is an individual outside US/Canada (no Azure Artifact Signing); the Store signs for free, no SmartScreen warnings, and MSIX gives toasts an AUMID. No direct `.msi`/`.exe` for now |
@@ -155,13 +155,13 @@ The Linux numbers are indicative: rendering backends differ, and Slint's measure
 |---|---:|---:|---:|---:|---|
 | [iced + tiny-skia](../spikes/toolkit-iced/README.md) | 28 ms | 10.6 MiB | 17.9 MiB | 1.3% | One layer-shell runtime for both windows. Panel didn't take focus on opening; final rendering and AT-SPI unverified |
 | [Slint + FemtoVG](../spikes/toolkit-slint/README.md) | 69 ms | 16.1 MiB | 70.2 MiB | 2.4% | Standard Wayland windows need Hyprland rules for placement; not a true overlay. AccessKit present, screen reader untested |
-| [Qt Quick + LayerShellQt](../spikes/toolkit-qtquick/README.md) | 24–29 ms | 36.9 MB | 100.8 MB | 3.3–4.0% | Anchored panel and non-focusing overlay, sharp at 1.6×. Panel keyboard interaction and AT-SPI roles verified |
+| [Qt Quick + LayerShellQt](../cross-platform/desktop/README.md) (now the app) | 24–29 ms | 36.9 MB | 100.8 MB | 3.3–4.0% | Anchored panel and non-focusing overlay, sharp at 1.6×. Panel keyboard interaction and AT-SPI roles verified |
 
-**Recommend Qt Quick for the Linux shell.** It is the only prototype that demonstrated both the compositor-native pill and an accessible, keyboard-operable panel. It uses the same stack as Omarchy apps and can share UI code with Windows. Keep that shell separate from the Rust engine: invoke a packaged worker with a small, versioned progress/result protocol, rather than coupling the engine to Qt via FFI.
+**Decision: Qt Quick** for the Linux and Windows shell. It is the only prototype that demonstrated both the compositor-native pill and an accessible, keyboard-operable panel. It uses the same stack as Omarchy apps and can share UI code with Windows. Keep that shell separate from the Rust engine: invoke a packaged worker with a small, versioned progress/result protocol, rather than coupling the engine to Qt via FFI.
 
 The cost is a second build toolchain and Qt runtime dependencies. The 783 KB Qt binary excludes those libraries, so it is not an installer-size comparison. The software Qt renderer brought the pulsing pill down to 56.9 MB RSS in the spike; check visual quality and the review window before choosing it. Qt won't style the app for each desktop by itself: use platform fonts and palette, with custom color only for recording, flags and readiness.
 
-**Gate before adopting:** run the same prototype on KDE and GNOME Wayland, then Mint X11. Verify focus, tray absence fallback, scaling and accessibility there. Windows tray and capture exclusion still need real Windows testing. The final Qt source builds, but its QML lint still reports unqualified access warnings, so fix those before treating it as the implementation baseline.
+**Still to prove:** behaviour on KDE, GNOME and Mint X11 (focus, missing tray, scaling, accessibility) and the Windows tray and capture exclusion. See the test approach below.
 
 ## 5. Speech and install
 

@@ -1,0 +1,70 @@
+#pragma once
+// Helpers for tests that drive the finished binary as a separate process.
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QString>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace Qt::StringLiterals;
+
+struct RunResult {
+    int exitCode = -1;
+    QString out;
+    QString err;
+};
+
+inline QString binaryPath()
+{
+    const QString bin = qEnvironmentVariable("REELBRIEF_BIN");
+    if (bin.isEmpty())
+        qFatal("REELBRIEF_BIN is not set (run through ctest)");
+    return bin;
+}
+
+// A name for REELBRIEF_SOCKET that is unique to this test run: a file in `dir` on Unix, a plain pipe
+// name on Windows (named pipes are not files).
+inline QString testSocketName(const QString &dir)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(dir)
+    return u"reelbrief-test-%1"_s.arg(QCoreApplication::applicationPid());
+#else
+    return dir + u"/reelbrief.sock"_s;
+#endif
+}
+
+// An environment that cannot touch the user's session: no compositor, no D-Bus portal, own socket.
+inline QProcessEnvironment isolatedEnvironment(const QString &socket)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // Qt warns on stderr when XDG_RUNTIME_DIR is missing (containers, CI); give it a private one (mode 0700).
+    static const QTemporaryDir runtimeDir;
+    env.insert(u"XDG_RUNTIME_DIR"_s, runtimeDir.path());
+    env.insert(u"QT_QPA_PLATFORM"_s, u"offscreen"_s);
+    env.insert(u"QT_QUICK_BACKEND"_s, u"software"_s);
+    env.insert(u"QT_FORCE_STDERR_LOGGING"_s, u"1"_s);
+    env.insert(u"XDG_CURRENT_DESKTOP"_s, u"test"_s);
+    env.remove(u"HYPRLAND_INSTANCE_SIGNATURE"_s);
+    env.insert(u"DBUS_SESSION_BUS_ADDRESS"_s, u"unix:path=/nonexistent"_s);
+    env.insert(u"REELBRIEF_SOCKET"_s, socket);
+    return env;
+}
+
+inline RunResult runBinary(const QStringList &args, const QProcessEnvironment &env, int timeoutMs = 20000)
+{
+    QProcess process;
+    process.setProcessEnvironment(env);
+    process.start(binaryPath(), args);
+    RunResult result;
+    if (!process.waitForFinished(timeoutMs)) {
+        process.kill();
+        process.waitForFinished();
+        result.err = u"timeout"_s;
+        return result;
+    }
+    result.exitCode = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    result.out = QString::fromUtf8(process.readAllStandardOutput());
+    result.err = QString::fromUtf8(process.readAllStandardError());
+    return result;
+}

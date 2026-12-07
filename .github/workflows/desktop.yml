@@ -1,0 +1,170 @@
+name: Desktop shell (Qt Quick)
+
+# Builds and tests cross-platform/desktop, the Linux/Windows pill + panel. Three jobs, no matrix:
+#   linux       Arch Linux container, current Qt 6, with LayerShellQt (the layer-shell code path)
+#   linux-qt64  Ubuntu 24.04, Qt 6.4.2 from apt: the floor (Ubuntu 24.04 / Linux Mint 22)
+#   windows     MSVC + Qt 6.8 LTS; also stages a windeployqt folder that the MSIX packaging will consume
+
+on:
+  push:
+    paths:
+      - "cross-platform/desktop/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "cross-platform/desktop/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DESKTOP_DIR: cross-platform/desktop
+
+jobs:
+  linux:
+    name: Linux (Arch, current Qt 6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      JOBS: 4
+      # Qt prints a warning (and the control test requires an empty stderr) when this is unset.
+      XDG_RUNTIME_DIR: /tmp/runtime-ci
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cmake ninja \
+            qt6-base qt6-declarative qt6-wayland qt6-shadertools layer-shell-qt ttf-dejavu
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+
+      - uses: actions/checkout@v4
+
+      - name: Build and test (bin/test, offscreen)
+        run: '"$DESKTOP_DIR/bin/test"'
+
+      - name: Render screenshots
+        if: ${{ !cancelled() && hashFiles('cross-platform/desktop/build/reelbrief-desktop') != '' }}
+        run: '"$DESKTOP_DIR/build/reelbrief-desktop" --screenshot screenshots'
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots-linux
+          path: screenshots/*.png
+          if-no-files-found: warn
+
+  linux-qt64:
+    name: Linux (Ubuntu 24.04, Qt 6.4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      JOBS: 4
+      XDG_RUNTIME_DIR: /tmp/runtime-ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.4 from apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-wayland \
+            libgl-dev libvulkan-dev libxkbcommon-dev \
+            qml6-module-qtqml qml6-module-qtqml-workerscript qml6-module-qtquick \
+            qml6-module-qtquick-window qml6-module-qtquick-shapes qml6-module-qtquick-templates \
+            fonts-dejavu-core
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          dpkg-query -W qt6-base-dev qt6-declarative-dev
+
+      - name: Build and test (bin/test, offscreen)
+        run: '"$DESKTOP_DIR/bin/test"'
+
+  windows:
+    name: Windows (MSVC, Qt 6.8)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # Qt Quick (qtdeclarative), Widgets, Test and the shader tools are part of the base install; no extra modules.
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: >
+          cmake -S $env:DESKTOP_DIR -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      # The exe is a GUI-subsystem program: Start-Process -Wait is what makes the step wait for it.
+      - name: Render screenshots
+        if: ${{ !cancelled() && hashFiles('build/reelbrief-desktop.exe') != '' }}
+        run: |
+          $p = Start-Process -FilePath "$PWD\build\reelbrief-desktop.exe" -ArgumentList '--screenshot', 'screenshots' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "reelbrief-desktop --screenshot exited with $($p.ExitCode)" }
+          $png = @(Get-ChildItem screenshots -Filter *.png)
+          if ($png.Count -ne 6) { throw "expected 6 screenshots, found $($png.Count)" }
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots-windows
+          path: screenshots/*.png
+          if-no-files-found: warn
+
+      # What the MSIX packaging will consume: the exe plus every Qt DLL, plugin and QML module it needs.
+      # The ReelBrief QML module itself is linked in statically; --qmlimport lets the scanner resolve it.
+      - name: Stage with windeployqt
+        if: ${{ !cancelled() && hashFiles('build/reelbrief-desktop.exe') != '' }}
+        run: |
+          New-Item -ItemType Directory -Force stage | Out-Null
+          Copy-Item build/reelbrief-desktop.exe stage/
+          windeployqt --release --no-translations --no-opengl-sw --compiler-runtime `
+            --qmldir $env:DESKTOP_DIR/src/qml --qmlimport build stage/reelbrief-desktop.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
+          Get-ChildItem stage | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+
+      # Run the staged copy without the Qt environment the install action set, so a missing plugin or QML module shows up here.
+      - name: Smoke-test the staged folder
+        if: ${{ !cancelled() && hashFiles('stage/reelbrief-desktop.exe') != '' }}
+        run: |
+          foreach ($v in 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH') {
+            Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+          }
+          $p = Start-Process -FilePath "$PWD\stage\reelbrief-desktop.exe" -ArgumentList '--screenshot', 'staged-shots' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "staged reelbrief-desktop --screenshot exited with $($p.ExitCode)" }
+          if (@(Get-ChildItem staged-shots -Filter *.png).Count -ne 6) { throw 'staged exe did not render all six screenshots' }
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('stage/reelbrief-desktop.exe') != '' }}
+        with:
+          name: reelbrief-desktop-windows-x64
+          path: stage/
+          if-no-files-found: error

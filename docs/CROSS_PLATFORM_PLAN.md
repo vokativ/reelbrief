@@ -45,7 +45,7 @@ We evaluated **four concrete architectures** for Windows 11 and Linux, all shari
 
 Keep today's native macOS Swift/AppKit app (`ReelBrief.app`) shipping cleanly, while building a single **100% Rust workspace** for **Windows 11**, **Linux**, and the cross-platform CLI.
 
-> **GUI toolkit: undecided.** `iced`, `Slint` and the native shells in §2 are all still candidates. The choice waits for a short spike ([LINUX_WINDOWS_FEASIBILITY.md](LINUX_WINDOWS_FEASIBILITY.md), decision 6). Wherever this document says `iced`, read "the toolkit the spike picks". The native tray (`tray-icon` on Windows, `ksni` on Linux) does not depend on that choice.
+> **GUI toolkit: Qt Quick (decided 2026-12-07).** C++ + QML with CMake, in `cross-platform/desktop/`, calling the Rust engine as a separate process. The iced and Slint prototypes stay in `spikes/` for reference; see [LINUX_WINDOWS_FEASIBILITY.md](LINUX_WINDOWS_FEASIBILITY.md) §4. Where this document says `iced` or `ksni`, read Qt Quick and `QSystemTrayIcon`.
 
 **What exists today vs. what is planned** (`cross-platform/`):
 
