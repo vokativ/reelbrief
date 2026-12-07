@@ -30,12 +30,29 @@ Linux is not blocked by anything technical. It is a **"same app, three integrati
 | 4 | Omarchy shortcut setup | Setup offers a button that **adds the bind to `~/.config/hypr/bindings.lua`** (backup first) |
 | 5 | Recorder / video format | **Use the desktop's own fast recorder when it's there**: gpu-screen-recorder on Omarchy (installed by default **[local]**, hardware H.264). Find the equivalent on the other big distros (least hassle for the user, fast). Otherwise portal → GStreamer, **WebM (VP8/VP9) fallback** when no H.264 encoder |
 | 6 | GUI toolkit | **Undecided — spike.** Build the tray + pill in competing toolkits on this machine over the next days and compare. Criteria: looks at home on each desktop, easy to maintain |
-| 7 | Next steps approved | Install pinned Rust (rustup, user-local) · recorder spike here · fix the bugs in §6 · commit this doc. **On hold until the user's restart** — only this doc is committed for now |
+| 7 | Next steps approved | Recorder spike here · fix the bugs in §6 · commit this doc. **Rust gets installed later** (rustup, user-local, pinned 1.100.1); the spikes wait for it |
 | 8 | Android phone mode on Linux | **First release** |
-| 9 | Windows publisher | **Individual, outside US/Canada** → Azure Artifact Signing is not available; choose Store MSIX (free signing) or an OV certificate |
+| 9 | Windows distribution | **Microsoft Store (MSIX) only.** Publisher is an individual outside US/Canada (no Azure Artifact Signing); the Store signs for free, no SmartScreen warnings, and MSIX gives toasts an AUMID. No direct `.msi`/`.exe` for now |
 
-Open research from decision 5: which preinstalled recorder each distro has and whether a third-party app may drive it
-(e.g. GNOME Shell's screencast D-Bus API is restricted to allowed callers (verify); KDE's options; Mint/X11).
+### Built-in recorders on the other distros (decision 5 research, 2026-12-07; not tested here)
+
+Only Omarchy ships something like gpu-screen-recorder: one command, mic and system audio, hardware H.264.
+The other desktops' built-in recorders save video only, with no sound, or can't be controlled by another app.
+
+| Distro | Built-in recorder | Can ReelBrief drive it? | Audio | gpu-screen-recorder |
+|---|---|---|---|---|
+| Ubuntu 24.04 / 26.04, Fedora 43/44 (GNOME) | GNOME Shell screencast (`org.gnome.Shell.Screencast` D-Bus) | **Yes, no picker**: `Screencast` / `ScreencastArea` / `StopScreencast`; no caller allowlist (the GNOME 41 restriction covers `Screenshot`, not `Screencast`). Stops if our process exits. The `pipeline` option takes a custom GStreamer string | **None** in the built-in pipeline; add `pulsesrc` branches via `pipeline`, or record audio separately and mux | Ubuntu: only 26.10+ (`gpu-screen-recorder-cli`, universe); Fedora: COPR. Flathub everywhere |
+| Fedora KDE / Arch KDE (Plasma 6) | Spectacle | Partly: `spectacle -b -R s -o file.mp4`; no clean headless stop | None before Plasma 6.8; 6.8 adds mic/system audio (CLI flag unconfirmed) | Arch: `extra`; Fedora: COPR/Flathub |
+| Mint 22 Cinnamon (X11) | Cinnamon recorder (Ctrl+Alt+Shift+R, VP8 WebM) | **No**: keybinding only, no D-Bus or CLI | None by default | Not in Mint/Ubuntu 24.04 repos; Flathub |
+| Vanilla Arch | None | — | — | `extra` |
+| Omarchy | gpu-screen-recorder **[local]** | Yes, CLI | Mic + sink monitor | Installed by default |
+
+**What this means for the recorder backends:**
+1. **gpu-screen-recorder when installed** (Omarchy, Arch users who have it).
+2. **GNOME:** the Shell screencast service gives approve-free video. Audio comes from a `pipeline` with `pulsesrc` branches, or a separate mic/monitor recording muxed afterwards. Spike this before choosing it over the portal path.
+3. **KDE and everything else on Wayland:** our own portal → PipeWire → GStreamer path (Spectacle has no audio before 6.8 and no clean stop).
+4. **Mint (X11):** our own `x11grab`/`ximagesrc` path; Cinnamon's recorder can't be driven.
+5. We don't install or bundle gpu-screen-recorder on other distros. It isn't in their main repos, and pulling in Flathub contradicts the native-package decision.
 
 ---
 
@@ -172,7 +189,7 @@ flowchart LR
 | Whisper | Static CPU build x64 + ARM64; Vulkan optional on x64 | Medium (ARM64 CPU only) |
 | N editions | Detect missing Media Foundation, point to Media Feature Pack | Low |
 | `feedback/latest` | Directory junction (no admin) | Low |
-| Signing | Store MSIX (free, no SmartScreen) or OV cert (~$150–300/yr). Azure Artifact Signing: individuals in US/Canada only | Medium–High (cost, SmartScreen warm-up) |
+| Signing / distribution | **Decided: Microsoft Store MSIX only** (Store signs for free, no SmartScreen). Needs `runFullTrust` approval and correct tile assets; fix the `build-msix.ps1` MinVersion bug (§6 #3) first | Low |
 
 Windows is a cleaner port than Linux: every hard Linux item (on-top pill, hidden pill, hotkeys, tray position) has a direct Win32 API.
 

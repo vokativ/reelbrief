@@ -135,14 +135,14 @@ Replace macOS `CoreGraphics` in `reelbrief-core` with 100% pure Rust crates:
 ## 7. Packaging, Signing & Phased Implementation Roadmap
 
 ### Distribution Format
-- **Windows**: Single signed `.msi` (WiX) or Inno Setup `.exe` bundling `reelbrief.exe` + `reelbrief-process.exe` + static LGPL `ffmpeg.exe`/`ffprobe.exe` (~25–35 MB total installer).
-- **Linux**: `.AppImage` (universal), `.deb` (Ubuntu/Debian), and Flatpak (with `org.freedesktop.portal.ScreenCast` + `org.freedesktop.portal.GlobalShortcuts`).
+- **Windows**: **Microsoft Store MSIX only** (decision 2026-12-07, see [SIGNING_AND_DISTRIBUTION.md](SIGNING_AND_DISTRIBUTION.md)), bundling `reelbrief.exe` + the CLI; the Store signs it.
+- **Linux**: native `.deb` / `.rpm` / AUR, plus `.AppImage` — no Flatpak (decision in [LINUX_PACKAGING.md](LINUX_PACKAGING.md)).
 
 ### Phased Rollout
 
 | Phase | Deliverable | Scope & Verification |
 | :--- | :--- | :--- |
 | **Phase 1: Shared `reelbrief-core` + CLI** *(1–2 weeks)* | Cross-platform `reelbrief-process` binary (Rust) | `ffmpeg` WAV/frame extraction, `whisper-rs` (Vulkan/CPU), pure-Rust visual diff + side-by-side PNG stitcher, `FEEDBACK.md` / `session.json` writer, and unit tests matching macOS `FeedbackCoreTests`. Usable immediately on Windows & Linux with any `.mp4`. |
-| **Phase 2: Windows 11 Native Tray App** *(2 weeks)* | Pure-Rust `.msi` / `.exe` installer | Native WGC screen capture + WASAPI loopback & mic, Win32 tray icon (`tray-icon`, ~5–15 MB idle RAM), `Ctrl+Shift+9` hotkey, on-demand `iced` Welcome & 3-Mode Chooser windows, auto-download `ggml-base.en.bin`, Directory Junction for `feedback/latest`. |
+| **Phase 2: Windows 11 Native Tray App** *(2 weeks)* | Microsoft Store MSIX | Native WGC screen capture + WASAPI loopback & mic, Win32 tray icon (`tray-icon`, ~5–15 MB idle RAM), `Ctrl+Shift+9` hotkey, on-demand `iced` Welcome & 3-Mode Chooser windows, auto-download `ggml-base.en.bin`, Directory Junction for `feedback/latest`. |
 | **Phase 3: Linux Wayland + X11 Tray App** *(2 weeks)* | `.AppImage` + `.deb` packages | `ashpd` (`xdg-desktop-portal` ScreenCast + PipeWire) on Wayland, `x11grab` + PulseAudio/PipeWire fallback on X11, `ksni` native SNI tray, `iced` (`wgpu` + `tiny-skia`) dialogs tested on Ubuntu GNOME & Fedora KDE Plasma (including NVIDIA Wayland). |
-| **Phase 4: Unified CI Releases** *(1 week)* | GitHub Actions release matrix | Tagged builds producing macOS `.dmg` (Swift), Windows `.msi` (Rust), and Linux `.AppImage` / `.deb` (Rust) with SHA-256 checksums. |
+| **Phase 4: Unified CI Releases** *(1 week)* | GitHub Actions release matrix | Tagged builds producing macOS `.dmg` (Swift), Windows `.msix` for Store submission (Rust), and Linux `.AppImage` / `.deb` (Rust) with SHA-256 checksums. |
