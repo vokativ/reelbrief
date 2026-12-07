@@ -348,33 +348,6 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Divider()
-
-            // Screenshot sensitivity: every level explained, with an example
-            VStack(alignment: .leading, spacing: 5) {
-                // One idea throughout: a picture is taken when the screen changes; you pick which changes count.
-                drawerTitle("When to Take a Picture")
-                Text("ReelBrief takes a picture when your screen changes. Pick which changes count.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 8) {
-                    ForEach(DiffSensitivity.allCases, id: \.self) { preset in
-                        SensitivityTile(
-                            preset: preset,
-                            title: shortSensitivityTitle(preset),
-                            caption: shortSensitivityHint(preset),
-                            isSelected: preset == model.sensitivity
-                        ) { model.onSelectSensitivity?(preset) }
-                    }
-                }
-                Text(sensitivityExample(model.sensitivity))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
             // Ask before recording
             Divider()
 
@@ -425,7 +398,7 @@ struct MenuBarPopoverView: View {
 
             settingToggle(
                 "Save subtitles with videos",
-                detail: "A subtitle file (.srt) next to each video, for video players, YouTube or your AI.",
+                detail: "A subtitle file (.srt) next to each video — for video players and YouTube, or as a starting point for your AI.",
                 isOn: model.saveSubtitles
             ) { model.onToggleSubtitles?() }
 
@@ -439,18 +412,43 @@ struct MenuBarPopoverView: View {
                     Image(systemName: showAdvanced ? "chevron.down" : "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .frame(width: 10)
-                    Text("Advanced: record my clicks")
+                    Text("Advanced")
                         .font(.caption.weight(.semibold))
                     Spacer()
-                    Text(model.logClicks ? "ON" : "OFF")
-                        .font(Theme.label(8.5, weight: .bold))
-                        .foregroundStyle(model.logClicks ? Theme.ready : Color.secondary)
+                    Text("Change detail · Clicks \(model.logClicks ? "on" : "off")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             if showAdvanced {
+                // How closely ReelBrief looks for screen changes (most people never change this)
+                VStack(alignment: .leading, spacing: 5) {
+                    drawerTitle("How Closely to Look for Changes")
+                    Text("When the screen changes while you talk, your brief shows it before and after. How small a change should count?")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        ForEach(DiffSensitivity.allCases, id: \.self) { preset in
+                            SensitivityTile(
+                                preset: preset,
+                                title: shortSensitivityTitle(preset),
+                                caption: shortSensitivityHint(preset),
+                                isSelected: preset == model.sensitivity
+                            ) { model.onSelectSensitivity?(preset) }
+                        }
+                    }
+                    Text(sensitivityExample(model.sensitivity))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                drawerTitle("Record My Clicks")
+                    .padding(.top, 4)
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Add my clicks as steps", isOn: Binding(
                         get: { model.logClicks },
@@ -1111,25 +1109,25 @@ struct MenuBarPopoverView: View {
 
     private func shortSensitivityTitle(_ preset: DiffSensitivity) -> String {
         switch preset {
-        case .low: return "New pages"
-        case .medium: return "Menus too"
-        case .high: return "Every detail"
+        case .low: return "Big changes"
+        case .medium: return "+ Menus"
+        case .high: return "Very fine"
         }
     }
 
     private func shortSensitivityHint(_ preset: DiffSensitivity) -> String {
         switch preset {
-        case .low: return "Fewest pictures"
+        case .low: return "No menus"
         case .medium: return "Recommended"
-        case .high: return "Most pictures"
+        case .high: return "Every small change"
         }
     }
 
     private func sensitivityExample(_ preset: DiffSensitivity) -> String {
         switch preset {
-        case .low: return "A picture when a new page or window opens."
-        case .medium: return "A picture when a new page, menu or popup opens."
-        case .high: return "A picture for any change, even an icon or a few letters."
+        case .low: return "Only big changes, like a new page or window. A menu opening doesn't count."
+        case .medium: return "Big changes, plus menus and popups opening."
+        case .high: return "Even very small changes, like an icon or a few letters. Most pictures."
         }
     }
 

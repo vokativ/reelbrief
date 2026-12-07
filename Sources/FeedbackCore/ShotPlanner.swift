@@ -43,7 +43,16 @@ public enum ShotPlanner {
     public static let lookBackSec = 8.0
     public static let maxShotsPerNote = 3
     public static let maxScreenChangesPerNote = 2
-    public static let maxShotsPerSession = 40
+    /// At least this many pictures in any brief…
+    public static let minShotsPerSession = 40
+    /// …and up to this many per minute in long ones (no upper cap). Flags and each note's
+    /// last picture are never dropped, whatever the budget.
+    public static let shotsPerMinute = 6.0
+
+    /// Picture budget for a recording of this length: 40 up to ~7 minutes, then 6 per minute.
+    public static func sessionBudget(durationSec: Double) -> Int {
+        max(minShotsPerSession, Int((durationSec / 60 * shotsPerMinute).rounded(.up)))
+    }
 
     public static func plan(
         notes: [FeedbackNote],
@@ -155,7 +164,7 @@ public enum ShotPlanner {
             previousEnd = windowEnd
         }
 
-        return trimToBudget(plans, maxTotal: maxShotsPerSession)
+        return trimToBudget(plans, maxTotal: sessionBudget(durationSec: durationSec))
     }
 
     /// Drops the least important extra shots (never a note's last one, never a flag) until under budget.

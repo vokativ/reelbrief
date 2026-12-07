@@ -1,6 +1,9 @@
 import Foundation
 
 public enum MarkdownReportWriter {
+    /// Above this many pictures the brief and the prompt tell the AI to open them note by note.
+    public static let manyPicturesThreshold = 30
+
 
     // MARK: - FEEDBACK.md
 
@@ -35,7 +38,11 @@ public enum MarkdownReportWriter {
         lines.append("")
         lines.append("These are spoken notes from someone walking through an app. Each note has what they said, the clicks just before it, and screenshots of what they saw.")
         lines.append("")
-        lines.append("1. **Look before you code.** Read every note and open its images (files in `screenshots/`).")
+        if metadata.imageCount > MarkdownReportWriter.manyPicturesThreshold {
+            lines.append("1. **Look before you code.** Read every note. This brief has \(metadata.imageCount) pictures (files in `screenshots/`): open each note's pictures when you work on that note, not all at once.")
+        } else {
+            lines.append("1. **Look before you code.** Read every note and open its images (files in `screenshots/`).")
+        }
         lines.append("2. **Make an issue list first.** Turn the notes into numbered issues: short title, where in the app, what happened vs. what they expected, steps to reproduce (use **Steps**), and a severity guess (say it is a guess). One problem per issue. Skip narration; list ideas separately from bugs.")
         lines.append("3. **Ask before fixing** when a note is unclear — quote it.")
         lines.append("4. **Then fix one issue at a time**, starting with 🚩 flagged notes (the reviewer explicitly pointed at those).")

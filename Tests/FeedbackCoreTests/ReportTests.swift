@@ -286,3 +286,36 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(DependencyChecker.findExecutable("whisper-cli", searchDirectories: [dir.path]), tool.path)
     }
 }
+
+final class PictureBudgetTests: XCTestCase {
+    func testBudgetGrowsWithLength() {
+        XCTAssertEqual(ShotPlanner.sessionBudget(durationSec: 60), 40)        // short: the minimum
+        XCTAssertEqual(ShotPlanner.sessionBudget(durationSec: 10 * 60), 60)   // 6 per minute
+        XCTAssertEqual(ShotPlanner.sessionBudget(durationSec: 30 * 60), 180)  // no upper cap
+    }
+
+    private func metadata(pictures: Int) -> SessionMetadata {
+        let notes = (1...pictures).map { i in
+            FeedbackNote(index: i, startSec: Double(i), endSec: Double(i) + 0.5, text: "Note number \(i) here.",
+                         shots: [FeedbackShot(kind: .still, reason: .context, timeSec: Double(i), imagePath: "screenshots/\(i).png")])
+        }
+        return SessionMetadata(sessionId: "2026-12-07_10-00-00", createdAt: "2026-12-07T09:00:00Z",
+                               durationSec: Double(pictures) + 1, sensitivity: .medium, notes: notes, rawTranscript: [], events: [])
+    }
+
+    func testLongBriefsSayOpenPicturesNoteByNote() throws {
+        let short = MarkdownReportWriter.renderFeedbackMarkdown(metadata: metadata(pictures: 5))
+        XCTAssertTrue(short.contains("Read every note and open its images"))
+        let long = MarkdownReportWriter.renderFeedbackMarkdown(metadata: metadata(pictures: 31))
+        XCTAssertTrue(long.contains("This brief has 31 pictures"))
+        XCTAssertTrue(long.contains("open each note's pictures when you work on that note"))
+
+        // The copied prompt says the same, read from session.json
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(metadata(pictures: 31)).write(to: dir.appendingPathComponent("session.json"))
+        let prompt = SessionProcessor.agentPrompt(sessionDirectory: dir)
+        XCTAssertTrue(prompt.contains("It has 31 pictures"))
+        XCTAssertFalse(prompt.contains("open every image"))
+    }
+}

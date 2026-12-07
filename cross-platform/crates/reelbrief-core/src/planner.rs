@@ -15,7 +15,15 @@ use std::collections::HashSet;
 pub const LOOK_BACK_SEC: f64 = 8.0;
 pub const MAX_SHOTS_PER_NOTE: usize = 3;
 pub const MAX_SCREEN_CHANGES_PER_NOTE: usize = 2;
-pub const MAX_SHOTS_PER_SESSION: usize = 40;
+/// At least this many pictures in any brief, and up to `SHOTS_PER_MINUTE` in long ones (no upper cap).
+/// Flags and each note's last picture are never dropped, whatever the budget.
+pub const MIN_SHOTS_PER_SESSION: usize = 40;
+pub const SHOTS_PER_MINUTE: f64 = 6.0;
+
+/// Picture budget for a recording of this length: 40 up to ~7 minutes, then 6 per minute.
+pub fn session_budget(duration_sec: f64) -> usize {
+    MIN_SHOTS_PER_SESSION.max((duration_sec / 60.0 * SHOTS_PER_MINUTE).ceil() as usize)
+}
 
 /// A shot chosen for a note, before any image is rendered.
 #[derive(Debug, Clone, PartialEq)]
@@ -187,7 +195,7 @@ pub fn plan(
         previous_end = window_end;
     }
 
-    trim_to_budget(plans, MAX_SHOTS_PER_SESSION)
+    trim_to_budget(plans, session_budget(duration_sec))
 }
 
 /// Drops the least important extra shots (never a note's last one, never a flag) until under budget.
@@ -362,5 +370,12 @@ mod tests {
         );
         assert_eq!(trimmed[0][0].reason, ShotReason::Flag);
         assert_eq!(trimmed[1][0].priority, 25.0);
+    }
+
+    #[test]
+    fn budget_grows_with_length() {
+        assert_eq!(session_budget(60.0), 40);
+        assert_eq!(session_budget(600.0), 60);
+        assert_eq!(session_budget(1800.0), 180);
     }
 }

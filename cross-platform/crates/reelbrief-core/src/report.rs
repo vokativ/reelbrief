@@ -10,6 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+/// Above this many pictures the brief and the prompt tell the AI to open them note by note.
+pub const MANY_PICTURES: usize = 30;
+
 #[derive(Debug, Error)]
 pub enum ReportError {
     #[error("failed to write report file: {0}")]
@@ -62,7 +65,12 @@ pub fn render_feedback_markdown(metadata: &SessionMetadata) -> String {
     lines.push(String::new());
     lines.push("These are spoken notes from someone walking through an app. Each note has what they said, the clicks just before it, and screenshots of what they saw.".into());
     lines.push(String::new());
-    lines.push("1. **Look before you code.** Read every note and open its images (files in `screenshots/`).".into());
+    let pictures = metadata.image_count();
+    if pictures > MANY_PICTURES {
+        lines.push(format!("1. **Look before you code.** Read every note. This brief has {pictures} pictures (files in `screenshots/`): open each note's pictures when you work on that note, not all at once."));
+    } else {
+        lines.push("1. **Look before you code.** Read every note and open its images (files in `screenshots/`).".into());
+    }
     lines.push("2. **Make an issue list first.** Turn the notes into numbered issues: short title, where in the app, what happened vs. what they expected, steps to reproduce (use **Steps**), and a severity guess (say it is a guess). One problem per issue. Skip narration; list ideas separately from bugs.".into());
     lines.push("3. **Ask before fixing** when a note is unclear — quote it.".into());
     lines.push("4. **Then fix one issue at a time**, starting with 🚩 flagged notes (the reviewer explicitly pointed at those).".into());

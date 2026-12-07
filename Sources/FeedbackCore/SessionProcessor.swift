@@ -239,8 +239,12 @@ public final class SessionProcessor: Sendable {
     /// The prompt for one specific brief folder (`…/feedback/<date>`).
     public static func agentPrompt(sessionDirectory: URL) -> String {
         let latestDir = sessionDirectory.path
+        let imageCount = (try? SessionMetadata.load(from: sessionDirectory.appendingPathComponent("session.json")))?.imageCount ?? 0
+        let readLine = imageCount > MarkdownReportWriter.manyPicturesThreshold
+            ? "Read my app feedback in `\(latestDir)/FEEDBACK.md`. It has \(imageCount) pictures (in `\(latestDir)/screenshots/`): open each note's pictures when you work on that note, not all at once."
+            : "Read my app feedback in `\(latestDir)/FEEDBACK.md` and open every image it links (they are in `\(latestDir)/screenshots/`)."
         return """
-        Read my app feedback in `\(latestDir)/FEEDBACK.md` and open every image it links (they are in `\(latestDir)/screenshots/`).
+        \(readLine)
 
         Before changing any code:
         1. Turn the notes into a numbered issue list: short title, where in the app, what happened vs. what I expected, steps to reproduce (use the recorded clicks), and a severity guess. One problem per issue. Keep ideas separate from bugs and skip narration.

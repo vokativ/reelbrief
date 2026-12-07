@@ -375,6 +375,7 @@ fn run_pipeline(
         None
     };
 
+    let prompt = agent_prompt(&config.project_dir, metadata.image_count());
     Ok(ProcessResult {
         session_dir: session_dir.to_path_buf(),
         feedback_md_path: paths.feedback_md,
@@ -385,7 +386,7 @@ fn run_pipeline(
         kept_video_path,
         metadata,
         whisper_backend: config.whisper.backend,
-        prompt: agent_prompt(&config.project_dir),
+        prompt,
     })
 }
 
@@ -420,7 +421,7 @@ fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> PathBuf {
 }
 
 /// The prompt the user pastes into their AI coding assistant (triage first, then fix).
-pub fn agent_prompt(project_dir: &Path) -> String {
+pub fn agent_prompt(project_dir: &Path, image_count: usize) -> String {
     let latest_dir = project_dir.join("feedback").join("latest");
     let feedback_md = latest_dir.join("FEEDBACK.md");
     let screenshots = format!(
@@ -428,8 +429,21 @@ pub fn agent_prompt(project_dir: &Path) -> String {
         latest_dir.join("screenshots").display(),
         std::path::MAIN_SEPARATOR
     );
+    let read_line = if image_count > report::MANY_PICTURES {
+        format!(
+            "Read my app feedback in `{}`. It has {image_count} pictures (in `{}`): open each note's pictures when you work on that note, not all at once.",
+            feedback_md.display(),
+            screenshots
+        )
+    } else {
+        format!(
+            "Read my app feedback in `{}` and open every image it links (they are in `{}`).",
+            feedback_md.display(),
+            screenshots
+        )
+    };
     format!(
-        "Read my app feedback in `{}` and open every image it links (they are in `{}`).\n\
+        "{read_line}\n\
          \n\
          Before changing any code:\n\
          1. Turn the notes into a numbered issue list: short title, where in the app, what happened vs. what I expected, steps to reproduce (use the recorded clicks), and a severity guess. One problem per issue. Keep ideas separate from bugs and skip narration.\n\
@@ -437,9 +451,7 @@ pub fn agent_prompt(project_dir: &Path) -> String {
          \n\
          Then fix the issues one at a time, 🚩 flagged notes first, and tell me how you checked each fix.\n\
          \n\
-         Housekeeping, do it silently: `transcript.md` and `session.json` in the same folder have the full transcript and raw data. The `feedback/` folder (recordings, screenshots, transcripts) must never be committed. ReelBrief puts a `.gitignore` in it for that. If this project is a git repository, check once (`git check-ignore` on FEEDBACK.md); only if it is NOT ignored, add `feedback/` to the project's `.gitignore` (and untrack anything already committed from it) and tell me. If it's already ignored or this isn't a git repository, skip this and don't mention it.",
-        feedback_md.display(),
-        screenshots
+         Housekeeping, do it silently: `transcript.md` and `session.json` in the same folder have the full transcript and raw data. The `feedback/` folder (recordings, screenshots, transcripts) must never be committed. ReelBrief puts a `.gitignore` in it for that. If this project is a git repository, check once (`git check-ignore` on FEEDBACK.md); only if it is NOT ignored, add `feedback/` to the project's `.gitignore` (and untrack anything already committed from it) and tell me. If it's already ignored or this isn't a git repository, skip this and don't mention it."
     )
 }
 
@@ -532,7 +544,10 @@ mod tests {
 
     #[test]
     fn agent_prompt_is_triage_first() {
-        let prompt = agent_prompt(Path::new("/work/app"));
+        let prompt = agent_prompt(Path::new("/work/app"), 3);
+        let long = agent_prompt(Path::new("/work/app"), 31);
+        assert!(long.contains("It has 31 pictures"));
+        assert!(!long.contains("open every image"));
         let sep = std::path::MAIN_SEPARATOR;
         assert!(prompt.starts_with(&format!(
             "Read my app feedback in `{}` and open every image it links",
