@@ -43,7 +43,7 @@ public final class SessionProcessor: Sendable {
             words = live.words
             engineName = live.engineName
             languageUsed = live.languageIdentifier
-        } else if await MediaReader.hasAudioTrack(audioSourceURL) {
+        } else if await MediaReader.hasSpeechAudio(audioSourceURL) {
             onProgress?(.transcribing)
             let output = try await SpeechTranscription.transcribe(
                 audioURL: audioSourceURL,

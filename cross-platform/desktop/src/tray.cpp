@@ -49,6 +49,12 @@ Tray::Tray(Controller *controller, QObject *parent) : QObject(parent), m_control
             m_controller->togglePanel();
     });
     connect(m_controller, &Controller::recordingChanged, this, &Tray::update);
+    connect(m_controller, &Controller::phaseChanged, this, &Tray::update);
+    // Something went wrong with Record/Stop: say it where people look, even with the panel closed.
+    connect(m_controller, &Controller::noticeChanged, this, [this] {
+        if (!m_controller->notice().isEmpty())
+            m_tray.showMessage(tr("ReelBrief"), m_controller->notice(), QSystemTrayIcon::Warning);
+    });
     update();
     m_tray.show();
 }
@@ -58,6 +64,6 @@ void Tray::update()
     const bool recording = m_controller->recording();
     m_tray.setIcon(trayIcon(recording));
     m_tray.setToolTip(recording ? tr("ReelBrief: recording") : tr("ReelBrief"));
-    m_toggleAction->setText(recording ? tr("Stop Recording") : tr("Start Recording"));
+    m_toggleAction->setText(m_controller->locked() ? tr("Stop Recording") : tr("Start Recording"));
     m_flagAction->setEnabled(recording);
 }

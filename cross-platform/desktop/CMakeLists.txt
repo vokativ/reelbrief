@@ -63,6 +63,7 @@ set(QML_FILES
   FlagGlyph.qml
   OutputIcon.qml
   ModeCard.qml
+  SoundSwitch.qml
   MenuRow.qml
   PillWindow.qml
   PanelWindow.qml)
@@ -85,8 +86,15 @@ qt_add_qml_module(reelbrief-ui
     src/platform.h src/platform.cpp
     src/control.h src/control.cpp
     src/fonts.h src/fonts.cpp
+    src/recorder.h src/recorder.cpp
     src/screenshot.h src/screenshot.cpp
 )
+# Linux capture backend: gpu-screen-recorder + ffmpeg (both run as programs, nothing is linked). Other
+# platforms get a recorder that says plainly that recording is not available yet.
+if(UNIX AND NOT APPLE)
+  target_sources(reelbrief-ui PRIVATE src/gsrrecorder.h src/gsrrecorder.cpp)
+  target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_GSR=1)
+endif()
 
 # The OFL fonts are compiled into the binary: nothing is installed system-wide and every machine
 # (and the offscreen screenshots) renders with the same glyphs.
@@ -160,6 +168,12 @@ if(REELBRIEF_BUILD_TESTS)
     add_test(NAME ${name} COMMAND test_${name})
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "${TEST_ENV}")
   endforeach()
+
+  # `recorder`: the recorder's pure parts (command lines, first-frame file, monitor names).
+  qt_add_executable(test_recorder tests/recorder_tests.cpp)
+  target_link_libraries(test_recorder PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME recorder COMMAND test_recorder)
+  set_tests_properties(recorder PROPERTIES ENVIRONMENT "${TEST_ENV}")
 
   # `qmllint`: zero warnings across the QML module.
   add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)

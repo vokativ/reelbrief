@@ -121,7 +121,162 @@ final class MediaTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("rb-media-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
         try await makeVideo(at: url)
-        let hasAudio = await MediaReader.hasAudioTrack(url)
+        let hasAudio = await MediaReader.hasSpeechAudio(url)
         XCTAssertFalse(hasAudio)
+    }
+
+    // MARK: - Separate microphone / computer sound tracks
+
+    /// 1 s of a sine tone as one PCM buffer (44.1 kHz, mono, 16-bit) starting at `firstFrame`.
+    private func makeToneBuffer(frequency: Double, sampleRate: Double, firstFrame: Int, frames: Int) throws -> CMSampleBuffer {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
+            mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        XCTAssertEqual(CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &description, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format
+        ), noErr)
+        let samples = (0..<frames).map { i -> Int16 in
+            Int16(sin(Double(firstFrame + i) * 2 * .pi * frequency / sampleRate) * 12_000)
+        }
+        let byteCount = frames * 2
+        var block: CMBlockBuffer?
+        XCTAssertEqual(CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+            dataLength: byteCount, flags: 0, blockBufferOut: &block
+        ), kCMBlockBufferNoErr)
+        let dataBuffer = try XCTUnwrap(block)
+        XCTAssertEqual(CMBlockBufferReplaceDataBytes(
+            with: samples, blockBuffer: dataBuffer, offsetIntoDestination: 0, dataLength: byteCount
+        ), kCMBlockBufferNoErr)
+        var sample: CMSampleBuffer?
+        XCTAssertEqual(CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: dataBuffer, formatDescription: try XCTUnwrap(format),
+            sampleCount: frames,
+            presentationTimeStamp: CMTime(value: CMTimeValue(firstFrame), timescale: Int32(sampleRate)),
+            packetDescriptions: nil, sampleBufferOut: &sample
+        ), noErr)
+        return try XCTUnwrap(sample)
+    }
+
+    /// Writes an MP4 with one 1 s AAC audio track per frequency, in that order.
+    private func makeAudioTracksFile(at url: URL, frequencies: [Double]) async throws {
+        let sampleRate = 44_100.0
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        var inputs: [AVAssetWriterInput] = []
+        for _ in frequencies {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: sampleRate,
+                AVNumberOfChannelsKey: 1
+            ])
+            input.expectsMediaDataInRealTime = false
+            XCTAssertTrue(writer.canAdd(input))
+            writer.add(input)
+            inputs.append(input)
+        }
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let chunk = 4_410
+        for index in 0..<10 {
+            for (input, frequency) in zip(inputs, frequencies) {
+                while !input.isReadyForMoreMediaData {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                let buffer = try makeToneBuffer(frequency: frequency, sampleRate: sampleRate, firstFrame: index * chunk, frames: chunk)
+                XCTAssertTrue(input.append(buffer))
+            }
+        }
+        for input in inputs { input.markAsFinished() }
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, writer.error?.localizedDescription ?? "")
+    }
+
+    /// Pitch of a WAV that holds one pure tone, from its zero crossings (the first 0.1 s is skipped).
+    private func toneFrequency(ofWAV url: URL) throws -> Double {
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        let rate = file.processingFormat.sampleRate
+        let start = Int(0.1 * rate)
+        let end = Int(buffer.frameLength)
+        XCTAssertGreaterThan(end - start, Int(rate / 2))
+        var crossings = 0
+        for i in (start + 1)..<end where (samples[i - 1] < 0) != (samples[i] < 0) {
+            crossings += 1
+        }
+        return Double(crossings) / 2 / (Double(end - start) / rate)
+    }
+
+    func testSpeechTrackSelection() {
+        let mic = AudioTrackNames.microphone
+        let sound = AudioTrackNames.computerSound
+        // Microphone wins wherever it is, in any case
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [mic, sound]), 0)
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [sound, mic]), 1)
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [nil, "MICROPHONE"]), 1)
+        // One unnamed track (phone-mode audio file) or several unnamed ones: the first
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [nil]), 0)
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [nil, nil]), 0)
+        // Computer sound alone is never transcribed
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [sound]))
+        XCTAssertNil(MediaReader.speechTrackIndex(names: []))
+    }
+
+    func testTranscriptionReadsOnlyTheMicrophoneTrack() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-tracks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Computer sound (1000 Hz) is the first track here, so only its name can pick the microphone (440 Hz)
+        let url = dir.appendingPathComponent("two-tracks.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [1_000, 440])
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.computerSound, AudioTrackNames.microphone], in: url)
+        XCTAssertEqual(AudioTrackNames.audioHandlerNames(in: url), [AudioTrackNames.computerSound, AudioTrackNames.microphone])
+
+        let hasSpeech = await MediaReader.hasSpeechAudio(url)
+        XCTAssertTrue(hasSpeech)
+        let wav = dir.appendingPathComponent("audio.wav")
+        try await MediaReader.extractAudioWAV(from: url, to: wav)
+        XCTAssertEqual(try toneFrequency(ofWAV: wav), 440, accuracy: 440 * 0.05)
+    }
+
+    func testUnnamedTracksUseTheFirstOne() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-tracks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("unnamed.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [440, 1_000])
+        let wav = dir.appendingPathComponent("audio.wav")
+        try await MediaReader.extractAudioWAV(from: url, to: wav)
+        XCTAssertEqual(try toneFrequency(ofWAV: wav), 440, accuracy: 440 * 0.05)
+    }
+
+    func testComputerSoundAloneIsNotTranscribed() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-tracks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("sound-only.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [1_000])
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.computerSound], in: url)
+
+        let hasSpeech = await MediaReader.hasSpeechAudio(url)
+        XCTAssertFalse(hasSpeech)
+        do {
+            try await MediaReader.extractAudioWAV(from: url, to: dir.appendingPathComponent("audio.wav"))
+            XCTFail("Computer sound must not be extracted for transcription")
+        } catch {
+            // expected: there is no microphone audio
+        }
     }
 }

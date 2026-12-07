@@ -54,6 +54,10 @@ inline QProcessEnvironment isolatedEnvironment(const QString &socket)
     env.remove(u"HYPRLAND_INSTANCE_SIGNATURE"_s);
     env.insert(u"DBUS_SESSION_BUS_ADDRESS"_s, u"unix:path=/nonexistent"_s);
     env.insert(u"REELBRIEF_SOCKET"_s, socket);
+    // No capture, and not the user's settings (switches, config file).
+    static const QTemporaryDir configDir;
+    env.insert(u"REELBRIEF_FAKE_RECORDER"_s, u"1"_s);
+    env.insert(u"REELBRIEF_CONFIG_DIR"_s, configDir.path());
     return env;
 }
 

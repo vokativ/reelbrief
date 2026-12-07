@@ -118,12 +118,12 @@ flowchart LR
   Q -->|no, X11| X[ffmpeg x11grab + pulse]
 ```
 
-- **Omarchy / Arch with gpu-screen-recorder:** default to its **portal mode with a saved restore token**. The share picker appears once; after that recording starts in ~0.6 s with no prompt, uses ~15 % of one core (hardware H.264), and the pill is hidden (black box). Record to `.mkv` and remux to `.mp4` after a clean stop: a crash loses less of an `.mkv`. `-write-first-frame-ts yes` gives the exact start time. Keep mic and system audio as two tracks (better transcription), make a merged track for playback.
+- **Omarchy / Arch with gpu-screen-recorder:** default to its **portal mode with a saved restore token**. The share picker appears once; after that recording starts in ~0.6 s with no prompt, uses ~15 % of one core (hardware H.264), and the pill is hidden (black box). Record to `.mkv` and remux to `.mp4` after a clean stop: a crash loses less of an `.mkv`. `-write-first-frame-ts yes` gives the exact start time. Microphone and computer sound go on two separate tracks (see the sound decision below).
 - **Optional: gpu-screen-recorder monitor mode.** It starts without a picker but includes the pill in the video. On this machine it produced a black recording when launched with `no_new_privs`, and sometimes couldn't find the monitor on the first attempt. Don't switch to monitor capture after the user cancels or denies the portal picker.
 - **Our own path (no gpu-screen-recorder):** portal → PipeWire → GStreamer works end to end with a stable restore token. Software VP8 costs ~1.5 cores at the native 2880×1800 / 30 fps and lags 2–3 s at Stop, so default to **1920 px wide, 15 fps** (~1 core, 0.2 s), plenty for a brief. Use the system clock for an exact start time and store the audio/video start offset in a sidecar file (WebM drops it). Portal frames only arrive when the screen changes: an idle screen sends none, so don't treat "no first frame yet" as a failure.
 - **Every path:** hold an `org.freedesktop.ScreenSaver` inhibit while recording (Omarchy starts its screensaver after 150 s idle and locks after 300 s).
 - **X11 (Mint):** ffmpeg `x11grab` with the chosen monitor's geometry + `pulse` mic/monitor (not spiked yet).
-- **Audio:** mic = default source, system audio = `<default sink>.monitor`. Our own sounds leak into the monitor source on Linux (no per-process exclusion) → play them before/after the capture window or accept it.
+- **Sound (decision 2026-12-08, all three platforms):** two settings, **Microphone** and **Computer sound**, both on by default and locked while recording. They are recorded as **separate tracks** titled `Microphone` (first, default) and `Computer sound`, never mixed. Notes, transcript and subtitles use **only the Microphone track**; a kept video keeps both so either can be played. Microphone = default source, computer sound = `<default sink>.monitor`. Our own chimes can land on the computer-sound track on Linux (no per-process exclusion); harmless because that track is never transcribed.
 - **Shortcuts on Omarchy:** the user's line in `~/.config/hypr/bindings.lua` (what Setup will offer to add, decision 4): `o.bind("CTRL + SHIFT + 9", "ReelBrief: toggle recording", hl.dsp.global("<app-id>:toggle"))`, same for `:flag` on `CTRL + SHIFT + 8`. Both keys are free in Omarchy's defaults.
 
 Full numbers, commands and the GStreamer pipeline: [`spikes/linux-recorder/README.md`](../spikes/linux-recorder/README.md) (re-runnable on GNOME/KDE/Mint VMs: `/usr/bin/python3 spikes/linux-recorder/recorder_spike.py all`).
@@ -211,7 +211,7 @@ It can't prove how a real tray looks or handles clicks (Plasma's and GNOME's pan
 |---|---|---|
 | Screen capture | Windows.Graphics.Capture (`windows-capture` crate), monitor or one window ("Only this app") | Low |
 | Yellow border | Optional: `IsBorderRequired=false` needs a consent prompt + MSIX capability (Win11) | Low (cosmetic) |
-| Mic + system audio | WASAPI mic + loopback, mixed to one AAC track; process-exclusion loopback keeps our sounds out (Win10 2004+) | Medium |
+| Microphone + computer sound | WASAPI mic + loopback as **two tracks** titled `Microphone` / `Computer sound` (same contract as Linux and Mac); process-exclusion loopback keeps our sounds out (Win10 2004+) | Medium |
 | Pill hidden from video | `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` | Low |
 | Hotkeys | `RegisterHotKey` Ctrl+Shift+9/8; show a rebind option if taken | Low |
 | Tray + flyout | `Shell_NotifyIcon` + `Shell_NotifyIconGetRect` to place the panel; Win11 hides new icons in overflow | Medium |

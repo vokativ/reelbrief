@@ -1,8 +1,11 @@
 #include "controller.h"
 #include "fonts.h"
 #include "platform.h"
+#include "recorder.h"
 
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -16,11 +19,27 @@ const QString kSamplePrompt = QStringLiteral(
     "You are reviewing a ReelBrief recording. The user narrated a bug while using their screen. "
     "Read the transcript and the flagged moments, then list the problems, the likely cause of each, "
     "and the smallest fix.");
+
+// Settings live in an .ini file under the user's config directory (org ReelBrief, app ReelBrief) on every
+// platform. REELBRIEF_CONFIG_DIR replaces that directory (tests, screenshots): the user's own settings must
+// not leak into either, and on Windows the native format would be the registry.
+QSettings makeSettings()
+{
+    if (const QString dir = qEnvironmentVariable("REELBRIEF_CONFIG_DIR"); !dir.isEmpty())
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
+    return QSettings(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
+}
 } // namespace
 
-Controller::Controller(Platform *platform, QObject *parent) : QObject(parent), m_platform(platform)
+Controller::Controller(Platform *platform, QObject *parent)
+    : QObject(parent), m_platform(platform), m_recorder(createRecorder(this)), m_settings(makeSettings())
 {
     s_instance = this;
+    m_captureMic = m_settings.value(u"captureMic"_s, true).toBool();
+    m_captureSystemAudio = m_settings.value(u"captureSystemAudio"_s, true).toBool();
+    connect(m_recorder, &Recorder::started, this, &Controller::onStarted);
+    connect(m_recorder, &Recorder::finished, this, &Controller::onFinished);
+    connect(m_recorder, &Recorder::failed, this, &Controller::onFailed);
     m_ticker.setSingleShot(true);
     m_ticker.setTimerType(Qt::PreciseTimer);
     connect(&m_ticker, &QTimer::timeout, this, &Controller::tick);
@@ -68,26 +87,85 @@ QString Controller::formatElapsed(int seconds)
 
 void Controller::setMode(int mode)
 {
-    if (m_recording || mode == m_mode || mode < 0 || mode > 2)
+    if (locked() || mode == m_mode || mode < 0 || mode > 2)
         return;
     m_mode = mode;
     emit modeChanged();
 }
 
+void Controller::setCaptureMic(bool on)
+{
+    if (locked() || on == m_captureMic)
+        return;
+    m_captureMic = on;
+    m_settings.setValue(u"captureMic"_s, on);
+    emit captureMicChanged();
+}
+
+void Controller::setCaptureSystemAudio(bool on)
+{
+    if (locked() || on == m_captureSystemAudio)
+        return;
+    m_captureSystemAudio = on;
+    m_settings.setValue(u"captureSystemAudio"_s, on);
+    emit captureSystemAudioChanged();
+}
+
+void Controller::setNotice(const QString &notice)
+{
+    if (notice == m_notice)
+        return;
+    m_notice = notice;
+    emit noticeChanged();
+}
+
+void Controller::setPhase(Phase phase)
+{
+    if (phase == m_phase)
+        return;
+    const bool wasRecording = recording();
+    m_phase = phase;
+    if (wasRecording != recording())
+        emit recordingChanged();
+    emit phaseChanged();
+}
+
 QString Controller::handleCommand(const QString &command)
 {
     if (command == u"toggle") {
+        const Phase before = m_phase;
         toggle();
-        return m_recording ? u"ok recording"_s : u"ok stopped"_s;
+        switch (m_phase) {
+        case Phase::Recording:
+            return u"ok recording"_s;
+        case Phase::Starting:
+            return u"ok starting"_s; // the pill shows when the first frame exists; --status tells
+        case Phase::Saving:
+            return before == Phase::Saving ? u"error: %1"_s.arg(m_notice) : u"ok stopped"_s;
+        case Phase::Idle:
+            return before == Phase::Idle ? u"error: %1"_s.arg(m_notice) : u"ok stopped"_s;
+        }
     }
     if (command == u"flag") {
-        if (!m_recording)
+        if (!recording())
             return u"error: not recording"_s;
         flag();
         return u"ok flags=%1"_s.arg(m_flags);
     }
     if (command == u"status") {
-        return m_recording ? u"ok recording %1 flags=%2"_s.arg(elapsed()).arg(m_flags) : u"ok idle"_s;
+        switch (m_phase) {
+        case Phase::Recording:
+            return u"ok recording %1 flags=%2"_s.arg(elapsed()).arg(m_flags);
+        case Phase::Starting:
+            return u"ok starting"_s;
+        case Phase::Saving:
+            return u"ok saving"_s;
+        case Phase::Idle:
+            return u"ok idle"_s;
+        }
+    }
+    if (command == u"last") {
+        return m_lastRecording.isEmpty() ? u"error: no recording yet"_s : u"ok %1"_s.arg(m_lastRecording);
     }
     if (command == u"copy") {
         copyPrompt();
@@ -106,23 +184,47 @@ QString Controller::handleCommand(const QString &command)
 
 void Controller::toggle()
 {
-    m_recording ? stop() : start();
+    switch (m_phase) {
+    case Phase::Idle:
+        start();
+        break;
+    case Phase::Starting:
+    case Phase::Recording:
+        stop();
+        break;
+    case Phase::Saving:
+        setNotice(u"The last recording is still being saved."_s);
+        break;
+    }
 }
 
 void Controller::start()
 {
-    m_recording = true;
+    setNotice({});
+    if (const QString reason = m_recorder->unavailableReason(); !reason.isEmpty()) {
+        setNotice(reason);
+        return;
+    }
     m_seconds = 0;
     m_flags = 0;
-    m_clock.start();
-    m_ticker.start(1000);
-    emit recordingChanged();
+    setPhase(Phase::Starting);
     emit elapsedChanged();
     emit flagsChanged();
+    // Returns at once; the recorder answers with started() (the pill and the clock begin there) or failed().
+    m_recorder->start({m_captureMic, m_captureSystemAudio});
+}
+
+void Controller::onStarted()
+{
+    if (m_phase != Phase::Starting)
+        return;
+    m_clock.start();
+    m_ticker.start(1000);
+    setPhase(Phase::Recording);
     // The state is already recording; building the QML window (slow on a cold start) happens after the
     // caller, e.g. the control socket, has had its answer.
     QTimer::singleShot(0, this, [this] {
-        if (!m_recording)
+        if (!recording())
             return;
         pillWindow()->show();
         announcePillSurface();
@@ -131,11 +233,36 @@ void Controller::start()
 
 void Controller::stop()
 {
-    m_recording = false;
     m_ticker.stop();
     if (m_pill)
         m_pill->hide();
-    emit recordingChanged();
+    setPhase(Phase::Saving);
+    m_recorder->stop();
+}
+
+void Controller::onFinished(const RecordingResult &result)
+{
+    if (m_phase != Phase::Saving)
+        return;
+    if (!result.filePath.isEmpty() && (result.ok || QFileInfo::exists(result.filePath))) {
+        m_lastRecording = result.filePath;
+        emit lastRecordingChanged();
+    }
+    setNotice(result.error);
+    setPhase(Phase::Idle);
+    if (m_quitWhenIdle)
+        QGuiApplication::quit();
+}
+
+void Controller::onFailed(const QString &message)
+{
+    m_ticker.stop();
+    if (m_pill)
+        m_pill->hide();
+    setNotice(message);
+    setPhase(Phase::Idle);
+    if (m_quitWhenIdle)
+        QGuiApplication::quit();
 }
 
 void Controller::preview(bool recording, int seconds, int flags, bool keysLit)
@@ -143,8 +270,7 @@ void Controller::preview(bool recording, int seconds, int flags, bool keysLit)
     m_ticker.stop();
     m_pulseTimer.stop();
     m_keysTimer.stop();
-    const bool wasRecording = m_recording;
-    m_recording = recording;
+    setPhase(recording ? Phase::Recording : Phase::Idle);
     m_seconds = seconds;
     m_flags = flags;
     m_keysLit = keysLit;
@@ -155,8 +281,6 @@ void Controller::preview(bool recording, int seconds, int flags, bool keysLit)
     } else if (m_pill) {
         m_pill->hide();
     }
-    if (wasRecording != recording)
-        emit recordingChanged();
     emit elapsedChanged();
     emit flagsChanged();
     emit keysLitChanged();
@@ -187,7 +311,7 @@ void Controller::flagClick()
 
 void Controller::addFlag(bool viaKeys)
 {
-    if (!m_recording)
+    if (!recording())
         return;
     ++m_flags;
     m_flagPulse = true;
@@ -226,7 +350,15 @@ void Controller::togglePanel()
 
 void Controller::quit()
 {
-    QGuiApplication::quit();
+    if (m_phase == Phase::Idle) {
+        QGuiApplication::quit();
+        return;
+    }
+    // Recording: finish the file first, then leave (but never hang on a stuck recorder).
+    m_quitWhenIdle = true;
+    if (m_phase != Phase::Saving)
+        stop();
+    QTimer::singleShot(20000, qApp, &QCoreApplication::quit);
 }
 
 QQuickWindow *Controller::pillWindow()

@@ -38,9 +38,10 @@ const char kUsage[] =
     "\n"
     "  (no command)       start the tray app; when one is already running, open its panel\n"
     "  --panel            open/close the panel of the running instance\n"
-    "  --toggle           start/stop recording            (exit 2: not running)\n"
+    "  --toggle           start/stop recording            (exit 2: not running, 1: cannot record)\n"
     "  --flag             add a flag while recording      (exit 1: not recording)\n"
-    "  --status           `ok idle` or `ok recording MM:SS flags=N`\n"
+    "  --status           `ok idle`, `ok starting`, `ok recording MM:SS flags=N` or `ok saving`\n"
+    "  --last             `ok <path>` of the last finished recording (exit 1: none yet)\n"
     "  --copy             copy the AI prompt to the clipboard\n"
     "  --quit             quit the running instance\n"
     "  --screenshot DIR   render the pill and panel offscreen into DIR/pill-*.png, DIR/panel-*.png\n"
@@ -52,7 +53,7 @@ int g_signalPipe[2];
 
 QString commandFromArgs(const QStringList &args)
 {
-    for (const char *name : {"toggle", "flag", "status", "panel", "copy", "quit"})
+    for (const char *name : {"toggle", "flag", "status", "last", "panel", "copy", "quit"})
         if (args.contains(u"--%1"_s.arg(QLatin1StringView(name))))
             return QString::fromLatin1(name);
     return {};
@@ -77,6 +78,12 @@ void forceOffscreenRendering()
     qputenv("QT_QUICK_BACKEND", "software");
     qputenv("QT_SCALE_FACTOR", "2");
     qputenv("QT_ENABLE_HIGHDPI_SCALING", "1");
+    // The same defaults everywhere: not the settings of whoever renders the images.
+    if (!qEnvironmentVariableIsSet("REELBRIEF_CONFIG_DIR"))
+        qputenv("REELBRIEF_CONFIG_DIR", (QDir::tempPath() + u"/reelbrief-no-settings"_s).toLocal8Bit());
+    // Pictures never record anything.
+    if (!qEnvironmentVariableIsSet("REELBRIEF_FAKE_RECORDER"))
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
 }
 
 int runScreenshots(int argc, char *argv[], const QString &dir)

@@ -34,20 +34,43 @@ public enum MediaReader {
         return CGSize(width: abs(rect.width), height: abs(rect.height))
     }
 
-    public static func hasAudioTrack(_ url: URL) async -> Bool {
+    /// Whether the file has audio that can be transcribed: a microphone track (see `speechTrackIndex`).
+    /// A recording with only computer sound has none.
+    public static func hasSpeechAudio(_ url: URL) async -> Bool {
         let asset = AVURLAsset(url: url)
-        let tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-        return !tracks.isEmpty
+        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else { return false }
+        return speechTrackIndex(names: audioTrackNames(of: url, trackCount: tracks.count)) != nil
     }
 
     // MARK: - Audio
 
-    /// Decodes and mixes all audio tracks in `url` into a 16 kHz mono 16-bit WAV (what Whisper expects).
+    /// Which audio track holds the voice. Tracks are named by the recorder (see `AudioTrackNames`):
+    /// the track named `Microphone` wins; otherwise the first track that is not named `Computer sound`
+    /// (a file with one unnamed track, e.g. a phone-mode WAV, uses that one). `nil` when nothing qualifies,
+    /// e.g. the Microphone switch was off and only computer sound was recorded. Computer sound is never transcribed.
+    public static func speechTrackIndex(names: [String?]) -> Int? {
+        let normalized = names.map { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        if let index = normalized.firstIndex(of: AudioTrackNames.microphone.lowercased()) { return index }
+        return normalized.firstIndex { $0 != AudioTrackNames.computerSound.lowercased() }
+    }
+
+    /// Names of the audio tracks in file order (`nil` = unnamed). Only MP4/MOV files carry them.
+    private static func audioTrackNames(of url: URL, trackCount: Int) -> [String?] {
+        let names = url.isFileURL ? AudioTrackNames.audioHandlerNames(in: url) : []
+        guard names.count == trackCount else { return Array(repeating: nil, count: trackCount) }
+        return names.map { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Decodes the microphone track of `url` into a 16 kHz mono 16-bit WAV (what Whisper expects).
+    /// Computer sound is not read, so videos, music and calls that played during recording are not transcribed.
     public static func extractAudioWAV(from url: URL, to wavURL: URL, sampleRate: Double = 16_000) async throws {
         let asset = AVURLAsset(url: url)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard !audioTracks.isEmpty else {
             throw FeedbackError.mediaFailed("The recording has no audio. Was the microphone on?")
+        }
+        guard let index = speechTrackIndex(names: audioTrackNames(of: url, trackCount: audioTracks.count)) else {
+            throw FeedbackError.mediaFailed("The recording has no microphone audio. Was the microphone on?")
         }
 
         let reader: AVAssetReader
@@ -66,7 +89,7 @@ public enum MediaReader {
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false
         ]
-        let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: outputSettings)
+        let output = AVAssetReaderTrackOutput(track: audioTracks[index], outputSettings: outputSettings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
             throw FeedbackError.mediaFailed("Cannot read audio from \(url.lastPathComponent)")
@@ -316,5 +339,142 @@ public struct LumaFrame: Sendable, Equatable {
 
     func withTime(_ time: Double) -> LumaFrame {
         LumaFrame(timeSec: time, width: width, height: height, pixels: pixels, chroma: chroma)
+    }
+}
+
+/// How recordings name their audio tracks. The name is the track's handler name in the MP4/MOV file
+/// (`hdlr` atom: what `ffprobe` shows as the stream's `handler_name`), so every reader finds it.
+public enum AudioTrackNames {
+    public static let microphone = "Microphone"
+    public static let computerSound = "Computer sound"
+
+    /// Handler names of the audio tracks, in file order. Empty for anything that is not a readable MP4/MOV.
+    public static func audioHandlerNames(in url: URL) -> [String] {
+        guard let slots = try? audioSlots(in: url) else { return [] }
+        return slots.map { slot in
+            let (text, _) = decode(slot.bytes)
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// Renames the audio tracks of an MP4/MOV in place, in file order (the new name replaces the one
+    /// AVFoundation wrote, padded with zeros, so no atom changes size and no offsets move).
+    /// Throws if the file has a different number of audio tracks or a name does not fit.
+    public static func setAudioHandlerNames(_ names: [String], in url: URL) throws {
+        let slots = try audioSlots(in: url)
+        guard slots.count == names.count else {
+            throw FeedbackError.mediaFailed("Expected \(names.count) audio tracks but found \(slots.count)")
+        }
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        for (slot, name) in zip(slots, names) {
+            let text = Array(name.utf8)
+            let pascal = decode(slot.bytes).pascal
+            var bytes = pascal ? [UInt8(min(text.count, 255))] + text : text
+            guard bytes.count <= slot.bytes.count else {
+                throw FeedbackError.mediaFailed("The track name \"\(name)\" does not fit in the file")
+            }
+            bytes += [UInt8](repeating: 0, count: slot.bytes.count - bytes.count)
+            try handle.seek(toOffset: slot.offset)
+            try handle.write(contentsOf: Data(bytes))
+        }
+    }
+
+    // MARK: MP4 atoms
+
+    private struct Slot {
+        /// File offset of the name bytes.
+        let offset: UInt64
+        let bytes: [UInt8]
+    }
+
+    /// The name area (after the 24 fixed bytes) of every `trak/mdia/hdlr` whose handler type is `soun`.
+    private static func audioSlots(in url: URL) throws -> [Slot] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let (moov, moovOffset) = try readMoov(handle) else { return [] }
+
+        var slots: [Slot] = []
+        for trak in boxes(in: moov, range: 0..<moov.count) where trak.type == "trak" {
+            for mdia in boxes(in: moov, range: trak.payload) where mdia.type == "mdia" {
+                for hdlr in boxes(in: moov, range: mdia.payload) where hdlr.type == "hdlr" {
+                    // version+flags (4), pre_defined (4), handler type (4), reserved (12), then the name
+                    guard hdlr.payload.count >= 24 else { continue }
+                    let typeStart = hdlr.payload.lowerBound + 8
+                    guard String(decoding: moov[typeStart..<typeStart + 4], as: UTF8.self) == "soun" else { continue }
+                    let nameStart = hdlr.payload.lowerBound + 24
+                    slots.append(Slot(
+                        offset: moovOffset + UInt64(nameStart),
+                        bytes: Array(moov[nameStart..<hdlr.payload.upperBound])
+                    ))
+                }
+            }
+        }
+        return slots
+    }
+
+    /// Text of a handler name, and whether it is stored QuickTime-style (length byte first).
+    private static func decode(_ bytes: [UInt8]) -> (text: String, pascal: Bool) {
+        let end = bytes.firstIndex(of: 0) ?? bytes.count
+        let raw = Array(bytes[..<end])
+        if let first = raw.first, Int(first) == raw.count - 1, first > 0 {
+            return (String(decoding: raw.dropFirst(), as: UTF8.self), true)
+        }
+        return (String(decoding: raw, as: UTF8.self), false)
+    }
+
+    /// Reads the `moov` atom (the track list) without loading the media data.
+    private static func readMoov(_ handle: FileHandle) throws -> ([UInt8], UInt64)? {
+        let end = try handle.seekToEnd()
+        var position: UInt64 = 0
+        while position + 8 <= end {
+            try handle.seek(toOffset: position)
+            guard let data = try handle.read(upToCount: 16), data.count >= 8 else { return nil }
+            let header = [UInt8](data)
+            var size = UInt64(bigEndian(header, 0, 4))
+            var headerSize: UInt64 = 8
+            if size == 1 {
+                guard header.count >= 16 else { return nil }
+                size = bigEndian(header, 8, 8)
+                headerSize = 16
+            } else if size == 0 {
+                size = end - position
+            }
+            guard size >= headerSize, position + size <= end else { return nil }
+            if String(decoding: header[4..<8], as: UTF8.self) == "moov" {
+                let length = Int(size - headerSize)
+                try handle.seek(toOffset: position + headerSize)
+                guard length > 0, let payload = try handle.read(upToCount: length), payload.count == length else { return nil }
+                return ([UInt8](payload), position + headerSize)
+            }
+            position += size
+        }
+        return nil
+    }
+
+    /// The atoms directly inside `range`, with the range of each one's content.
+    private static func boxes(in bytes: [UInt8], range: Range<Int>) -> [(type: String, payload: Range<Int>)] {
+        var result: [(type: String, payload: Range<Int>)] = []
+        var position = range.lowerBound
+        while position + 8 <= range.upperBound {
+            var size = Int(bigEndian(bytes, position, 4))
+            var headerSize = 8
+            if size == 1 {
+                guard position + 16 <= range.upperBound else { break }
+                size = Int(clamping: bigEndian(bytes, position + 8, 8))
+                headerSize = 16
+            } else if size == 0 {
+                size = range.upperBound - position
+            }
+            guard size >= headerSize, position + size <= range.upperBound else { break }
+            let type = String(decoding: bytes[position + 4..<position + 8], as: UTF8.self)
+            result.append((type: type, payload: position + headerSize..<position + size))
+            position += size
+        }
+        return result
+    }
+
+    private static func bigEndian(_ bytes: [UInt8], _ start: Int, _ count: Int) -> UInt64 {
+        bytes[start..<start + count].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
     }
 }

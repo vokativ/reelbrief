@@ -70,7 +70,7 @@ public enum SpeechTranscription {
             useApple = await appleSupports(languageIdentifier: languageIdentifier)
         }
 
-        // Always work from one mixed 16 kHz mono WAV (screen recordings can hold separate mic + system audio tracks)
+        // Always work from the microphone track as one 16 kHz mono WAV; computer sound is never transcribed
         let wavURL = workingDir.appendingPathComponent("audio.wav")
         if !FileManager.default.fileExists(atPath: wavURL.path) {
             try await MediaReader.extractAudioWAV(from: audioURL, to: wavURL)

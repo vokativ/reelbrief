@@ -1,11 +1,14 @@
 #pragma once
 #include <QElapsedTimer>
 #include <QObject>
+#include <QSettings>
 #include <QStringList>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
 class Platform;
+class Recorder;
+struct RecordingResult;
 class QQmlEngine;
 class QJSEngine;
 class QQuickWindow;
@@ -16,7 +19,17 @@ class Controller : public QObject {
     Q_OBJECT
     QML_NAMED_ELEMENT(App)
     QML_SINGLETON
+    // `recording` is true from the first captured frame to Stop. `starting` covers the time before (the
+    // capture is being set up, maybe the screen share picker is open); `locked` = starting or recording.
     Q_PROPERTY(bool recording READ recording NOTIFY recordingChanged)
+    Q_PROPERTY(bool starting READ starting NOTIFY phaseChanged)
+    Q_PROPERTY(bool locked READ locked NOTIFY phaseChanged)
+    // The two sound switches (settings `captureMic`, `captureSystemAudio`, both on by default). Ignored while locked.
+    Q_PROPERTY(bool captureMic READ captureMic WRITE setCaptureMic NOTIFY captureMicChanged)
+    Q_PROPERTY(bool captureSystemAudio READ captureSystemAudio WRITE setCaptureSystemAudio NOTIFY captureSystemAudioChanged)
+    // A plain sentence about what went wrong with the last Record/Stop; empty when all is well.
+    Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+    Q_PROPERTY(QString lastRecording READ lastRecording NOTIFY lastRecordingChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY elapsedChanged)
     Q_PROPERTY(QString elapsed READ elapsed NOTIFY elapsedChanged)
     Q_PROPERTY(int flags READ flags NOTIFY flagsChanged)
@@ -38,7 +51,16 @@ public:
     // "MM:SS" below one hour, "H:MM:SS" from then on.
     static QString formatElapsed(int seconds);
 
-    bool recording() const { return m_recording; }
+    bool recording() const { return m_phase == Phase::Recording; }
+    bool starting() const { return m_phase == Phase::Starting; }
+    bool locked() const { return m_phase == Phase::Starting || m_phase == Phase::Recording; }
+    bool captureMic() const { return m_captureMic; }
+    void setCaptureMic(bool on);
+    bool captureSystemAudio() const { return m_captureSystemAudio; }
+    void setCaptureSystemAudio(bool on);
+    QString notice() const { return m_notice; }
+    // Path of the last finished recording (the .mp4); empty until one exists.
+    QString lastRecording() const { return m_lastRecording; }
     int seconds() const { return m_seconds; }
     QString elapsed() const { return formatElapsed(m_seconds); }
     int flags() const { return m_flags; }
@@ -52,7 +74,7 @@ public:
     QString recordShortcut() const { return recordKeys().join(QLatin1Char(' ')); }
     QString sourceLabel() const { return QStringLiteral("Desktop"); }
 
-    // One line reply per control command: toggle flag status copy panel quit.
+    // One line reply per control command: toggle flag status last copy panel quit.
     QString handleCommand(const QString &command);
 
     // The windows are created on first use (the tray-only state stays small). Never null.
@@ -77,6 +99,11 @@ public slots:
 
 signals:
     void recordingChanged();
+    void phaseChanged();
+    void captureMicChanged();
+    void captureSystemAudioChanged();
+    void noticeChanged();
+    void lastRecordingChanged();
     void elapsedChanged();
     void flagsChanged();
     void modeChanged();
@@ -84,8 +111,15 @@ signals:
     void flagPulseChanged();
 
 private:
+    enum class Phase { Idle, Starting, Recording, Saving };
+
     void start();
     void stop();
+    void setPhase(Phase phase);
+    void setNotice(const QString &notice);
+    void onStarted();
+    void onFinished(const RecordingResult &result);
+    void onFailed(const QString &message);
     void tick();
     void addFlag(bool viaKeys);
     void ensureEngine();
@@ -93,6 +127,8 @@ private:
     void announcePillSurface();
 
     Platform *m_platform;
+    Recorder *m_recorder;
+    QSettings m_settings;
     QQmlEngine *m_engine = nullptr;
     QQuickWindow *m_pill = nullptr;
     QQuickWindow *m_panel = nullptr;
@@ -100,7 +136,12 @@ private:
     QTimer m_pulseTimer;
     QTimer m_keysTimer;
     QElapsedTimer m_clock;
-    bool m_recording = false;
+    Phase m_phase = Phase::Idle;
+    bool m_captureMic = true;
+    bool m_captureSystemAudio = true;
+    bool m_quitWhenIdle = false;
+    QString m_notice;
+    QString m_lastRecording;
     bool m_keysLit = false;
     bool m_flagPulse = false;
     bool m_surfaceAnnounced = false;

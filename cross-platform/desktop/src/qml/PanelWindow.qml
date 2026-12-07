@@ -3,7 +3,7 @@ import QtQuick
 import ReelBrief
 
 // The tray panel, laid out like the Mac popover: header, three mode cards (with the explanation or,
-// while recording, the lock note), the graphite RECORD key with its shortcut, the flag tip, the
+// while recording, the lock note), the Microphone / Computer sound switches, the graphite RECORD key with its shortcut, the flag tip, the
 // mono privacy footer and two menu rows. Follows the desktop's light/dark preference; Esc or
 // losing focus closes it. Fixed size: idle and recording have exactly the same layout.
 Window {
@@ -97,11 +97,11 @@ Window {
                 id: modeBox
                 objectName: "modeBox"
                 width: content.width
-                height: 116
+                height: 146
                 radius: 10
-                color: App.recording ? Qt.alpha(Theme.rec, 0.08) : "transparent"
+                color: App.locked ? Qt.alpha(Theme.rec, 0.08) : "transparent"
                 border.width: 1
-                border.color: App.recording ? Qt.alpha(Theme.rec, 0.25) : "transparent"
+                border.color: App.locked ? Qt.alpha(Theme.rec, 0.25) : "transparent"
 
                 Column {
                     x: 8
@@ -121,7 +121,7 @@ Window {
                                 makesBrief: modelData.brief
                                 keepsVideo: modelData.video
                                 selected: App.mode === index
-                                locked: App.recording
+                                locked: App.locked
                                 onPicked: App.mode = index
                             }
                         }
@@ -130,32 +130,61 @@ Window {
                         width: parent.width
                         height: 46
                         Text {
-                            visible: !App.recording
+                            objectName: "modeNote"
+                            visible: !App.locked
                             anchors { left: parent.left; right: parent.right; leftMargin: 2; rightMargin: 2 }
                             wrapMode: Text.WordWrap
                             maximumLineCount: 3
                             elide: Text.ElideRight
-                            text: win.modes[App.mode].detail
+                            // Something went wrong with the last Record: say it here until the next try.
+                            text: App.notice !== "" ? App.notice : win.modes[App.mode].detail
                             color: Theme.ink
                             font.family: Theme.bodyFamily
                             font.pixelSize: 11
+                            font.weight: App.notice !== "" ? Font.Medium : Font.Normal
                         }
                         Row {
-                            visible: App.recording
+                            visible: App.locked
                             spacing: 8
                             width: parent.width
                             Rectangle { y: 4; width: 8; height: 8; radius: 4; color: Theme.rec }
                             Text {
+                                objectName: "lockNote"
                                 width: parent.width - 16
                                 wrapMode: Text.WordWrap
                                 maximumLineCount: 3
                                 elide: Text.ElideRight
-                                text: qsTr("Recording in progress. You can change the mode after you stop.")
+                                text: App.starting ? qsTr("Starting the recording…")
+                                                   : qsTr("Recording in progress. You can change the mode and the sound after you stop.")
                                 color: Theme.ink
                                 font.family: Theme.bodyFamily
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
                             }
+                        }
+                    }
+                    // What it hears: two switches, two separate tracks. Notes use the microphone only.
+                    Row {
+                        objectName: "soundRow"
+                        spacing: 12
+                        width: parent.width
+                        SoundSwitch {
+                            objectName: "micSwitch"
+                            width: (parent.width - 12) / 2
+                            title: qsTr("Microphone")
+                            tint: Theme.voice
+                            checked: App.captureMic
+                            locked: App.locked
+                            onToggled: App.captureMic = !App.captureMic
+                        }
+                        SoundSwitch {
+                            objectName: "systemSwitch"
+                            width: (parent.width - 12) / 2
+                            title: qsTr("Computer sound")
+                            tint: Theme.screen
+                            checked: App.captureSystemAudio
+                            locked: App.locked
+                            onToggled: App.captureSystemAudio = !App.captureSystemAudio
                         }
                     }
                 }

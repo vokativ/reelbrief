@@ -184,10 +184,18 @@ fn run_pipeline(
     let mut words: Vec<TranscriptWord> = Vec::new();
     let mut engine_name = None;
     let mut language_used = None;
-    if media::has_audio_track(audio_source) {
+    // Speech comes from the microphone track only; computer sound is never transcribed
+    let audio_streams = media::audio_streams(audio_source);
+    let voice_stream = media::transcription_stream(&audio_streams);
+    if voice_stream.is_none() && !audio_streams.is_empty() {
+        eprintln!(
+            "[reelbrief] The recording has only computer sound, no microphone: skipping transcription."
+        );
+    }
+    if let Some(voice_stream) = voice_stream {
         on_progress(ProcessingStage::Transcribing);
         let wav_path = work_dir.join("audio_16k.wav");
-        media::extract_audio_wav(audio_source, &wav_path)?;
+        media::extract_audio_wav(audio_source, &wav_path, voice_stream)?;
         let mut whisper_config = config.whisper.clone();
         if whisper_config.prompt.is_none() {
             let hints = vocabulary(config);

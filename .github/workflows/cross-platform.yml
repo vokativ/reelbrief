@@ -37,6 +37,16 @@ jobs:
         with:
           workspaces: cross-platform -> target
 
+      - name: Install ffmpeg (used by the media tests)
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            choco install ffmpeg -y --no-progress
+          else
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+
       - name: Run cargo test
         working-directory: cross-platform
         run: cargo test --workspace --all-targets --locked

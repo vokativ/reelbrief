@@ -66,32 +66,119 @@ pub fn duration(video: &Path) -> Result<f64, MediaError> {
         })
 }
 
-/// True when the file has at least one audio stream.
-pub fn has_audio_track(path: &Path) -> bool {
-    Command::new(tool_path("ffprobe"))
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "stream=index",
-        ])
-        .args(["-of", "csv=p=0"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
-        .unwrap_or(false)
+/// One audio stream of a file, in audio-stream order (`0:a:<index_in_audio>` for ffmpeg).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioStream {
+    pub index_in_audio: usize,
+    /// The stream's `title` tag, or its `handler_name` when it has no title (MP4/MOV keep the name
+    /// there).
+    pub title: Option<String>,
 }
 
-/// Extracts 16 kHz mono PCM WAV (what whisper.cpp expects).
-pub fn extract_audio_wav(input: &Path, output_wav: &Path) -> Result<(), MediaError> {
+/// Lists the file's audio streams. A file ffprobe cannot read has none.
+pub fn audio_streams(path: &Path) -> Vec<AudioStream> {
+    let output = Command::new(tool_path("ffprobe"))
+        .args(["-v", "error", "-select_streams", "a"])
+        .args([
+            "-show_entries",
+            "stream=index:stream_tags=title,handler_name",
+        ])
+        .args(["-of", "json"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output();
+    match output {
+        Ok(o) if o.status.success() => parse_audio_streams(&o.stdout),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_audio_streams(json: &[u8]) -> Vec<AudioStream> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(streams) = value.get("streams").and_then(|s| s.as_array()) else {
+        return Vec::new();
+    };
+    streams
+        .iter()
+        .enumerate()
+        .map(|(index_in_audio, stream)| {
+            let tag = |name: &str| {
+                stream
+                    .get("tags")
+                    .and_then(|t| t.as_object())
+                    .and_then(|tags| tags.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)))
+                    .and_then(|(_, v)| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            AudioStream {
+                index_in_audio,
+                title: tag("title").or_else(|| tag("handler_name")),
+            }
+        })
+        .collect()
+}
+
+fn title_words(title: &str) -> Vec<String> {
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `Microphone`, or what gpu-screen-recorder calls the default input device.
+fn is_microphone(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.contains("microphone")
+        || lower.contains("default input")
+        || title_words(title).iter().any(|w| w == "mic")
+}
+
+/// `Computer sound`, or what gpu-screen-recorder calls the default output device.
+fn is_computer_sound(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.contains("computer sound")
+        || lower.contains("system audio")
+        || title_words(title)
+            .iter()
+            .any(|w| w == "output" || w == "monitor")
+}
+
+/// Which audio stream holds the person's voice: the one titled `Microphone`; otherwise the first stream
+/// that is not titled as computer sound (so a single untitled stream, e.g. a phone recording, is
+/// used). `None` when there is no audio, or all of it is computer sound (never transcribed).
+pub fn transcription_stream(streams: &[AudioStream]) -> Option<usize> {
+    let title_matches =
+        |s: &&AudioStream, test: fn(&str) -> bool| s.title.as_deref().is_some_and(test);
+    streams
+        .iter()
+        .find(|s| title_matches(s, is_microphone))
+        .or_else(|| {
+            streams
+                .iter()
+                .find(|s| !title_matches(s, is_computer_sound))
+        })
+        .map(|s| s.index_in_audio)
+}
+
+/// Extracts audio stream `audio_stream` (see [`transcription_stream`]) as 16 kHz mono PCM WAV (what
+/// whisper.cpp expects).
+pub fn extract_audio_wav(
+    input: &Path,
+    output_wav: &Path,
+    audio_stream: usize,
+) -> Result<(), MediaError> {
     run(
         "ffmpeg",
         Command::new(tool_path("ffmpeg"))
             .args(["-y", "-v", "error", "-i"])
             .arg(input)
+            .args(["-map", &format!("0:a:{audio_stream}")])
             .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
             .arg(output_wav),
     )?;
@@ -212,4 +299,214 @@ pub fn mux(video: &Path, audio: &Path, output: &Path) -> Result<(), MediaError> 
             .arg(output),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn streams(titles: &[Option<&str>]) -> Vec<AudioStream> {
+        titles
+            .iter()
+            .enumerate()
+            .map(|(index_in_audio, t)| AudioStream {
+                index_in_audio,
+                title: t.map(str::to_string),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn microphone_is_picked_when_second() {
+        let s = streams(&[Some("Computer sound"), Some("Microphone")]);
+        assert_eq!(transcription_stream(&s), Some(1));
+    }
+
+    #[test]
+    fn microphone_is_picked_when_first_and_case_insensitive() {
+        let s = streams(&[Some("MICROPHONE"), Some("Computer sound")]);
+        assert_eq!(transcription_stream(&s), Some(0));
+    }
+
+    #[test]
+    fn single_untitled_stream_is_used() {
+        assert_eq!(transcription_stream(&streams(&[None])), Some(0));
+    }
+
+    #[test]
+    fn two_untitled_streams_use_the_first() {
+        assert_eq!(transcription_stream(&streams(&[None, None])), Some(0));
+    }
+
+    #[test]
+    fn no_audio_means_no_transcription() {
+        assert_eq!(transcription_stream(&[]), None);
+    }
+
+    #[test]
+    fn only_computer_sound_is_never_transcribed() {
+        assert_eq!(
+            transcription_stream(&streams(&[Some("Computer sound")])),
+            None
+        );
+        assert_eq!(
+            transcription_stream(&streams(&[
+                Some("Computer sound"),
+                Some("Devices: Default output")
+            ])),
+            None
+        );
+    }
+
+    #[test]
+    fn gpu_screen_recorder_titles_are_recognised() {
+        let s = streams(&[
+            Some("Devices: Default output"),
+            Some("Devices: Default input"),
+        ]);
+        assert_eq!(transcription_stream(&s), Some(1));
+        let s = streams(&[
+            Some("Devices: Default input"),
+            Some("Devices: Default output"),
+        ]);
+        assert_eq!(transcription_stream(&s), Some(0));
+    }
+
+    #[test]
+    fn mic_inside_a_longer_word_is_not_a_microphone() {
+        let s = streams(&[Some("Dynamic range"), Some("Microphone")]);
+        assert_eq!(transcription_stream(&s), Some(1));
+    }
+
+    #[test]
+    fn ffprobe_json_gives_titles_with_handler_name_fallback() {
+        let json = br#"{"streams":[
+            {"index":1,"tags":{"TITLE":"Computer sound","handler_name":"SoundHandler"}},
+            {"index":2,"tags":{"handler_name":"Microphone"}},
+            {"index":3}]}"#;
+        let parsed = parse_audio_streams(json);
+        assert_eq!(
+            parsed,
+            streams(&[Some("Computer sound"), Some("Microphone"), None])
+        );
+        assert!(parse_audio_streams(b"{}").is_empty());
+    }
+
+    fn run_ffmpeg(args: &[&str]) {
+        let output = Command::new(tool_path("ffmpeg"))
+            .args(["-y", "-v", "error"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "ffmpeg is required to run these tests but could not be run ({e}); install ffmpeg and put it on PATH"
+                )
+            });
+        assert!(
+            output.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Samples of a 16-bit PCM WAV, found via its `data` chunk.
+    fn wav_samples(bytes: &[u8]) -> Vec<i16> {
+        assert_eq!(&bytes[0..4], b"RIFF");
+        let mut pos = 12;
+        while pos + 8 <= bytes.len() {
+            let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            if &bytes[pos..pos + 4] == b"data" {
+                let end = (pos + 8 + size).min(bytes.len());
+                return bytes[pos + 8..end]
+                    .chunks_exact(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+            }
+            pos += 8 + size + (size & 1);
+        }
+        panic!("no data chunk in WAV");
+    }
+
+    /// Estimated frequency in Hz from the zero-crossing rate of 16 kHz samples.
+    fn frequency_hz(samples: &[i16]) -> f64 {
+        let crossings = samples
+            .windows(2)
+            .filter(|w| (w[0] < 0) != (w[1] < 0))
+            .count();
+        crossings as f64 / 2.0 / (samples.len() as f64 / 16_000.0)
+    }
+
+    #[test]
+    fn extracts_the_microphone_track_from_a_two_track_video() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-media-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Computer sound (1 kHz) first, microphone (440 Hz) second; MKV keeps `title`, MP4 keeps the
+        // handler name
+        for (name, extra) in [
+            ("two-tracks.mkv", &[][..]),
+            (
+                "two-tracks.mp4",
+                &[
+                    "-metadata:s:a:0",
+                    "handler_name=Computer sound",
+                    "-metadata:s:a:1",
+                    "handler_name=Microphone",
+                ][..],
+            ),
+        ] {
+            let video = dir.join(name);
+            let mut args = vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=10:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-metadata:s:a:0",
+                "title=Computer sound",
+                "-metadata:s:a:1",
+                "title=Microphone",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+            ];
+            args.extend_from_slice(extra);
+            args.push(video.to_str().unwrap());
+            run_ffmpeg(&args);
+
+            let found = audio_streams(&video);
+            assert_eq!(found.len(), 2, "{name}: {found:?}");
+            let voice = transcription_stream(&found).unwrap_or_else(|| panic!("{name}: {found:?}"));
+            assert_eq!(voice, 1, "{name}: {found:?}");
+
+            let wav = dir.join(format!("{name}.wav"));
+            extract_audio_wav(&video, &wav, voice).unwrap();
+            let samples = wav_samples(&std::fs::read(&wav).unwrap());
+            assert!(
+                samples.len() > 16_000,
+                "{name}: only {} samples",
+                samples.len()
+            );
+            let hz = frequency_hz(&samples);
+            assert!(
+                (400.0..480.0).contains(&hz),
+                "{name}: extracted audio is {hz:.0} Hz, expected the 440 Hz microphone track"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

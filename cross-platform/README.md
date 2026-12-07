@@ -119,6 +119,10 @@ reelbrief-cli phone.mp4 \
 | `--whisper-bin <path>` | Use a specific `whisper-cli` binary. |
 | `--source-label <text>` (alias `--source`) | Label shown in `FEEDBACK.md` (default `Desktop`). |
 
+### Audio tracks
+
+Recordings carry **Microphone** and **Computer sound** as separate audio tracks (titled `Microphone` and `Computer sound`, microphone first). Notes, transcript and subtitles use only the Microphone track: the audio stream titled `Microphone` (case-insensitive), otherwise the only or first audio stream. Computer sound is never transcribed, and a file whose only audio is computer sound gets no transcript. `--audio` (a separate microphone file) takes precedence over the video's own tracks.
+
 ---
 
 ## What You Get

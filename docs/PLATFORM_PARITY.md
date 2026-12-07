@@ -40,6 +40,7 @@ that are already allowed fold to one line; explanations show only while somethin
 | # | macOS feature | Windows / Linux today | Status |
 |---|---|---|---|
 | 2.1 | Built-in screen + mic + system audio recording (ScreenCaptureKit) | `capture.rs` has backends (Windows: ffmpeg `ddagrab` + WASAPI; Linux: GStreamer `pipewiresrc` / ffmpeg `x11grab`) but nothing calls them | 🔴 |
+| 2.1a | **Sound:** Microphone and Computer sound switches (both on), recorded as separate tracks; only the Microphone track is transcribed; kept videos keep both | Linux: switches + gpu-screen-recorder backend (Omarchy). Windows: switches only, recorder not built yet. Engine picks the Microphone track everywhere | 🟡 |
 | 2.2 | Recording pill hidden from the video | Not done (Windows: `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`; Linux: depends on compositor) | 🔴 |
 | 2.3 | Click rings drawn into the video | Not done (Windows WGC has no click option; we'd draw them ourselves, as the brief renderer already does) | 🔴 |
 | 2.4 | "Only this app" capture | Not done (Windows: capture one window/process via WGC; Linux: portal "window" source) | 🔴 |

@@ -12,6 +12,8 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <memory>
@@ -72,6 +74,7 @@ class UiTests : public QObject {
 private:
     std::unique_ptr<Platform> m_platform;
     std::unique_ptr<Controller> m_controller;
+    std::unique_ptr<QTemporaryDir> m_config; // every test starts with the default settings
 
     // Renders the window (which also runs polish, so the positioners have laid everything out).
     static QImage render(QQuickWindow *window)
@@ -86,6 +89,8 @@ private slots:
     void init()
     {
         g_warnings.clear();
+        m_config = std::make_unique<QTemporaryDir>();
+        qputenv("REELBRIEF_CONFIG_DIR", m_config->path().toLocal8Bit());
         m_platform = std::make_unique<Platform>(false);
         m_platform->forceReducedMotion(true); // no running animation: renders are deterministic
         m_controller = std::make_unique<Controller>(m_platform.get());
@@ -95,6 +100,7 @@ private slots:
     {
         m_controller.reset();
         m_platform.reset();
+        m_config.reset();
         QVERIFY2(g_warnings.isEmpty(), qPrintable(u"QML/Qt warnings:\n"_s + g_warnings.join(u'\n')));
     }
 
@@ -252,7 +258,8 @@ private slots:
 
     void panelNeverChangesSizeOrPosition()
     {
-        const QStringList names = {u"content"_s, u"modeBox"_s, u"recordKey"_s, u"shortcutChip"_s, u"flagTip"_s, u"footer"_s};
+        const QStringList names = {u"content"_s, u"modeBox"_s, u"soundRow"_s, u"micSwitch"_s, u"systemSwitch"_s,
+                                   u"recordKey"_s, u"shortcutChip"_s, u"flagTip"_s, u"footer"_s};
         m_controller->preview(false, 0, 0, false);
         QQuickWindow *panel = m_controller->panelWindow();
         render(panel);
@@ -273,6 +280,19 @@ private slots:
         };
         for (const int mode : {0, 1, 2})
             check(false, mode, 0, "idle");
+        // Any combination of the sound switches, idle or recording, and a notice instead of the explanation.
+        for (const bool mic : {false, true}) {
+            for (const bool system : {false, true}) {
+                m_controller->preview(false, 0, 0, false);
+                m_controller->setCaptureMic(mic);
+                m_controller->setCaptureSystemAudio(system);
+                check(false, 0, 0, "idle with switches");
+                check(true, 0, 754, "recording with switches");
+            }
+        }
+        m_controller->preview(false, 0, 0, false);
+        m_controller->setCaptureMic(true);
+        m_controller->setCaptureSystemAudio(true);
         check(false, 0, 0, "idle");
         for (const int seconds : {0, 9, 59, 60, 754, 3599, 3600, 36000})
             check(true, 0, seconds, "recording");
@@ -291,6 +311,106 @@ private slots:
         QVERIFY(!m_controller->recording());
         m_controller->setMode(1);
         QCOMPARE(m_controller->mode(), 1);
+    }
+
+    void soundSwitchesAreOnByDefaultAndRemembered()
+    {
+        QVERIFY(m_controller->captureMic());
+        QVERIFY(m_controller->captureSystemAudio());
+        m_controller->setCaptureSystemAudio(false);
+        QVERIFY(m_controller->captureMic());
+        QVERIFY(!m_controller->captureSystemAudio());
+        // org ReelBrief, app ReelBrief: the next start of the app sees the same switches.
+        Controller again(m_platform.get());
+        QVERIFY(again.captureMic());
+        QVERIFY(!again.captureSystemAudio());
+        again.setCaptureMic(false);
+        Controller third(m_platform.get());
+        QVERIFY(!third.captureMic());
+        QVERIFY(!third.captureSystemAudio());
+        const QSettings stored(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
+        QCOMPARE(stored.value(u"captureMic"_s).toBool(), false);
+        QCOMPARE(stored.value(u"captureSystemAudio"_s).toBool(), false);
+    }
+
+    void soundSwitchesAreLockedWhileRecording()
+    {
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        QVERIFY(m_controller->locked());
+        m_controller->setCaptureMic(false);
+        m_controller->setCaptureSystemAudio(false);
+        QVERIFY(m_controller->captureMic());
+        QVERIFY(m_controller->captureSystemAudio());
+        m_controller->toggle();
+        QVERIFY(!m_controller->locked());
+        m_controller->setCaptureMic(false);
+        QVERIFY(!m_controller->captureMic());
+    }
+
+    void panelSwitchesFollowTheSettingsAndLockWhileRecording()
+    {
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        QQuickItem *mic = findItem(panel->contentItem(), u"micSwitch"_s);
+        QQuickItem *system = findItem(panel->contentItem(), u"systemSwitch"_s);
+        QVERIFY(mic && system);
+        QCOMPARE(mic->property("title").toString(), u"Microphone"_s);
+        QCOMPARE(system->property("title").toString(), u"Computer sound"_s);
+        QVERIFY(mic->x() < system->x()); // Mac order: Microphone first
+        QVERIFY(mic->property("checked").toBool() && system->property("checked").toBool());
+        QVERIFY(!mic->property("locked").toBool());
+
+        const auto center = [&](QQuickItem *item) { return layoutRect(item).center().toPoint(); };
+        // A click flips the switch (and the setting).
+        QTest::mouseClick(panel, Qt::LeftButton, {}, center(system));
+        QVERIFY(!m_controller->captureSystemAudio());
+        QVERIFY(!system->property("checked").toBool());
+        QVERIFY(m_controller->captureMic());
+        QTest::mouseClick(panel, Qt::LeftButton, {}, center(system));
+        QVERIFY(m_controller->captureSystemAudio());
+
+        // Recording: both are locked, a click does nothing, and the lock note is what the box says.
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        m_controller->pillWindow()->hide();
+        render(panel);
+        QVERIFY(mic->property("locked").toBool() && system->property("locked").toBool());
+        QTest::mouseClick(panel, Qt::LeftButton, {}, center(mic));
+        QTest::mouseClick(panel, Qt::LeftButton, {}, center(system));
+        QVERIFY(m_controller->captureMic() && m_controller->captureSystemAudio());
+        QQuickItem *lockNote = findItem(panel->contentItem(), u"lockNote"_s);
+        QVERIFY(lockNote && lockNote->isVisible());
+        QVERIFY(lockNote->property("text").toString().contains(u"Recording in progress"));
+        m_controller->toggle();
+        render(panel);
+        QVERIFY(!mic->property("locked").toBool());
+        QTest::mouseClick(panel, Qt::LeftButton, {}, center(mic));
+        QVERIFY(!m_controller->captureMic());
+    }
+
+    void aRecordingThatCannotStartSaysSoPlainly()
+    {
+        qputenv("REELBRIEF_FAKE_RECORDER", "unavailable");
+        Controller missing(m_platform.get());
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
+        const QString sentence = u"Recording needs gpu-screen-recorder on this computer for now."_s;
+        QCOMPARE(missing.handleCommand(u"toggle"_s), u"error: "_s + sentence);
+        QVERIFY(!missing.recording());
+        QVERIFY(!missing.locked());
+        QCOMPARE(missing.notice(), sentence);
+        QCOMPARE(missing.handleCommand(u"status"_s), u"ok idle"_s);
+        QCOMPARE(missing.handleCommand(u"last"_s), u"error: no recording yet"_s);
+    }
+
+    void lastRecordingIsReported()
+    {
+        QCOMPARE(m_controller->handleCommand(u"last"_s), u"error: no recording yet"_s);
+        m_controller->toggle();
+        QVERIFY(m_controller->lastRecording().isEmpty());
+        m_controller->toggle();
+        QVERIFY(m_controller->lastRecording().endsWith(u".mp4"));
+        QCOMPARE(m_controller->handleCommand(u"last"_s), u"ok "_s + m_controller->lastRecording());
     }
 
     void hotkeyFlagLightsTheKeysButAClickDoesNot()
@@ -342,6 +462,7 @@ int main(int argc, char *argv[])
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
     qunsetenv("QT_SCALE_FACTOR");
+    qputenv("REELBRIEF_FAKE_RECORDER", "1"); // no capture in tests
     QGuiApplication app(argc, argv);
     loadEmbeddedFonts();
     g_previousHandler = qInstallMessageHandler(collectWarnings);

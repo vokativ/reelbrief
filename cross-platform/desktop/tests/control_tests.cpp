@@ -35,7 +35,7 @@ private slots:
 
     void commandsWithoutAnInstanceExitWithTwo()
     {
-        for (const QString &flag : {u"--toggle"_s, u"--flag"_s, u"--status"_s, u"--copy"_s, u"--quit"_s}) {
+        for (const QString &flag : {u"--toggle"_s, u"--flag"_s, u"--status"_s, u"--last"_s, u"--copy"_s, u"--quit"_s}) {
             const RunResult r = run({flag});
             QCOMPARE(r.exitCode, 2);
             QVERIFY2(r.err.contains(u"not running"), qPrintable(flag + u": "_s + r.err));
@@ -106,6 +106,15 @@ private slots:
         QCOMPARE(r.out.trimmed(), u"ok idle"_s);
     }
 
+    void lastReportsTheFinishedRecording()
+    {
+        QCOMPARE(run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
+        QCOMPARE(run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
+        const RunResult r = run({u"--last"_s});
+        QCOMPARE(r.exitCode, 0);
+        QVERIFY2(r.out.trimmed().startsWith(u"ok ") && r.out.trimmed().endsWith(u".mp4"), qPrintable(r.out));
+    }
+
     void pillSurfaceIsReportedExactlyOnce()
     {
         // A second recording must not print it again.
@@ -129,6 +138,37 @@ private slots:
         QCOMPARE(second.exitCode, 0);
         QCOMPARE(run({u"--copy"_s}).out.trimmed(), u"ok"_s);
         QCOMPARE(run({u"--bogus"_s}).exitCode, 0); // unknown flags behave like a plain launch
+    }
+
+    void aComputerThatCannotRecordSaysSoPlainly()
+    {
+        // A second instance on its own socket, as if gpu-screen-recorder were not installed.
+        QProcessEnvironment env = m_env;
+        env.insert(u"REELBRIEF_SOCKET"_s, m_socket + u"-missing"_s);
+        env.insert(u"REELBRIEF_FAKE_RECORDER"_s, u"unavailable"_s);
+        QProcess instance;
+        instance.setProcessEnvironment(env);
+        instance.start(binaryPath(), {});
+        QVERIFY(instance.waitForStarted(5000));
+        RunResult r;
+        QElapsedTimer waited;
+        waited.start();
+        do {
+            r = runBinary({u"--status"_s}, env);
+            if (r.exitCode == 0)
+                break;
+            QTest::qWait(50);
+        } while (waited.elapsed() < 10000);
+        QCOMPARE(r.out.trimmed(), u"ok idle"_s);
+        r = runBinary({u"--toggle"_s}, env);
+        QCOMPARE(r.exitCode, 1);
+        QCOMPARE(r.out.trimmed(), u"error: Recording needs gpu-screen-recorder on this computer for now."_s);
+        QCOMPARE(runBinary({u"--status"_s}, env).out.trimmed(), u"ok idle"_s);
+        r = runBinary({u"--last"_s}, env);
+        QCOMPARE(r.exitCode, 1);
+        QCOMPARE(r.out.trimmed(), u"error: no recording yet"_s);
+        QCOMPARE(runBinary({u"--quit"_s}, env).exitCode, 0);
+        QVERIFY(instance.waitForFinished(10000));
     }
 
     void quitStopsTheInstanceAndRemovesTheSocket()
