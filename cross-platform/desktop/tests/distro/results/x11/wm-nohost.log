@@ -1,0 +1,6 @@
+Xlib:  extension "DPMS" missing on display ":77".
+
+(muffin:518): muffin-WARNING **: 17:51:43.602: Failed to use linear monitor configuration: Invalid mode 1920x1080 (-nan) for monitor 'unknown unknown'
+
+(muffin:518): muffin-WARNING **: 17:51:43.602: Failed to use fallback monitor configuration: Invalid mode 1920x1080 (-nan) for monitor 'unknown unknown'
+Xlib:  extension "DPMS" missing on display ":77".

@@ -1,0 +1,77 @@
+Xlib:  extension "DPMS" missing on display ":77".
+
+(cinnamon:786): muffin-WARNING **: 17:51:53.523: Failed to use linear monitor configuration: Invalid mode 1920x1080 (-nan) for monitor 'unknown unknown'
+
+(cinnamon:786): muffin-WARNING **: 17:51:53.523: Failed to use fallback monitor configuration: Invalid mode 1920x1080 (-nan) for monitor 'unknown unknown'
+Xlib:  extension "DPMS" missing on display ":77".
+Gjs-Message: 17:51:53.541: Profiler is disabled. Not setting up signals.
+Gjs-Message: 17:51:53.625: JS LOG: About to start Cinnamon (X11 backend)
+Gjs-Message: 17:51:53.633: JS LOG: [LookingGlass/info] Cinnamon.AppSystem.get_default() started in 0 ms
+Gjs-Message: 17:51:53.634: JS LOG: [LookingGlass/info] loading default theme
+Gjs-Message: 17:51:53.674: JS LOG: [LookingGlass/info] Animations: enabled (hardware rendering, enabled in settings)
+Gjs-Message: 17:51:53.716: JS LOG: [LookingGlass/info] NetworkManager agent: enabled
+Gjs-Message: 17:51:53.717: JS LOG: [LookingGlass/warning] Failed to register Polkit Agent
+Gjs-Message: 17:51:53.718: JS LOG: [LookingGlass/info] SSH agent: enabled
+Gjs-Message: 17:51:53.721: JS LOG: [LookingGlass/info] loaded at Mon Dec 07 2026 17:51:53 GMT+0000 (Coordinated Universal Time)
+Gjs-Message: 17:51:53.721: JS LOG: Cinnamon started at Mon Dec 07 2026 17:51:53 GMT+0000 (Coordinated Universal Time)
+Gjs-Message: 17:51:53.736: JS LOG: [LookingGlass/info] No input sources defined, loading system defaults.
+Gjs-Message: 17:51:53.743: JS LOG: Failed to launch ibus-daemon: Failed to execute child process “ibus-daemon” (No such file or directory)
+Gjs-Message: 17:51:53.763: JS LOG: [LookingGlass/info] ExtensionSystem started in 0 ms
+Gjs-Message: 17:51:53.764: JS LOG: [LookingGlass/info] DeskletManager started in 1 ms
+Gjs-Message: 17:51:53.764: JS LOG: [LookingGlass/info] SearchProviderManager started in 1 ms
+Gjs-Message: 17:51:53.775: JS LOG: Could not get properties from org.freedesktop.locale1
+Gjs-Message: 17:51:53.794: JS LOG: [LookingGlass/info] Loaded applet separator@cinnamon.org in 15 ms
+Gjs-Message: 17:51:53.799: JS LOG: [LookingGlass/info] Loaded applet removable-drives@cinnamon.org in 5 ms
+Gjs-Message: 17:51:53.802: JS LOG: [LookingGlass/info] Installing settings for favorites@cinnamon.org
+Gjs-Message: 17:51:53.802: JS LOG: [LookingGlass/info] Settings successfully installed for favorites@cinnamon.org
+Gjs-Message: 17:51:53.805: JS LOG: [LookingGlass/info] Loaded applet favorites@cinnamon.org in 5 ms
+Gjs-Message: 17:51:53.813: JS LOG: [LookingGlass/info] Role locked: tray
+Gjs-Message: 17:51:53.815: JS LOG: [LookingGlass/info] Loaded applet systray@cinnamon.org in 9 ms
+Gjs-Message: 17:51:53.818: JS LOG: [LookingGlass/info] Installing settings for notifications@cinnamon.org
+Gjs-Message: 17:51:53.818: JS LOG: [LookingGlass/info] Settings successfully installed for notifications@cinnamon.org
+Gjs-Message: 17:51:53.831: JS LOG: [LookingGlass/info] Loaded applet notifications@cinnamon.org in 16 ms
+Gjs-Message: 17:51:53.833: JS LOG: [LookingGlass/info] Installing settings for cornerbar@cinnamon.org
+Gjs-Message: 17:51:53.833: JS LOG: [LookingGlass/info] Settings successfully installed for cornerbar@cinnamon.org
+Gjs-Message: 17:51:53.836: JS LOG: [LookingGlass/info] Loaded applet cornerbar@cinnamon.org in 5 ms
+Gjs-Message: 17:51:53.837: JS LOG: [LookingGlass/info] Installing settings for printers@cinnamon.org
+Gjs-Message: 17:51:53.837: JS LOG: [LookingGlass/info] Settings successfully installed for printers@cinnamon.org
+Gjs-Message: 17:51:53.848: JS LOG: [LookingGlass/info] Loaded applet printers@cinnamon.org in 12 ms
+Gjs-Message: 17:51:53.850: JS LOG: [LookingGlass/info] Installing settings for calendar@cinnamon.org
+Gjs-Message: 17:51:53.850: JS LOG: [LookingGlass/info] Settings successfully installed for calendar@cinnamon.org
+Gjs-Message: 17:51:53.869: JS LOG: [LookingGlass/info] Loaded applet calendar@cinnamon.org in 21 ms
+Gjs-Message: 17:51:53.878: JS LOG: [LookingGlass/info] Loaded applet xapp-status@cinnamon.org in 9 ms
+Gjs-Message: 17:51:53.883: JS LOG: [LookingGlass/info] Loaded applet keyboard@cinnamon.org in 5 ms
+Gjs-Message: 17:51:53.886: JS LOG: [LookingGlass/info] Installing settings for power@cinnamon.org
+Gjs-Message: 17:51:53.886: JS LOG: [LookingGlass/info] Settings successfully installed for power@cinnamon.org
+Gjs-Message: 17:51:53.893: JS LOG: [LookingGlass/info] Loaded applet power@cinnamon.org in 10 ms
+Gjs-Message: 17:51:53.909: JS LOG: [LookingGlass/info] Installing settings for grouped-window-list@cinnamon.org
+Gjs-Message: 17:51:53.909: JS LOG: [LookingGlass/info] Settings successfully installed for grouped-window-list@cinnamon.org
+Gjs-Message: 17:51:53.920: JS LOG: [LookingGlass/info] Role locked: panellauncher
+Gjs-Message: 17:51:53.920: JS LOG: [LookingGlass/info] Role locked: windowattentionhandler
+Gjs-Message: 17:51:53.922: JS LOG: [LookingGlass/info] Monitor Watch List updated: [0]
+Gjs-Message: 17:51:53.922: JS LOG: [LookingGlass/info] Loaded applet grouped-window-list@cinnamon.org in 29 ms
+Gjs-Message: 17:51:53.926: JS LOG: [LookingGlass/info] Installing settings for sound@cinnamon.org
+Gjs-Message: 17:51:53.927: JS LOG: [LookingGlass/info] Settings successfully installed for sound@cinnamon.org
+Gjs-Message: 17:51:53.940: JS LOG: [LookingGlass/info] Loaded applet sound@cinnamon.org in 18 ms
+Gjs-Message: 17:51:53.961: JS LOG: [LookingGlass/info] Installing settings for menu@cinnamon.org
+Gjs-Message: 17:51:53.961: JS LOG: [LookingGlass/info] Settings successfully installed for menu@cinnamon.org
+Gjs-Message: 17:51:54.017: JS LOG: [LookingGlass/info] Loaded applet menu@cinnamon.org in 77 ms
+Gjs-Message: 17:51:54.019: JS LOG: [LookingGlass/info] Installing settings for network@cinnamon.org
+Gjs-Message: 17:51:54.019: JS LOG: [LookingGlass/info] Settings successfully installed for network@cinnamon.org
+Gjs-Message: 17:51:54.021: JS LOG: [LookingGlass/info] Loaded applet network@cinnamon.org in 4 ms
+Gjs-Message: 17:51:54.021: JS LOG: [LookingGlass/info] AppletManager started in 262 ms
+Gjs-Message: 17:51:54.023: JS LOG: [LookingGlass/info] Cinnamon took 398 ms to start
+Gjs-Message: 17:51:54.028: JS LOG: [LookingGlass/error] version is null
+Gjs-Message: 17:51:54.028: JS LOG: [LookingGlass/trace] 
+<----------------
+version_exceeds@/usr/share/cinnamon/js/misc/util.js:619:23
+_clientGot@/usr/share/cinnamon/applets/network@cinnamon.org/applet.js:1836:34
+---------------->
+
+(xapp-sn-watcher:908): Gtk-WARNING **: 17:51:54.187: Creating a portal monitor failed: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod: No such interface “org.freedesktop.portal.Inhibit” on object at path /org/freedesktop/portal/desktop
+
+(cinnamon:786): XApp-WARNING **: 17:51:54.189: Switcheroo-control doesn't appear to be running, checking for Ubuntu support...
+Gjs-Message: 17:51:54.205: JS LOG: [LookingGlass/info] GPU offload supported: false
+Gjs-Message: 17:51:57.444: JS LOG: Enabling WindowAttentionHandler
+Gjs-Message: 17:51:58.390: JS LOG: [LookingGlass/info] Adding XAppStatusIcon: :1.23 (:1.12/org/x/StatusIcon/Icon)
+Gjs-Message: 17:52:02.170: JS LOG: [LookingGlass/info] Removing XAppStatusIcon: reelbrief-desktop (:1.12/org/x/StatusIcon/Icon)

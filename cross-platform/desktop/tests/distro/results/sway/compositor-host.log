@@ -1,0 +1,5 @@
+00:00:00.015 [ERROR] [wlr] [xwayland/server.c:455] Cannot find Xwayland binary "/usr/bin/Xwayland"
+00:00:00.015 [ERROR] [sway/server.c:466] Failed to start Xwayland
+2026-12-07 17:45:21 - [main.c:278] Could not find config for output HEADLESS-1 ((null))
+00:00:00.251 [INFO] [swaybar/tray/host.c:24] Registering Status Notifier Item ':1.2/StatusNotifierItem'
+00:00:04.192 [INFO] [swaybar/tray/host.c:57] Unregistering Status Notifier Item ':1.2/StatusNotifierItem'

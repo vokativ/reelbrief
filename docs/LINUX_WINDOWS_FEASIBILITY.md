@@ -161,7 +161,26 @@ The Linux numbers are indicative: rendering backends differ, and Slint's measure
 
 The cost is a second build toolchain and Qt runtime dependencies. The 783 KB Qt binary excludes those libraries, so it is not an installer-size comparison. The software Qt renderer brought the pulsing pill down to 56.9 MB RSS in the spike; check visual quality and the review window before choosing it. Qt won't style the app for each desktop by itself: use platform fonts and palette, with custom color only for recording, flags and readiness.
 
-**Still to prove:** behaviour on KDE, GNOME and Mint X11 (focus, missing tray, scaling, accessibility) and the Windows tray and capture exclusion. See the test approach below.
+**Design language:** the app's QML `Theme` carries the Mac app's tokens (`Theme.swift`): the same meaning colours, graphite pill, condensed timer and mono labels. The pill matches the Mac pill, including the `PRESS Ctrl ⇧ 8` keycaps above FLAG and a count badge. Every element has a fixed size, so nothing moves as the timer or count changes (tested from 00:00 to 99:59:59 and 0 to 999 flags).
+
+### Testing other distros and desktops without installing them
+
+[`cross-platform/desktop/tests/distro/run.sh`](../cross-platform/desktop/tests/distro/README.md) builds and drives the app in Docker on this machine:
+
+| Check | What runs | Result (2026-12-08) |
+|---|---|---|
+| Build + tests with each distro's own Qt | Arch (6.12), Fedora 44 (6.11), Ubuntu 24.04 (6.4), Ubuntu 26.04 (6.10), Debian 13 (6.8), Tumbleweed (6.12), Linux Mint 22.3 (6.4) | All build, 4/4 tests pass, screenshots rendered |
+| KDE | Real KWin 6.8 (`--virtual`) | Layer-shell pill; every command works |
+| GNOME | Real gnome-shell 50 (headless) | Plain window (no layer-shell); every command works; mutter centres the pill and the panel can cover it |
+| wlroots | sway 1.10 headless + swaybar | Layer-shell pill; tray drawn by swaybar |
+| Mint X11 | Xvfb + Cinnamon (muffin, panel, `xapp-sn-watcher`) | Always-on-top pill; tray drawn by the Cinnamon panel |
+| No tray host | Every desktop above, run again without one | App starts; panel and commands still work |
+
+It can't prove how a real tray looks or handles clicks (Plasma's and GNOME's panels aren't run), real GPUs, GNOME extensions or real keyboard focus. Those need a person on a real install once, before a release.
+
+### Windows readiness
+
+`.github/workflows/desktop.yml` builds and tests the same code on every push: Arch (current Qt), Ubuntu 24.04 (Qt 6.4 floor) and **Windows (MSVC, Qt 6.8)**. On Windows all four tests pass, `--screenshot` renders the same images as Linux, and `windeployqt` produces a runnable folder (artifact `reelbrief-desktop-windows-x64`) for the later MSIX package. Not yet tested on a real Windows desktop: the tray, the pill's capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) and hotkeys.
 
 ## 5. Speech and install
 

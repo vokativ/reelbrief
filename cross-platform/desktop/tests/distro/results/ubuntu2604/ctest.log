@@ -1,0 +1,13 @@
+Test project /tmp/build
+    Start 1: ui
+1/4 Test #1: ui ...............................   Passed    0.87 sec
+    Start 2: control
+2/4 Test #2: control ..........................   Passed    0.96 sec
+    Start 3: screenshot
+3/4 Test #3: screenshot .......................   Passed    0.58 sec
+    Start 4: qmllint
+4/4 Test #4: qmllint ..........................   Passed    0.25 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =   2.67 sec

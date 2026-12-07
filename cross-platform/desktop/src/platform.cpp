@@ -281,7 +281,8 @@ void Platform::configurePanel(QWindow *window)
         return;
     }
 #endif
-    window->setFlags(Qt::Window | Qt::FramelessWindowHint);
+    // Tool keeps the panel out of the taskbar/window list, on top like the pill; it stays focusable (Esc, focus loss).
+    window->setFlags(Qt::Window | Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);
     if (QScreen *screen = QGuiApplication::primaryScreen()) {
         const QRect r = screen->availableGeometry();
         window->setPosition(r.right() - window->width() - kPanelMargin, r.y() + kPanelMargin);
