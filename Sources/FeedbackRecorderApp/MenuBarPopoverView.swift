@@ -232,6 +232,18 @@ struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private var settingsContent: some View {
+            if model.isRecording {
+                HStack(alignment: .top, spacing: 8) {
+                    Circle().fill(Color.red).frame(width: 8, height: 8).padding(.top, 3)
+                    Text("Recording in progress. Most changes take effect from your next recording.")
+                        .font(.caption.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.25)))
+            }
             // Capture Source (Desktop + Phones & Simulators)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -505,7 +517,14 @@ struct MenuBarPopoverView: View {
             }
 
             // 2. Modes, as cards that show what you get
-            ModePicker(selected: model.selectedMode, isDisabled: model.isRecording || model.isBusy, compact: true) { mode in
+            ModePicker(
+                selected: model.selectedMode,
+                isDisabled: model.isRecording || model.isBusy,
+                lockedMessage: model.isRecording
+                    ? "Recording in progress. You can change the mode after you stop."
+                    : "Finishing your brief. You can change the mode in a moment.",
+                compact: true
+            ) { mode in
                 model.onSelectMode?(mode)
             }
 

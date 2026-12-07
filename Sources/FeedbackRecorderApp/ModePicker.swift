@@ -6,21 +6,44 @@ import SwiftUI
 struct ModePicker: View {
     let selected: RecordingMode
     var isDisabled: Bool = false
+    /// Shown instead of the explanation while the mode can't change (e.g. during a recording).
+    var lockedMessage: String? = nil
     var compact: Bool = false
     let onSelect: (RecordingMode) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(RecordingMode.allCases, id: \.self) { mode in
-                    card(mode)
+        if isDisabled, let lockedMessage {
+            // Locked: the notice and the three modes sit in one box, styled like the
+            // "Recording in progress" notice in the settings panel, so they read as one thing
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Circle().fill(Color.red).frame(width: 8, height: 8).padding(.top, 3)
+                    Text(lockedMessage)
+                        .font(.caption.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                cards
             }
-            Text(Self.explanation(selected))
-                .font(compact ? .caption : .callout)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 2)
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.red.opacity(0.25)))
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                cards
+                Text(Self.explanation(selected))
+                    .font(compact ? .caption : .callout)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
+            }
+        }
+    }
+
+    private var cards: some View {
+        HStack(spacing: 6) {
+            ForEach(RecordingMode.allCases, id: \.self) { mode in
+                card(mode)
+            }
         }
     }
 
@@ -55,6 +78,9 @@ struct ModePicker: View {
         }
         .buttonStyle(PressableStyle())
         .disabled(isDisabled)
+        // Locked: the chosen mode stays readable, the others fade so they don't look clickable
+        .opacity(isDisabled ? (isSelected ? 0.75 : 0.35) : 1)
+        .saturation(isDisabled ? 0 : 1)
         .accessibilityLabel("\(Self.title(mode)): \(Self.explanation(mode))")
     }
 

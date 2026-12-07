@@ -133,6 +133,9 @@ final class MenuBarController: NSObject {
                         try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
                     }
                 }
+                if ProcessInfo.processInfo.environment["REELBRIEF_SNAPSHOT_RECORDING"] != nil {
+                    self.popoverModel.status = .recording(elapsed: "00:42")   // design check of the recording state
+                }
                 render(MenuBarPopoverView(model: self.popoverModel), "menu.png")
                 render(MenuBarPopoverView(model: self.popoverModel, isSettingsPanel: true, flatForSnapshot: true), "settings-panel.png")
             }
