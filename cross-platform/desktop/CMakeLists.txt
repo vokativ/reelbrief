@@ -35,9 +35,18 @@ endif()
 # Without it both fall back to a frameless always-on-top window.
 set(REELBRIEF_HAVE_LAYER_SHELL OFF)
 if(UNIX AND NOT APPLE)
-  find_package(LayerShellQt QUIET)
+  # Major version 6 only: Ubuntu 24.04 / Mint 22 also ship the Qt 5 LayerShellQt 5.27, which must not match.
+  find_package(LayerShellQt 6 QUIET)
   if(LayerShellQt_FOUND)
     set(REELBRIEF_HAVE_LAYER_SHELL ON)
+    # Window::setActivateOnShow is missing from older 6.x releases (6.3.x on Debian 13): detect it by compiling.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES LayerShellQt::Interface Qt6::Gui)
+    check_cxx_source_compiles("
+      #include <LayerShellQt/Window>
+      void f(LayerShellQt::Window *w) { w->setActivateOnShow(false); }
+      int main() { return 0; }" REELBRIEF_HAVE_ACTIVATE_ON_SHOW)
+    unset(CMAKE_REQUIRED_LIBRARIES)
   endif()
 endif()
 message(STATUS "reelbrief-desktop: Qt ${Qt6_VERSION}, D-Bus portal: ${REELBRIEF_HAVE_DBUS}, layer-shell: ${REELBRIEF_HAVE_LAYER_SHELL}")
@@ -104,6 +113,9 @@ endif()
 if(REELBRIEF_HAVE_LAYER_SHELL)
   target_link_libraries(reelbrief-ui PUBLIC LayerShellQt::Interface)
   target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_LAYER_SHELL=1)
+  if(REELBRIEF_HAVE_ACTIVATE_ON_SHOW)
+    target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_ACTIVATE_ON_SHOW=1)
+  endif()
 endif()
 if(WIN32)
   # SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) keeps the pill out of screen capture.

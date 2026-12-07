@@ -247,7 +247,9 @@ void Platform::configurePill(QWindow *window)
         ls->setMargins(QMargins(0, 0, 0, kPillMargin));
         ls->setExclusiveZone(-1);
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-        ls->setActivateOnShow(false);
+#ifdef REELBRIEF_HAVE_ACTIVATE_ON_SHOW
+        ls->setActivateOnShow(false); // missing in LayerShellQt < 6.4; keyboard interactivity None covers the rest
+#endif
         return;
     }
 #endif

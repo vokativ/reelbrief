@@ -58,11 +58,22 @@ QString commandFromArgs(const QStringList &args)
     return {};
 }
 
+// Qt's offscreen platform looks for fonts in <Qt>/lib/fonts and complains on stderr when that is missing,
+// which it is on Windows. Point it at the system fonts instead (only used by the offscreen platform).
+void useSystemFontsForOffscreen()
+{
+#ifdef Q_OS_WIN
+    if (!qEnvironmentVariableIsSet("QT_QPA_FONTDIR"))
+        qputenv("QT_QPA_FONTDIR", (qEnvironmentVariable("WINDIR") + u"/Fonts"_s).toLocal8Bit());
+#endif
+}
+
 // Offscreen + software scene graph + fixed scale: the output depends on neither the machine's GPU,
 // display, scale factor nor installed fonts.
 void forceOffscreenRendering()
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    useSystemFontsForOffscreen();
     qputenv("QT_QUICK_BACKEND", "software");
     qputenv("QT_SCALE_FACTOR", "2");
     qputenv("QT_ENABLE_HIGHDPI_SCALING", "1");
@@ -145,6 +156,8 @@ int main(int argc, char *argv[])
             return 0;
     }
 
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == u"offscreen")
+        useSystemFontsForOffscreen();
     QApplication app(argc, argv);
     app.setApplicationName(u"reelbrief-desktop"_s);
     app.setApplicationDisplayName(u"ReelBrief"_s);
