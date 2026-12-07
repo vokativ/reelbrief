@@ -110,6 +110,7 @@ Every feedback session saves into `<your-folder>/feedback/latest/`:
 
 - **[System Tools & Dependencies Guide](docs/REQUIREMENTS_AND_SETUP.md)** — Exact per-mode install commands for macOS, Windows, and Linux.
 - **[Windows & Linux Parity Checklist](docs/PLATFORM_PARITY.md)** — Everything the macOS app does that Windows/Linux doesn't yet.
+- **[Linux & Windows Feasibility](docs/LINUX_WINDOWS_FEASIBILITY.md)** — Per-desktop integration matrix (Omarchy, KDE, Mint, GNOME), recorder plan, Windows risks and decisions.
 - **[Can Windows & Linux Be "Nothing to Install"?](docs/NATIVE_TOOLS_RESEARCH.md)** — Which built-in OS tools we can use, per setup and hardware.
 - **[Linux Packaging Plan](docs/LINUX_PACKAGING.md)** — Native .deb/.rpm/AUR, pinned tools, change-driven install check and CI budget.
 - **[Design Lessons](docs/DESIGN_LESSONS.md)** — What we take from Not Boring's apps for macOS, Windows and Linux.
