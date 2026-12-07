@@ -2,7 +2,7 @@
 
 *Analysis 2026-12-07, branch `feature/linux-windows-port` (from `feature/issue-first-briefs`).
 Targets: Omarchy (Arch + Hyprland), Ubuntu LTS, Linux Mint, Fedora, vanilla Arch; Windows later.
-**[local]** = checked on an Omarchy machine (Hyprland 0.56.2, PipeWire 1.6.12, GStreamer 1.28.9, ffmpeg 9.1, Intel Panther Lake).
+**[local]** = checked on an Omarchy machine (Hyprland 0.57.2, updated from 0.56.2 by the 2026-12-07 restart; PipeWire 1.6.12, GStreamer 1.28.9, ffmpeg 9.1, Intel Panther Lake).
 **(verify)** = from docs or search, not tested here.*
 
 ## Verdict
@@ -29,15 +29,15 @@ Linux is not blocked by anything technical. It is a **"same app, three integrati
 | 3 | Default shortcuts | **Ctrl+Shift+9 / Ctrl+Shift+8** (same as the Windows plan) |
 | 4 | Omarchy shortcut setup | Setup offers a button that **adds the bind to `~/.config/hypr/bindings.lua`** (backup first) |
 | 5 | Recorder / video format | **Use the desktop's own fast recorder when it's there**: gpu-screen-recorder on Omarchy (installed by default **[local]**, hardware H.264). Find the equivalent on the other big distros (least hassle for the user, fast). Otherwise portal → GStreamer, **WebM (VP8/VP9) fallback** when no H.264 encoder |
-| 6 | GUI toolkit | **Undecided — spike.** Build the tray + pill in competing toolkits on this machine over the next days and compare. Criteria: looks at home on each desktop, easy to maintain |
-| 7 | Next steps approved | Recorder spike here · fix the bugs in §6 · commit this doc. **Rust gets installed later** (rustup, user-local, pinned 1.100.1); the spikes wait for it |
+| 6 | GUI toolkit | **Recommendation: Qt Quick**, pending a second-desktop test. The three Omarchy prototypes are compared in §4; native shell behavior and maintainability matter more than binary size alone |
+| 7 | Validation | Rust 1.100.1 installed via user-local rustup. Ran the Omarchy recorder and toolkit experiments, fixed six issues in §6, and smoke-tested the Linux CLI packages in Fedora 44, Tumbleweed and Arch containers |
 | 8 | Android phone mode on Linux | **First release** |
 | 9 | Windows distribution | **Microsoft Store (MSIX) only.** Publisher is an individual outside US/Canada (no Azure Artifact Signing); the Store signs for free, no SmartScreen warnings, and MSIX gives toasts an AUMID. No direct `.msi`/`.exe` for now |
 
 ### Built-in recorders on the other distros (decision 5 research, 2026-12-07; not tested here)
 
-Only Omarchy ships something like gpu-screen-recorder: one command, mic and system audio, hardware H.264.
-The other desktops' built-in recorders save video only, with no sound, or can't be controlled by another app.
+Omarchy is the only target where we verified a preinstalled recorder with a CLI, hardware encoding, and mic
+and system audio. The other built-in recorders have audio or automation limits; none is a confirmed drop-in.
 
 | Distro | Built-in recorder | Can ReelBrief drive it? | Audio | gpu-screen-recorder |
 |---|---|---|---|---|
@@ -49,7 +49,7 @@ The other desktops' built-in recorders save video only, with no sound, or can't 
 
 **What this means for the recorder backends:**
 1. **gpu-screen-recorder when installed** (Omarchy, Arch users who have it).
-2. **GNOME:** the Shell screencast service gives approve-free video. Audio comes from a `pipeline` with `pulsesrc` branches, or a separate mic/monitor recording muxed afterwards. Spike this before choosing it over the portal path.
+2. **GNOME:** the Shell recorder is a candidate, not a supported backend. Verify its private D-Bus API and separate audio capture on a clean install. Keep the ScreenCast portal as the standard path.
 3. **KDE and everything else on Wayland:** our own portal → PipeWire → GStreamer path (Spectacle has no audio before 6.8 and no clean stop).
 4. **Mint (X11):** our own `x11grab`/`ximagesrc` path; Cinnamon's recorder can't be driven.
 5. We don't install or bundle gpu-screen-recorder on other distros. It isn't in their main repos, and pulling in Flathub contradicts the native-package decision.
@@ -76,10 +76,10 @@ The other desktops' built-in recorders save video only, with no sound, or can't 
 | **Tray (SNI)** | ✅ **[local]** shell hosts `StatusNotifierWatcher` | ✅ native | ✅ native (XApp) | ✅ Ubuntu AppIndicator extension on by default | ⚠️ Ubuntu 26.04: extension reported broken on GNOME 50 ([#628](https://github.com/ubuntu/gnome-shell-extension-appindicator/issues/628)); Fedora: extension not installed by default |
 | **Popover anchored to tray** | ❌ no tray coordinates on Wayland → panel via layer-shell (top-right) | ❌ same → layer-shell | 🟡 position near pointer (X11) | ❌ centred window | ❌ centred window |
 | **Pill always on top** | ✅ layer-shell, or window rules `float`+`pin` | ✅ layer-shell | ✅ `_NET_WM_STATE_ABOVE` | ❌ no API | ❌ no API |
-| **Pill hidden from video** | ✅ `no_screen_share` rule **[local]** (Omarchy already uses it for 1Password/Bitwarden) | ✅ Plasma 6.6+ `exclude_from_capture` (verify) | ❌ | ❌ | ❌ |
-| **Screen capture** | Portal (xdph) or gpu-screen-recorder **[local]** | Portal (xdp-kde) | X11 grab, no prompt | Portal (xdp-gnome) | Portal (xdp-gnome) |
-| **Approve screen once** | `restore_token` (xdph, verify) | ✅ (verify) | n/a | ✅ (verify) | ✅ |
-| **Global shortcuts** | xdph portal, but the **user** binds the key in Hyprland config; or a `bind` that runs `reelbrief toggle` | ✅ portal, app proposes keys | ✅ XGrabKey | ❌ GNOME 46 has no portal → user adds a custom shortcut running `reelbrief toggle` | ✅ portal (GNOME 48+; on xdp ≥ 1.20 the app must `Registry.Register` its app-id) |
+| **Pill hidden from video** | ✅ **[local]** `no_screen_share` with **portal** capture (pill becomes a black box); ❌ with gpu-screen-recorder's no-prompt monitor (KMS) capture, which ignores it | ✅ Plasma 6.6+ `exclude_from_capture` (verify) | ❌ | ❌ | ❌ |
+| **Screen capture** | gpu-screen-recorder (portal or monitor mode) or portal → GStreamer **[local]** | Portal (xdp-kde) | X11 grab, no prompt | Portal (xdp-gnome) | Portal (xdp-gnome) |
+| **Approve screen once** | ✅ **[local]** `restore_token`: picker on first use only, ~0.25–0.6 s start after that | ✅ (verify) | n/a | ✅ (verify) | ✅ |
+| **Global shortcuts** | ✅ **[local]** portal, once the app registers its app-id (`Registry.Register` + installed `.desktop`); xdph ignores the suggested keys, so the **user** binds them in `bindings.lua` | ✅ portal, app proposes keys | ✅ XGrabKey | ❌ GNOME 46 has no portal → user adds a custom shortcut running `reelbrief toggle` | ✅ portal (GNOME 48+; on xdp ≥ 1.20 the app must `Registry.Register` its app-id) |
 | **Notifications** | ✅ **[local]** Omarchy shell owns `org.freedesktop.Notifications` | ✅ | ✅ | ✅ | ✅ |
 | **Click logging** | ➖ not planned (existing decision, `PLATFORM_PARITY.md` §3) | ➖ | ➖ | ➖ | ➖ |
 
@@ -103,25 +103,30 @@ Vanilla Arch = whichever desktop it runs (rows above). Sway/niri (`xdg-desktop-p
 
 Other distros (verify on clean installs): Ubuntu/Mint ffmpeg has `libx264`; Fedora's default `ffmpeg-free` has **no** software H.264 encoder (OpenH264 via the Cisco repo, full ffmpeg via RPM Fusion). VP8/VP9 is free everywhere.
 
-### Recommended pipeline
+### Recommended pipeline (updated after the Omarchy recorder spike)
 
 ```mermaid
 flowchart LR
-  A[ReelBrief app] -->|ashpd ScreenCast<br/>persist_mode=2| P[xdg-desktop-portal]
-  P -->|PipeWire fd + node| G[GStreamer pipewiresrc]
-  G --> E{encoder probe}
-  E -->|HW H.264 found| M[MP4 / fragmented]
-  E -->|none| W[VP8/VP9 WebM]
-  A -->|X11 session| X[ffmpeg x11grab / ximagesrc]
-  A -.->|optional backend| GSR[gpu-screen-recorder -w portal]
-  MIC[PipeWire mic + default-sink monitor] --> G
+  A[ReelBrief] --> Q{gpu-screen-recorder installed?}
+  Q -->|yes| GP[gsr -w portal + restore token<br/>HW H.264, pill hidden]
+  GP -.->|opt-in monitor capture| GK[gsr monitor mode<br/>pill visible]
+  GP -->|backend unavailable| P[portal → PipeWire → GStreamer]
+  Q -->|no, Wayland| P
+  P --> E{H.264 encoder?}
+  E -->|yes| M[MP4]
+  E -->|no| W[VP8 WebM, 1920 px, 15 fps]
+  Q -->|no, X11| X[ffmpeg x11grab + pulse]
 ```
 
-- **Wayland:** portal → PipeWire → GStreamer in-process; encoder chosen at run time: `vah264enc`/`nvh264enc` → `x264enc`/`openh264enc` → **`vp8enc` WebM** (always present). The brief only needs PNGs, so codec doesn't matter for Feedback mode; it matters for *Keep video* / *Video only*.
-- **Omarchy shortcut:** gpu-screen-recorder is installed by default and does hardware H.264 with its own portal session. Use it when present, behind the same recorder interface.
-- **X11 (Mint):** ffmpeg `x11grab` with the chosen monitor's geometry + `pulse` mic/monitor.
-- **Audio:** mic = default source, system audio = `<default sink>.monitor`, mixed (`audiomixer`) or 2 tracks. Our own sounds leak into the monitor source on Linux (no per-process exclusion) → play them before/after the capture window or accept it.
-- **Start time:** take the first buffer's timestamp (the Mac app does the same so flags line up).
+- **Omarchy / Arch with gpu-screen-recorder:** default to its **portal mode with a saved restore token**. The share picker appears once; after that recording starts in ~0.6 s with no prompt, uses ~15 % of one core (hardware H.264), and the pill is hidden (black box). Record to `.mkv` and remux to `.mp4` after a clean stop: a crash loses less of an `.mkv`. `-write-first-frame-ts yes` gives the exact start time. Keep mic and system audio as two tracks (better transcription), make a merged track for playback.
+- **Optional: gpu-screen-recorder monitor mode.** It starts without a picker but includes the pill in the video. On this machine it produced a black recording when launched with `no_new_privs`, and sometimes couldn't find the monitor on the first attempt. Don't switch to monitor capture after the user cancels or denies the portal picker.
+- **Our own path (no gpu-screen-recorder):** portal → PipeWire → GStreamer works end to end with a stable restore token. Software VP8 costs ~1.5 cores at the native 2880×1800 / 30 fps and lags 2–3 s at Stop, so default to **1920 px wide, 15 fps** (~1 core, 0.2 s), plenty for a brief. Use the system clock for an exact start time and store the audio/video start offset in a sidecar file (WebM drops it). Portal frames only arrive when the screen changes: an idle screen sends none, so don't treat "no first frame yet" as a failure.
+- **Every path:** hold an `org.freedesktop.ScreenSaver` inhibit while recording (Omarchy starts its screensaver after 150 s idle and locks after 300 s).
+- **X11 (Mint):** ffmpeg `x11grab` with the chosen monitor's geometry + `pulse` mic/monitor (not spiked yet).
+- **Audio:** mic = default source, system audio = `<default sink>.monitor`. Our own sounds leak into the monitor source on Linux (no per-process exclusion) → play them before/after the capture window or accept it.
+- **Shortcuts on Omarchy:** the user's line in `~/.config/hypr/bindings.lua` (what Setup will offer to add, decision 4): `o.bind("CTRL + SHIFT + 9", "ReelBrief: toggle recording", hl.dsp.global("<app-id>:toggle"))`, same for `:flag` on `CTRL + SHIFT + 8`. Both keys are free in Omarchy's defaults.
+
+Full numbers, commands and the GStreamer pipeline: [`spikes/linux-recorder/README.md`](../spikes/linux-recorder/README.md) (re-runnable on GNOME/KDE/Mint VMs: `/usr/bin/python3 spikes/linux-recorder/recorder_spike.py all`).
 
 ## 4. App shell on Linux
 
@@ -141,39 +146,45 @@ flowchart LR
 | iOS Simulator mode | Drop (macOS-only). Android works with adb/scrcpy |
 | Wording | "this computer" (rule in `PLATFORM_PARITY.md`) |
 
-### GUI toolkit
-`CROSS_PLATFORM_PLAN.md` picked **iced + native tray**. That still holds, with two findings:
-- The tray must be **`ksni`** (pure D-Bus). `tray-icon` on Linux pulls GTK3/libappindicator.
-- A pill on top needs **layer-shell** on Hyprland/KDE. `iced_layershell` replaces iced's window runtime, so the pill is simplest as its **own small process** (`reelbrief-pill`) talking to the app over a socket; it then uses layer-shell where available and a plain window elsewhere.
+### GUI toolkit: three working prototypes on Omarchy
 
-| | iced (current plan) | Slint | GTK4 + libadwaita | Qt Quick (Omarchy's own apps) |
-|---|---|---|---|---|
-| Linux Wayland | good | good | best | very good |
-| Layer-shell pill | `iced_layershell` (separate runtime) | none → window rules | `gtk4-layer-shell` | `LayerShellQt` |
-| Accessibility (screen readers) | weak (verify) | AccessKit | best | very good |
-| Windows look | custom | Fluent style built in | poor | good |
-| One codebase Linux + Windows | ✅ | ✅ | ❌ (Windows painful) | ✅ (C++/FFI, LGPL bundling) |
-| Licence | MIT | royalty-free w/ attribution, or GPLv3 | MIT/LGPL | LGPL |
+Each prototype exercises the tray, mode panel and recording pill with simulated state. None records video.
+The Linux numbers are indicative: rendering backends differ, and Slint's measurements used a nested session.
+
+| Prototype | Tray → registered | Tray-only RSS | Pill RSS | Pulsing CPU (% of one core) | Shell and accessibility |
+|---|---:|---:|---:|---:|---|
+| [iced + tiny-skia](../spikes/toolkit-iced/README.md) | 28 ms | 10.6 MiB | 17.9 MiB | 1.3% | One layer-shell runtime for both windows. Panel didn't take focus on opening; final rendering and AT-SPI unverified |
+| [Slint + FemtoVG](../spikes/toolkit-slint/README.md) | 69 ms | 16.1 MiB | 70.2 MiB | 2.4% | Standard Wayland windows need Hyprland rules for placement; not a true overlay. AccessKit present, screen reader untested |
+| [Qt Quick + LayerShellQt](../spikes/toolkit-qtquick/README.md) | 24–29 ms | 36.9 MB | 100.8 MB | 3.3–4.0% | Anchored panel and non-focusing overlay, sharp at 1.6×. Panel keyboard interaction and AT-SPI roles verified |
+
+**Recommend Qt Quick for the Linux shell.** It is the only prototype that demonstrated both the compositor-native pill and an accessible, keyboard-operable panel. It uses the same stack as Omarchy apps and can share UI code with Windows. Keep that shell separate from the Rust engine: invoke a packaged worker with a small, versioned progress/result protocol, rather than coupling the engine to Qt via FFI.
+
+The cost is a second build toolchain and Qt runtime dependencies. The 783 KB Qt binary excludes those libraries, so it is not an installer-size comparison. The software Qt renderer brought the pulsing pill down to 56.9 MB RSS in the spike; check visual quality and the review window before choosing it. Qt won't style the app for each desktop by itself: use platform fonts and palette, with custom color only for recording, flags and readiness.
+
+**Gate before adopting:** run the same prototype on KDE and GNOME Wayland, then Mint X11. Verify focus, tray absence fallback, scaling and accessibility there. Windows tray and capture exclusion still need real Windows testing. The final Qt source builds, but its QML lint still reports unqualified access warnings, so fix those before treating it as the implementation baseline.
 
 ## 5. Speech and install
 
-- **Bundle Whisper** via `whisper-rs` (static whisper.cpp, CPU default; Vulkan optional). Removes the `whisper-cli` install step on every distro; Arch has `whisper.cpp` only in the AUR, Ubuntu/Fedora not at all.
+- **Bundle Whisper** via `whisper-rs` (static whisper.cpp, CPU default; Vulkan optional). Removes the `whisper-cli` install step on every distro. Today: Arch has `whisper-cpp` in **extra**, Debian 14 / Ubuntu 26.10+ have `whisper.cpp-tools`, Fedora's `whisper-cpp` has no command-line tool, older Ubuntu/Mint have nothing.
 - **Model downloader** (port of `ModelDownloader.swift`): `ggml-base.en` 142 MB, or `base` (multilingual) — the `.en` model forces English (`whisper.rs` `language_arg`).
 - **Runtime deps per distro:** ffmpeg (Fedora: `ffmpeg-free`), GStreamer good + pipewire plugin, the desktop's portal backend. All present on stock desktops **except** possibly `gstreamer1.0-pipewire` on older Ubuntu (verify).
 - **Packaging:** keep the native `.deb`/`.rpm`/AUR decision. Omarchy = AUR (`omarchy pkg aur add reelbrief`). The `.desktop` must stop being `Terminal=true` and needs a reverse-DNS app-id matching the portal registration.
 
 ## 6. Bugs found in existing cross-platform code
 
-| # | Where | Problem |
-|---|---|---|
-| 1 | `capture.rs` Wayland plan | No portal session → captures nothing (see §3) |
-| 2 | `capture.rs` Windows plan | ffmpeg `-f wasapi` / `-loopback 1` are not mainline ffmpeg input options (verify); `ddagrab` outputs D3D11 frames, needs `hwdownload` |
-| 3 | `packaging/windows/build-msix.ps1:61` | `-replace 'Version="[^"]+"'` also rewrites `MinVersion="10.0.19041.0"` → package version (e.g. `0.1.0.0`) |
-| 4 | `deps.rs` vs `whisper.rs` | `doctor` searches `~/.local/bin`, `resolve_whisper_binary` doesn't → "ready" but `BinaryNotFound`; `doctor` never checks portals, GStreamer plugins or the model |
-| 5 | `deps.rs` pacman command | `pacman -S whisper.cpp` fails: it's AUR-only (verify) |
-| 6 | `reelbrief-cli/Cargo.toml` | rpm `requires ffmpeg-free` breaks openSUSE and users with RPM Fusion `ffmpeg` |
-| 7 | `cross-platform.yml` | Release packages build on `ubuntu-latest`; `LINUX_PACKAGING.md` says `ubuntu-22.04` for the glibc floor |
-| 8 | Docs | `SIGNING_AND_DISTRIBUTION.md` still recommends Flathub; `CROSS_PLATFORM_PLAN.md` describes crates (`reelbrief-capture`, `reelbrief-desktop`, `whisper-rs`) that don't exist; metainfo says "8x6 visual diffing" |
+| # | Where | Problem | Status |
+|---|---|---|---|
+| 1 | `capture.rs` Wayland plan | No portal session → captures nothing (see §3) | Open: to be replaced by the recorder in §3 (spike done, Rust code not written) |
+| 2 | `capture.rs` Windows plan | ffmpeg `-f wasapi` / `-loopback 1` are not mainline ffmpeg input options (verify); `ddagrab` outputs D3D11 frames, needs `hwdownload` | Open: the Windows recorder is planned as WGC + WASAPI (§7) |
+| 3 | `packaging/windows/build-msix.ps1` | `-replace 'Version="[^"]+"'` (case-insensitive) also rewrote `MinVersion="10.0.19041.0"` **and** the `<?xml version="1.0"?>` declaration | ✅ Fixed; CI-built MSIX manifest checked |
+| 4 | `deps.rs` vs `whisper.rs` / `media.rs` | `doctor` searched `~/.local/bin` etc., the engine only `PATH` → "ready" but the tool isn't found; `doctor` never checked the voice model | ✅ Fixed: one lookup for whisper-cli/ffmpeg/ffprobe; `doctor` checks the model and prints the download command. Portal/GStreamer checks wait for the recorder |
+| 5 | `deps.rs` install commands | Arch: `whisper.cpp` isn't a package (it's `whisper-cpp`, in **extra**, ships `whisper-cli`); Fedora: plain `ffmpeg` and `scrcpy` aren't in Fedora's repos | ✅ Fixed: `whisper-cpp`; `ffmpeg-free` + scrcpy from COPR `zeno/scrcpy`; apt/dnf Whisper notes |
+| 6 | `reelbrief-cli/Cargo.toml`, `reelbrief.spec` | rpm `requires ffmpeg-free` broke openSUSE and users with RPM Fusion `ffmpeg` | ✅ Fixed: requires `/usr/bin/ffmpeg` + `/usr/bin/ffprobe`. CI-built `.rpm` installed and made a brief in **Fedora 44** and **openSUSE Tumbleweed** containers (local Docker), no `--nodeps` |
+| 7 | `cross-platform.yml` | Release packages built on `ubuntu-latest`, not the `ubuntu-22.04` glibc floor | ✅ Fixed; metadata validation moved to its own job on current Ubuntu (22.04's AppStream 0.15 rejects AppStream 1.0 tags) |
+| 8 | Docs | Flathub still recommended; `CROSS_PLATFORM_PLAN.md` described crates and `whisper-rs` as built; metainfo said "8x6 visual diffing"; install commands wrong for Arch/Fedora | ✅ Fixed |
+| 9 | `cross-platform.yml` AppImage step | CI built the AppImage, but the `.AppImage.zsync` file was absent from the uploaded artifact | Open |
+| 10 | `cross-platform/Cargo.lock` | Pins two yanked crates (`pin-project-lite 0.2.17`, `spin 0.9.8`); cargo warns | Open |
+| 11 | `linux-distros.yml` | Can't be started by hand until it's on `main` (GitHub only dispatches workflows from the default branch), so the install check above ran in local Docker instead | Open (resolves on merge) |
 
 ## 7. Windows (later)
 
@@ -189,16 +200,16 @@ flowchart LR
 | Whisper | Static CPU build x64 + ARM64; Vulkan optional on x64 | Medium (ARM64 CPU only) |
 | N editions | Detect missing Media Foundation, point to Media Feature Pack | Low |
 | `feedback/latest` | Directory junction (no admin) | Low |
-| Signing / distribution | **Decided: Microsoft Store MSIX only** (Store signs for free, no SmartScreen). Needs `runFullTrust` approval and correct tile assets; fix the `build-msix.ps1` MinVersion bug (§6 #3) first | Low |
+| Signing / distribution | **Microsoft Store MSIX only.** CI builds an unsigned CLI package and the manifest version check passes (§6 #3). Store submission still needs the desktop app, tile assets and certification | Store submission untested |
 
 Windows is a cleaner port than Linux: every hard Linux item (on-top pill, hidden pill, hotkeys, tray position) has a direct Win32 API.
 
 ## 8. Suggested order
 
 1. **Engine zero-install:** bundled Whisper, model downloader, `doctor` that checks what recording really needs. (Linux + Windows)
-2. **Linux recorder spike on this Omarchy machine:** gpu-screen-recorder backend first (decision 5), then portal → PipeWire → GStreamer with encoder probe and WebM fallback, mic + monitor, restore token. Survey each big distro's preinstalled recorder. Then GNOME and Mint VMs.
-3. **Toolkit spike (decision 6):** tray + pill in competing toolkits on this machine; pick by native look per desktop and maintenance cost.
-4. **`reelbrief` app skeleton:** tray (`ksni`), `toggle`/`flag` IPC, pill, notifications, settings file, Android mode. Omarchy first, then KDE, Mint, GNOME.
+2. **Linux recorder:** implement gpu-screen-recorder portal mode and the PipeWire/GStreamer fallback behind one recorder interface. Test the real path on KDE/GNOME and Mint, including no-tray operation and cancelled capture consent.
+3. **Desktop shell:** validate the Qt Quick recommendation on the other desktops; then wire the selected shell to recorder/brief progress, settings and Android mode.
+4. **Shortcuts and recording controls:** connect the tray or launcher, `toggle`/`flag` and the pill to real recorder state.
 5. **Setup + review windows.**
 6. **Packaging:** GUI `.desktop`, AUR, `.deb`, `.rpm`; extend the distro check with portal/GStreamer probes.
 7. **Windows:** recorder (WGC + WASAPI), pill with capture exclusion, tray, installer.
