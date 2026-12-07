@@ -94,7 +94,7 @@ QString Controller::handleCommand(const QString &command)
         return u"ok"_s;
     }
     if (command == u"panel") {
-        togglePanel();
+        QTimer::singleShot(0, this, &Controller::togglePanel); // reply first, build the window after
         return u"ok"_s;
     }
     if (command == u"quit") {
@@ -116,11 +116,17 @@ void Controller::start()
     m_flags = 0;
     m_clock.start();
     m_ticker.start(1000);
-    pillWindow()->show();
-    announcePillSurface();
     emit recordingChanged();
     emit elapsedChanged();
     emit flagsChanged();
+    // The state is already recording; building the QML window (slow on a cold start) happens after the
+    // caller, e.g. the control socket, has had its answer.
+    QTimer::singleShot(0, this, [this] {
+        if (!m_recording)
+            return;
+        pillWindow()->show();
+        announcePillSurface();
+    });
 }
 
 void Controller::stop()

@@ -28,7 +28,7 @@ int sendControlCommand(const QString &command, bool quietIfNotRunning)
     }
     socket.write(command.toUtf8() + '\n');
     socket.flush();
-    if (!socket.waitForReadyRead(2000)) {
+    if (!socket.waitForReadyRead(5000)) {
         QTextStream(stderr) << "no reply\n";
         return 1;
     }
