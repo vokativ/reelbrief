@@ -1,0 +1,2302 @@
+{
+  "meta": {
+    "generated": "2026-12-07T22:50:58+0800",
+    "screensaver_inhibit": {
+      "available": true,
+      "cookie": 747260422
+    },
+    "no_new_privs": true
+  },
+  "t0": {
+    "session": {
+      "XDG_SESSION_TYPE": "wayland",
+      "XDG_CURRENT_DESKTOP": "Hyprland",
+      "XDG_SESSION_DESKTOP": "Hyprland",
+      "WAYLAND_DISPLAY": "wayland-1",
+      "DISPLAY": ":0"
+    },
+    "is_wayland": true,
+    "is_x11": false,
+    "os": "Omarchy",
+    "kernel": "7.3.6-11-omarchy",
+    "compositor": {
+      "name": "hyprland",
+      "version": "Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2)."
+    },
+    "monitors": [
+      {
+        "name": "eDP-1",
+        "width": 2880,
+        "height": 1800,
+        "scale": 1.6,
+        "x": 0,
+        "y": 0,
+        "refresh": 60.0,
+        "focused": true
+      }
+    ],
+    "audio": {
+      "default_source": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+      "default_sink": "alsa_output.pci-0000_00_1f.3.analog-stereo",
+      "sink_monitor": "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+      "server": "PulseAudio (on PipeWire 1.6.12)"
+    },
+    "portal": {
+      "ScreenCast": {
+        "version": 6,
+        "AvailableSourceTypes": 7,
+        "AvailableSourceTypes_names": [
+          "monitor",
+          "window",
+          "virtual"
+        ],
+        "AvailableCursorModes": 3,
+        "AvailableCursorModes_names": [
+          "hidden",
+          "embedded"
+        ]
+      },
+      "GlobalShortcuts": {
+        "version": 1
+      },
+      "Camera": {
+        "version": 1
+      },
+      "Notification": {
+        "version": 1
+      },
+      "Inhibit": {
+        "version": 3
+      },
+      "OpenURI": {
+        "version": 5
+      },
+      "Settings": {
+        "version": 2
+      },
+      "Screenshot": {
+        "version": 2
+      },
+      "InputCapture": {
+        "version": 1
+      }
+    },
+    "portal_frontend_running": true,
+    "portal_backends_running": [
+      "org.freedesktop.impl.portal.desktop.gtk",
+      "org.freedesktop.impl.portal.desktop.hyprland"
+    ],
+    "sni": {
+      "org.kde.StatusNotifierWatcher": true,
+      "org.freedesktop.StatusNotifierWatcher": false
+    },
+    "notification_daemon": {
+      "owned": true,
+      "server": {
+        "name": "quickshell",
+        "vendor": "quickshell",
+        "version": "",
+        "spec": "1.2"
+      },
+      "capabilities": [
+        "persistence",
+        "body",
+        "body-markup",
+        "body-hyperlinks",
+        "actions",
+        "icon-static"
+      ]
+    },
+    "gnome_shell_screencast": false,
+    "gnome_shell": false,
+    "kwin": false,
+    "org_freedesktop_host_portal_registry_present": true,
+    "packages": {
+      "xdg-desktop-portal": "1.22.1-2",
+      "xdg-desktop-portal-hyprland": "1.5.0-2",
+      "xdg-desktop-portal-gtk": "1.15.3-2",
+      "pipewire": "1:1.6.12-1",
+      "gstreamer": "1.28.9-3",
+      "gst-plugins-good": "1.28.9-3",
+      "gst-plugin-pipewire": "1:1.6.12-1",
+      "gpu-screen-recorder": "6.2.0-1",
+      "ffmpeg": "2:9.1-2",
+      "hyprland": "0.57.2-12"
+    },
+    "gstreamer": {
+      "version": "GStreamer 1.28.9",
+      "elements": {
+        "x264enc": false,
+        "openh264enc": false,
+        "vah264enc": false,
+        "vah264lpenc": false,
+        "vaapih264enc": false,
+        "nvh264enc": false,
+        "vp8enc": true,
+        "vp9enc": true,
+        "vavp9enc": false,
+        "av1enc": false,
+        "svtav1enc": false,
+        "rav1enc": false,
+        "mp4mux": true,
+        "webmmux": true,
+        "matroskamux": true,
+        "qtmux": true,
+        "opusenc": true,
+        "avenc_aac": false,
+        "fdkaacenc": false,
+        "pipewiresrc": true,
+        "pulsesrc": true,
+        "audiomixer": true,
+        "videorate": true,
+        "videoscale": true,
+        "videoconvert": true,
+        "glupload": true
+      }
+    },
+    "ffmpeg": {
+      "version": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "encoders": {
+        "libx264": true,
+        "libx265": true,
+        "h264_vaapi": true,
+        "h264_qsv": true,
+        "h264_nvenc": true,
+        "libvpx": true,
+        "libvpx-vp9": true,
+        "vp9_vaapi": true,
+        "libsvtav1": true,
+        "libaom-av1": true,
+        "av1_vaapi": true,
+        "libopus": true,
+        "aac": true
+      }
+    },
+    "gpu_screen_recorder": {
+      "version": "6.2.0",
+      "capture_options": [
+        "eDP-1|2880x1800",
+        "region",
+        "/dev/video0|1920x1080@30hz|mjpeg",
+        "/dev/video0|1920x1080@15hz|mjpeg",
+        "/dev/video0|1280x720@30hz|mjpeg",
+        "/dev/video0|1280x720@15hz|mjpeg",
+        "/dev/video0|800x800@30hz|mjpeg",
+        "/dev/video0|800x800@15hz|mjpeg",
+        "/dev/video0|960x540@30hz|mjpeg",
+        "/dev/video0|960x540@15hz|mjpeg",
+        "/dev/video0|640x480@30hz|yuyv",
+        "/dev/video0|640x480@30hz|mjpeg",
+        "/dev/video0|640x480@15hz|yuyv",
+        "/dev/video0|640x480@15hz|mjpeg",
+        "/dev/video0|640x360@30hz|yuyv",
+        "/dev/video0|640x360@30hz|mjpeg",
+        "/dev/video0|640x360@15hz|yuyv",
+        "/dev/video0|640x360@15hz|mjpeg",
+        "/dev/video0|320x240@30hz|mjpeg",
+        "/dev/video0|320x240@15hz|mjpeg",
+        "/dev/video0|320x180@30hz|mjpeg",
+        "/dev/video0|320x180@15hz|mjpeg",
+        "portal"
+      ],
+      "audio_devices": [
+        "default_output|Default output",
+        "default_input|Default input",
+        "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor|Monitor of Built-in Audio Analog Stereo",
+        "alsa_input.pci-0000_00_1f.3.analog-stereo|Built-in Audio Analog Stereo"
+      ],
+      "monitors": [
+        "eDP-1|2880x1800"
+      ],
+      "list_monitors_attempts": 1,
+      "kms_server_caps": "/usr/bin/gsr-kms-server cap_sys_admin=ep"
+    },
+    "tools": {
+      "ffmpeg": true,
+      "ffprobe": true,
+      "gpu-screen-recorder": true,
+      "wf-recorder": false,
+      "pactl": true,
+      "notify-send": true,
+      "hyprctl": true,
+      "foot": true,
+      "gst-launch-1.0": true,
+      "wpctl": true
+    },
+    "_seconds": 1.4
+  },
+  "t1": {
+    "monitor": "eDP-1",
+    "note": "'animated' = a noisy layer-shell surface over part of the screen so the encoder has work; 'static' = the idle desktop (encodes to almost nothing)",
+    "mp4_separate_tracks_animated": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input -a default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-sep.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.495,
+      "first_frame_wall_epoch_s": 1796655060.287965,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 19.7,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "stop_latency_s": 0.184,
+      "exit_code": null,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 5.211896,
+        "size_bytes": 4460302,
+        "bit_rate": 6846340.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 154,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 5.133333,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 5.205333,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": -55.8,
+            "max_volume_db": -43.0
+          },
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 5.184,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default output"
+            },
+            "mean_volume_db": -43.1,
+            "max_volume_db": -40.0
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-sep.mp4",
+      "launch_attempts": 1
+    },
+    "mp4_merged_track_animated": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-merged.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.51,
+      "first_frame_wall_epoch_s": 1796655068.226789,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 17.0,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "stop_latency_s": 0.143,
+      "exit_code": null,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 5.23323,
+        "size_bytes": 4433587,
+        "bit_rate": 6777591.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 155,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 5.166667,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 5.226667,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": -56.3,
+            "max_volume_db": -43.6
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-merged.mp4",
+      "launch_attempts": 1
+    },
+    "mp4_sigkill_animated": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-kill.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.533,
+      "first_frame_wall_epoch_s": 1796655074.752057,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 17.5,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "exit_code": null,
+      "kms_server_left_running": false,
+      "size_on_disk_after_kill_bytes": 3407960,
+      "stderr_problem_lines": [
+        "kms server error: failed to read all data in client request (error: Connection reset by peer), ignoring"
+      ],
+      "stderr_problem_line_count": 1,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 4.08123,
+        "size_bytes": 3407960,
+        "bit_rate": 6680260.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 61,
+            "measured_fps": 15.25,
+            "start_time": 0.0,
+            "duration": 4.0,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 4.074667,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": -56.0,
+            "max_volume_db": -45.5
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-kill.mp4",
+      "launch_attempts": 1
+    },
+    "mkv_sigkill_animated": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-killmkv.mkv",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.506,
+      "first_frame_wall_epoch_s": 1796655080.818626,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 13.5,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "exit_code": null,
+      "kms_server_left_running": false,
+      "size_on_disk_after_kill_bytes": 3145728,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": null,
+        "size_bytes": 3145728,
+        "bit_rate": null,
+        "format_tags": {
+          "GSR_QP": "35",
+          "GSR_BITRATE_MODE": "qp",
+          "ENCODER": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 112,
+            "measured_fps": null,
+            "start_time": 0.0,
+            "duration": null,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.007,
+            "duration": null,
+            "tags": {
+              "title": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.0,
+            "mean_volume_db": -55.9,
+            "max_volume_db": -43.2
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-killmkv.mkv",
+      "launch_attempts": 1
+    },
+    "mp4_sigkill_static": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-kill-static.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.452,
+      "first_frame_wall_epoch_s": 1796655087.274532,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 12.4,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "exit_code": null,
+      "kms_server_left_running": false,
+      "size_on_disk_after_kill_bytes": 262232,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 4.08123,
+        "size_bytes": 262232,
+        "bit_rate": 514025.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 34,
+            "measured_fps": 8.5,
+            "start_time": 0.0,
+            "duration": 4.0,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 4.074667,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": null,
+            "max_volume_db": null
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-kill-static.mp4",
+      "launch_attempts": 1
+    },
+    "mkv_sigkill_static": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-killmkv-static.mkv",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.447,
+      "first_frame_wall_epoch_s": 1796655093.211402,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 10.4,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "exit_code": null,
+      "kms_server_left_running": false,
+      "size_on_disk_after_kill_bytes": 262144,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": null,
+        "size_bytes": 262144,
+        "bit_rate": null,
+        "format_tags": {
+          "GSR_QP": "35",
+          "GSR_BITRATE_MODE": "qp",
+          "ENCODER": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 83,
+            "measured_fps": null,
+            "start_time": 0.0,
+            "duration": null,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.007,
+            "duration": null,
+            "tags": {
+              "title": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.0,
+            "mean_volume_db": -55.3,
+            "max_volume_db": -41.2
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-killmkv-static.mkv",
+      "launch_attempts": 1
+    },
+    "mp4_merged_static": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-static.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.459,
+      "first_frame_wall_epoch_s": 1796655099.384125,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 13.2,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "stop_latency_s": 0.164,
+      "exit_code": null,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 4.251896,
+        "size_bytes": 420825,
+        "bit_rate": 791787.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 125,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 4.166667,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 4.245333,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": -55.7,
+            "max_volume_db": -36.5
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-static.mp4",
+      "launch_attempts": 1
+    },
+    "mp4_video_only_static": {
+      "cmd": "gpu-screen-recorder -w eDP-1 -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -o $XDG_RUNTIME_DIR/reelbrief-spike/t1-video.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.442,
+      "first_frame_wall_epoch_s": 1796655104.714647,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 5.2,
+      "cpu_tree_comms": [
+        "gpu-screen-reco",
+        "gsr-kms-server"
+      ],
+      "stop_latency_s": 0.162,
+      "exit_code": null,
+      "stderr_problem_lines": [],
+      "stderr_problem_line_count": 0,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 4.166667,
+        "size_bytes": 324745,
+        "bit_rate": 623510.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 125,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 4.166667,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": []
+      },
+      "path": "/run/user/1000/reelbrief-spike/t1-video.mp4",
+      "launch_attempts": 1
+    },
+    "_seconds": 50.7
+  },
+  "t2": {
+    "first_run_with_picker": {
+      "cmd": "gpu-screen-recorder -w portal -restore-portal-session yes -portal-session-token-filepath $XDG_RUNTIME_DIR/reelbrief-spike/tokens/gsr_restore_token -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t2-first.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 7.925,
+      "first_frame_wall_epoch_s": 1796654880.930785,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 13.6,
+      "cpu_tree_comms": [
+        "gpu-screen-reco"
+      ],
+      "stop_latency_s": 0.103,
+      "exit_code": null,
+      "stderr_problem_lines": [
+        "gsr warning: gsr_dbus_screencast_select_sources: cursor mode metadata is not available, using cursor mode embedded instead"
+      ],
+      "stderr_problem_line_count": 1,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 5.23323,
+        "size_bytes": 481613,
+        "bit_rate": 736238.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 155,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 5.166667,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 5.226667,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": -52.8,
+            "max_volume_db": -28.9
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t2-first.mp4",
+      "launch_attempts": 1,
+      "token_file_exists_after": true,
+      "token_file_bytes": 22
+    },
+    "second_run_restore": {
+      "cmd": "gpu-screen-recorder -w portal -restore-portal-session yes -portal-session-token-filepath $XDG_RUNTIME_DIR/reelbrief-spike/tokens/gsr_restore_token -a default_input|default_output -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -ac aac -o $XDG_RUNTIME_DIR/reelbrief-spike/t2-second.mp4",
+      "launched_via": "systemd-run --user (parent has no_new_privs)",
+      "launch_to_first_frame_s": 0.563,
+      "first_frame_wall_epoch_s": 1796654887.390151,
+      "first_frame_ts_file": "ok",
+      "cpu_percent_of_one_core": 14.0,
+      "cpu_tree_comms": [
+        "gpu-screen-reco"
+      ],
+      "stop_latency_s": 0.102,
+      "exit_code": null,
+      "stderr_problem_lines": [
+        "gsr warning: gsr_dbus_screencast_select_sources: cursor mode metadata is not available, using cursor mode embedded instead"
+      ],
+      "stderr_problem_line_count": 1,
+      "file": {
+        "valid": true,
+        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_s": 5.23323,
+        "size_bytes": 467392,
+        "bit_rate": 714498.0,
+        "format_tags": {
+          "major_brand": "isom",
+          "minor_version": "512",
+          "compatible_brands": "isomiso6iso2avc1mp41",
+          "gsr_bitrate_mode": "qp",
+          "gsr_qp": "35",
+          "encoder": "Lavf63.16.100"
+        },
+        "video": [
+          {
+            "codec": "h264",
+            "profile": "High",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 155,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 5.166667,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "aac",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.006562,
+            "duration": 5.226667,
+            "tags": {
+              "language": "und",
+              "handler_name": "SoundHandler",
+              "name": "Devices: Default input, Default output"
+            },
+            "first_packet_pts_s": 0.006562,
+            "mean_volume_db": -55.8,
+            "max_volume_db": -41.1
+          }
+        ]
+      },
+      "path": "/run/user/1000/reelbrief-spike/t2-second.mp4",
+      "launch_attempts": 1,
+      "picker_process_seen": false,
+      "started_without_picker": true
+    },
+    "_seconds": 20.3
+  },
+  "t3": {
+    "audio_sources": {
+      "mic": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+      "system": "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+    },
+    "run1_native_30fps_picker": {
+      "session": {
+        "node_id": 92,
+        "stream_props": {
+          "pipewire-serial": 1131,
+          "source_type": 1,
+          "mapping_id": "eDP-1",
+          "size": [
+            2880,
+            1800
+          ],
+          "position": [
+            0,
+            0
+          ]
+        },
+        "token_used": false,
+        "token_returned": true,
+        "token_rotated": true,
+        "step_seconds": {
+          "CreateSession_s": 0.044,
+          "SelectSources_s": 25.246,
+          "Start_s": 0.044
+        },
+        "picker_process_seen": true,
+        "picker_first_seen_after_s": 0.064,
+        "total_open_s": 25.339,
+        "start_result_keys": [
+          "restore_token",
+          "source_type",
+          "streams"
+        ],
+        "cursor_mode_requested": "embedded",
+        "available_cursor_modes": 3
+      },
+      "pipeline": "webmmux name=mux ! filesink location=$XDG_RUNTIME_DIR/reelbrief-spike/t3-native1.webm pipewiresrc name=vsrc fd=<portal fd> path=<node id> do-timestamp=true keepalive-time=500 ! queue name=vq max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate=30/1 ! videoconvert ! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate=6000000 keyframe-max-dist=60 lag-in-frames=0 error-resilient=default ! queue ! mux. audiomixer name=mix ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc bitrate=96000 ! queue ! mux. pulsesrc name=asrc_mic device=alsa_input.pci-0000_00_1f.3.analog-stereo do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_mic ! mix. pulsesrc name=asrc_sys device=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_sys ! mix.",
+      "run": {
+        "set_playing_result": "async",
+        "error": null,
+        "first_video_latency_s": 0.185,
+        "cpu_percent_of_one_core_self": 155.1,
+        "source_fps_measured": 12.0,
+        "cpu_percent_other_procs": {
+          "Hyprland": 12.2,
+          "pipewire": 2.0,
+          "wireplumber": 0.0,
+          "xdph": 0.0,
+          "xdp": 0.0
+        },
+        "cpu_window_s": 4.49,
+        "eos_drain_s": 2.925,
+        "start_time": {
+          "pipeline_base_time_ns": 3767801030678,
+          "first_video_pts_ns": 116261898,
+          "first_video_capture_mono_ns": 3767917292576,
+          "first_video_capture_wall_epoch_s": 1796654918.900155,
+          "callback_wall_epoch_s": 1796654918.900301,
+          "buffer_age_at_first_callback_ms": 0.15,
+          "set_playing_wall_epoch_s": 1796654918.71548,
+          "first_asrc_mic_capture_wall_epoch_s": 1796654918.863893,
+          "first_asrc_mic_minus_first_video_ms": -36.26,
+          "first_asrc_sys_capture_wall_epoch_s": 1796654918.873893,
+          "first_asrc_sys_minus_first_video_ms": -26.26
+        },
+        "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+        "total_source_buffers": 79,
+        "source_buffers_per_second_after_first": [
+          13,
+          12,
+          12,
+          13,
+          9,
+          17,
+          2
+        ]
+      },
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": 6.2,
+        "size_bytes": 3146753,
+        "bit_rate": 4060326.0,
+        "format_tags": {
+          "encoder": "GStreamer matroskamux version 1.28.9",
+          "creation_time": "2026-12-07T14:48:38.900228Z"
+        },
+        "video": [
+          {
+            "codec": "vp8",
+            "profile": "0",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 186,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 6.2,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.0,
+            "duration": null,
+            "tags": {
+              "language": "eng",
+              "title": "Audio",
+              "BITSPS": "96000"
+            },
+            "first_packet_pts_s": -0.007,
+            "mean_volume_db": -27.4,
+            "max_volume_db": -1.2
+          }
+        ]
+      },
+      "start_time_in_file": {
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0
+      }
+    },
+    "token_file_after_run1": {
+      "exists": true,
+      "bytes": 22
+    },
+    "run2_native_30fps_token": {
+      "session": {
+        "node_id": 92,
+        "stream_props": {
+          "pipewire-serial": 1153,
+          "source_type": 1,
+          "mapping_id": "eDP-1",
+          "size": [
+            2880,
+            1800
+          ],
+          "position": [
+            0,
+            0
+          ]
+        },
+        "token_used": true,
+        "token_returned": true,
+        "token_rotated": false,
+        "step_seconds": {
+          "CreateSession_s": 0.083,
+          "SelectSources_s": 0.128,
+          "Start_s": 0.076
+        },
+        "picker_process_seen": false,
+        "picker_first_seen_after_s": null,
+        "total_open_s": 0.293,
+        "start_result_keys": [
+          "restore_token",
+          "source_type",
+          "streams"
+        ],
+        "cursor_mode_requested": "embedded",
+        "available_cursor_modes": 3
+      },
+      "pipeline": "webmmux name=mux ! filesink location=$XDG_RUNTIME_DIR/reelbrief-spike/t3-native2.webm pipewiresrc name=vsrc fd=<portal fd> path=<node id> do-timestamp=true keepalive-time=500 ! queue name=vq max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate=30/1 ! videoconvert ! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate=6000000 keyframe-max-dist=60 lag-in-frames=0 error-resilient=default ! queue ! mux. audiomixer name=mix ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc bitrate=96000 ! queue ! mux. pulsesrc name=asrc_mic device=alsa_input.pci-0000_00_1f.3.analog-stereo do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_mic ! mix. pulsesrc name=asrc_sys device=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_sys ! mix.",
+      "run": {
+        "set_playing_result": "async",
+        "error": null,
+        "first_video_latency_s": 0.183,
+        "cpu_percent_of_one_core_self": 158.0,
+        "source_fps_measured": 16.7,
+        "cpu_percent_other_procs": {
+          "Hyprland": 12.7,
+          "pipewire": 1.8,
+          "wireplumber": 0.0,
+          "xdph": 0.0,
+          "xdp": 0.0
+        },
+        "cpu_window_s": 4.5,
+        "eos_drain_s": 2.805,
+        "start_time": {
+          "pipeline_base_time_ns": 3778754084681,
+          "first_video_pts_ns": 102226457,
+          "first_video_capture_mono_ns": 3778856311138,
+          "first_video_capture_wall_epoch_s": 1796654929.839172,
+          "callback_wall_epoch_s": 1796654929.839345,
+          "buffer_age_at_first_callback_ms": 0.17,
+          "set_playing_wall_epoch_s": 1796654929.656781,
+          "first_asrc_mic_capture_wall_epoch_s": 1796654929.786945,
+          "first_asrc_mic_minus_first_video_ms": -52.23,
+          "first_asrc_sys_capture_wall_epoch_s": 1796654929.786945,
+          "first_asrc_sys_minus_first_video_ms": -52.23
+        },
+        "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+        "total_source_buffers": 104,
+        "source_buffers_per_second_after_first": [
+          15,
+          18,
+          17,
+          15,
+          15,
+          21,
+          2
+        ]
+      },
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": 6.233333,
+        "size_bytes": 3146583,
+        "bit_rate": 4038395.0,
+        "format_tags": {
+          "encoder": "GStreamer matroskamux version 1.28.9",
+          "creation_time": "2026-12-07T14:48:49.839214Z"
+        },
+        "video": [
+          {
+            "codec": "vp8",
+            "profile": "0",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 187,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 6.233333,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.0,
+            "duration": null,
+            "tags": {
+              "language": "eng",
+              "title": "Audio",
+              "BITSPS": "96000"
+            },
+            "first_packet_pts_s": -0.007,
+            "mean_volume_db": -55.1,
+            "max_volume_db": -38.2
+          }
+        ]
+      },
+      "start_time_in_file": {
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0
+      }
+    },
+    "run3_1920w_30fps_token": {
+      "session": {
+        "node_id": 92,
+        "stream_props": {
+          "pipewire-serial": 1175,
+          "source_type": 1,
+          "mapping_id": "eDP-1",
+          "size": [
+            2880,
+            1800
+          ],
+          "position": [
+            0,
+            0
+          ]
+        },
+        "token_used": true,
+        "token_returned": true,
+        "token_rotated": false,
+        "step_seconds": {
+          "CreateSession_s": 0.074,
+          "SelectSources_s": 0.08,
+          "Start_s": 0.078
+        },
+        "picker_process_seen": false,
+        "picker_first_seen_after_s": null,
+        "total_open_s": 0.238,
+        "start_result_keys": [
+          "restore_token",
+          "source_type",
+          "streams"
+        ],
+        "cursor_mode_requested": "embedded",
+        "available_cursor_modes": 3
+      },
+      "pipeline": "webmmux name=mux ! filesink location=$XDG_RUNTIME_DIR/reelbrief-spike/t3-s1920-30.webm pipewiresrc name=vsrc fd=<portal fd> path=<node id> do-timestamp=true keepalive-time=500 ! queue name=vq max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate=30/1 ! videoscale ! video/x-raw,width=1920,height=1200 ! videoconvert ! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate=4000000 keyframe-max-dist=60 lag-in-frames=0 error-resilient=default ! queue ! mux. audiomixer name=mix ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc bitrate=96000 ! queue ! mux. pulsesrc name=asrc_mic device=alsa_input.pci-0000_00_1f.3.analog-stereo do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_mic ! mix. pulsesrc name=asrc_sys device=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_sys ! mix.",
+      "run": {
+        "set_playing_result": "async",
+        "error": null,
+        "first_video_latency_s": 0.201,
+        "cpu_percent_of_one_core_self": 136.1,
+        "source_fps_measured": 24.9,
+        "cpu_percent_other_procs": {
+          "Hyprland": 16.9,
+          "pipewire": 1.8,
+          "wireplumber": 0.0,
+          "xdph": 0.0,
+          "xdp": 0.0
+        },
+        "cpu_window_s": 4.5,
+        "eos_drain_s": 2.0,
+        "start_time": {
+          "pipeline_base_time_ns": 3788579688762,
+          "first_video_pts_ns": 70948616,
+          "first_video_capture_mono_ns": 3788650637378,
+          "first_video_capture_wall_epoch_s": 1796654939.633498,
+          "callback_wall_epoch_s": 1796654939.633663,
+          "buffer_age_at_first_callback_ms": 0.17,
+          "set_playing_wall_epoch_s": 1796654939.433055,
+          "first_asrc_mic_capture_wall_epoch_s": 1796654939.602549,
+          "first_asrc_mic_minus_first_video_ms": -30.95,
+          "first_asrc_sys_capture_wall_epoch_s": 1796654939.612549,
+          "first_asrc_sys_minus_first_video_ms": -20.95
+        },
+        "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+        "total_source_buffers": 153,
+        "source_buffers_per_second_after_first": [
+          25,
+          25,
+          24,
+          25,
+          24,
+          28,
+          1
+        ]
+      },
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": 6.133333,
+        "size_bytes": 1614941,
+        "bit_rate": 2106444.0,
+        "format_tags": {
+          "encoder": "GStreamer matroskamux version 1.28.9",
+          "creation_time": "2026-12-07T14:48:59.603402Z"
+        },
+        "video": [
+          {
+            "codec": "vp8",
+            "profile": "0",
+            "pix_fmt": "yuv420p",
+            "width": 1920,
+            "height": 1200,
+            "avg_frame_rate": "30/1",
+            "r_frame_rate": "30/1",
+            "packets": 184,
+            "measured_fps": 30.0,
+            "start_time": 0.0,
+            "duration": 6.133333,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.0,
+            "duration": null,
+            "tags": {
+              "language": "eng",
+              "title": "Audio",
+              "BITSPS": "96000"
+            },
+            "first_packet_pts_s": -0.007,
+            "mean_volume_db": -54.3,
+            "max_volume_db": -40.6
+          }
+        ]
+      },
+      "start_time_in_file": {
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0
+      }
+    },
+    "run4_1920w_15fps_token": {
+      "session": {
+        "node_id": 92,
+        "stream_props": {
+          "pipewire-serial": 1197,
+          "source_type": 1,
+          "mapping_id": "eDP-1",
+          "size": [
+            2880,
+            1800
+          ],
+          "position": [
+            0,
+            0
+          ]
+        },
+        "token_used": true,
+        "token_returned": true,
+        "token_rotated": false,
+        "step_seconds": {
+          "CreateSession_s": 0.073,
+          "SelectSources_s": 0.073,
+          "Start_s": 0.069
+        },
+        "picker_process_seen": false,
+        "picker_first_seen_after_s": null,
+        "total_open_s": 0.219,
+        "start_result_keys": [
+          "restore_token",
+          "source_type",
+          "streams"
+        ],
+        "cursor_mode_requested": "embedded",
+        "available_cursor_modes": 3
+      },
+      "pipeline": "webmmux name=mux ! filesink location=$XDG_RUNTIME_DIR/reelbrief-spike/t3-s1920-15.webm pipewiresrc name=vsrc fd=<portal fd> path=<node id> do-timestamp=true keepalive-time=500 ! queue name=vq max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate=15/1 ! videoscale ! video/x-raw,width=1920,height=1200 ! videoconvert ! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate=3000000 keyframe-max-dist=30 lag-in-frames=0 error-resilient=default ! queue ! mux. audiomixer name=mix ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc bitrate=96000 ! queue ! mux. pulsesrc name=asrc_mic device=alsa_input.pci-0000_00_1f.3.analog-stereo do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_mic ! mix. pulsesrc name=asrc_sys device=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_sys ! mix.",
+      "run": {
+        "set_playing_result": "async",
+        "error": null,
+        "first_video_latency_s": 0.209,
+        "cpu_percent_of_one_core_self": 106.6,
+        "source_fps_measured": 30.5,
+        "cpu_percent_other_procs": {
+          "Hyprland": 16.9,
+          "pipewire": 1.8,
+          "wireplumber": 0.0,
+          "xdph": 0.0,
+          "xdp": 0.0
+        },
+        "cpu_window_s": 4.49,
+        "eos_drain_s": 0.128,
+        "start_time": {
+          "pipeline_base_time_ns": 3797513052035,
+          "first_video_pts_ns": 70266424,
+          "first_video_capture_mono_ns": 3797583318459,
+          "first_video_capture_wall_epoch_s": 1796654948.566179,
+          "callback_wall_epoch_s": 1796654948.56635,
+          "buffer_age_at_first_callback_ms": 0.17,
+          "set_playing_wall_epoch_s": 1796654948.357486,
+          "first_asrc_mic_capture_wall_epoch_s": 1796654948.545912,
+          "first_asrc_mic_minus_first_video_ms": -20.27,
+          "first_asrc_sys_capture_wall_epoch_s": 1796654948.545912,
+          "first_asrc_sys_minus_first_video_ms": -20.27
+        },
+        "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+        "total_source_buffers": 182,
+        "source_buffers_per_second_after_first": [
+          28,
+          29,
+          30,
+          31,
+          30,
+          31,
+          2
+        ]
+      },
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": 6.2,
+        "size_bytes": 1436720,
+        "bit_rate": 1853832.0,
+        "format_tags": {
+          "encoder": "GStreamer matroskamux version 1.28.9",
+          "creation_time": "2026-12-07T14:49:08.536718Z"
+        },
+        "video": [
+          {
+            "codec": "vp8",
+            "profile": "0",
+            "pix_fmt": "yuv420p",
+            "width": 1920,
+            "height": 1200,
+            "avg_frame_rate": "15/1",
+            "r_frame_rate": "15/1",
+            "packets": 93,
+            "measured_fps": 15.0,
+            "start_time": 0.0,
+            "duration": 6.2,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.0,
+            "duration": null,
+            "tags": {
+              "language": "eng",
+              "title": "Audio",
+              "BITSPS": "96000"
+            },
+            "first_packet_pts_s": -0.007,
+            "mean_volume_db": -52.6,
+            "max_volume_db": -39.3
+          }
+        ]
+      },
+      "start_time_in_file": {
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0
+      }
+    },
+    "run5_native_15fps_token": {
+      "session": {
+        "node_id": 92,
+        "stream_props": {
+          "pipewire-serial": 1219,
+          "source_type": 1,
+          "mapping_id": "eDP-1",
+          "size": [
+            2880,
+            1800
+          ],
+          "position": [
+            0,
+            0
+          ]
+        },
+        "token_used": true,
+        "token_returned": true,
+        "token_rotated": false,
+        "step_seconds": {
+          "CreateSession_s": 0.078,
+          "SelectSources_s": 0.077,
+          "Start_s": 0.07
+        },
+        "picker_process_seen": false,
+        "picker_first_seen_after_s": null,
+        "total_open_s": 0.231,
+        "start_result_keys": [
+          "restore_token",
+          "source_type",
+          "streams"
+        ],
+        "cursor_mode_requested": "embedded",
+        "available_cursor_modes": 3
+      },
+      "pipeline": "webmmux name=mux ! filesink location=$XDG_RUNTIME_DIR/reelbrief-spike/t3-native-15.webm pipewiresrc name=vsrc fd=<portal fd> path=<node id> do-timestamp=true keepalive-time=500 ! queue name=vq max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate=15/1 ! videoconvert ! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate=4000000 keyframe-max-dist=30 lag-in-frames=0 error-resilient=default ! queue ! mux. audiomixer name=mix ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc bitrate=96000 ! queue ! mux. pulsesrc name=asrc_mic device=alsa_input.pci-0000_00_1f.3.analog-stereo do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_mic ! mix. pulsesrc name=asrc_sys device=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_sys ! mix.",
+      "run": {
+        "set_playing_result": "async",
+        "error": null,
+        "first_video_latency_s": 0.168,
+        "cpu_percent_of_one_core_self": 140.6,
+        "source_fps_measured": 20.7,
+        "cpu_percent_other_procs": {
+          "Hyprland": 15.6,
+          "pipewire": 2.0,
+          "wireplumber": 0.0,
+          "xdph": 0.0,
+          "xdp": 0.0
+        },
+        "cpu_window_s": 4.49,
+        "eos_drain_s": 0.243,
+        "start_time": {
+          "pipeline_base_time_ns": 3804530587073,
+          "first_video_pts_ns": 97387436,
+          "first_video_capture_mono_ns": 3804627974509,
+          "first_video_capture_wall_epoch_s": 1796654955.610835,
+          "callback_wall_epoch_s": 1796654955.610986,
+          "buffer_age_at_first_callback_ms": 0.15,
+          "set_playing_wall_epoch_s": 1796654955.443063,
+          "first_asrc_mic_capture_wall_epoch_s": 1796654955.553447,
+          "first_asrc_mic_minus_first_video_ms": -57.39,
+          "first_asrc_sys_capture_wall_epoch_s": 1796654955.563447,
+          "first_asrc_sys_minus_first_video_ms": -47.39
+        },
+        "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+        "total_source_buffers": 124,
+        "source_buffers_per_second_after_first": [
+          17,
+          22,
+          20,
+          19,
+          23,
+          20,
+          2
+        ]
+      },
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": 6.333333,
+        "size_bytes": 2594158,
+        "bit_rate": 3276831.0,
+        "format_tags": {
+          "encoder": "GStreamer matroskamux version 1.28.9",
+          "creation_time": "2026-12-07T14:49:15.610929Z"
+        },
+        "video": [
+          {
+            "codec": "vp8",
+            "profile": "0",
+            "pix_fmt": "yuv420p",
+            "width": 2880,
+            "height": 1800,
+            "avg_frame_rate": "15/1",
+            "r_frame_rate": "15/1",
+            "packets": 95,
+            "measured_fps": 15.0,
+            "start_time": 0.0,
+            "duration": 6.333333,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.0,
+            "duration": null,
+            "tags": {
+              "language": "eng",
+              "title": "Audio",
+              "BITSPS": "96000"
+            },
+            "first_packet_pts_s": -0.007,
+            "mean_volume_db": -55.8,
+            "max_volume_db": -44.0
+          }
+        ]
+      },
+      "start_time_in_file": {
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0
+      }
+    },
+    "run6_vp9_1920w_15fps_token": {
+      "session": {
+        "node_id": 92,
+        "stream_props": {
+          "pipewire-serial": 1241,
+          "source_type": 1,
+          "mapping_id": "eDP-1",
+          "size": [
+            2880,
+            1800
+          ],
+          "position": [
+            0,
+            0
+          ]
+        },
+        "token_used": true,
+        "token_returned": true,
+        "token_rotated": false,
+        "step_seconds": {
+          "CreateSession_s": 0.076,
+          "SelectSources_s": 0.075,
+          "Start_s": 0.07
+        },
+        "picker_process_seen": false,
+        "picker_first_seen_after_s": null,
+        "total_open_s": 0.227,
+        "start_result_keys": [
+          "restore_token",
+          "source_type",
+          "streams"
+        ],
+        "cursor_mode_requested": "embedded",
+        "available_cursor_modes": 3
+      },
+      "pipeline": "webmmux name=mux ! filesink location=$XDG_RUNTIME_DIR/reelbrief-spike/t3-vp9.webm pipewiresrc name=vsrc fd=<portal fd> path=<node id> do-timestamp=true keepalive-time=500 ! queue name=vq max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate=15/1 ! videoscale ! video/x-raw,width=1920,height=1200 ! videoconvert ! video/x-raw,format=I420 ! vp9enc deadline=1 cpu-used=8 threads=4 end-usage=cbr row-mt=true target-bitrate=3000000 keyframe-max-dist=30 lag-in-frames=0 ! queue ! mux. audiomixer name=mix ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc bitrate=96000 ! queue ! mux. pulsesrc name=asrc_mic device=alsa_input.pci-0000_00_1f.3.analog-stereo do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_mic ! mix. pulsesrc name=asrc_sys device=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor do-timestamp=true ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! queue name=aq_asrc_sys ! mix.",
+      "run": {
+        "set_playing_result": "async",
+        "error": null,
+        "first_video_latency_s": 0.244,
+        "cpu_percent_of_one_core_self": 99.7,
+        "source_fps_measured": 30.2,
+        "cpu_percent_other_procs": {
+          "Hyprland": 16.7,
+          "pipewire": 2.0,
+          "wireplumber": 0.0,
+          "xdph": 0.0,
+          "xdp": 0.0
+        },
+        "cpu_window_s": 4.5,
+        "eos_drain_s": 0.131,
+        "start_time": {
+          "pipeline_base_time_ns": 3811789821267,
+          "first_video_pts_ns": 90287171,
+          "first_video_capture_mono_ns": 3811880108438,
+          "first_video_capture_wall_epoch_s": 1796654962.862969,
+          "callback_wall_epoch_s": 1796654962.863128,
+          "buffer_age_at_first_callback_ms": 0.16,
+          "set_playing_wall_epoch_s": 1796654962.619213,
+          "first_asrc_mic_capture_wall_epoch_s": 1796654962.822681,
+          "first_asrc_mic_minus_first_video_ms": -40.29,
+          "first_asrc_sys_capture_wall_epoch_s": 1796654962.832681,
+          "first_asrc_sys_minus_first_video_ms": -30.29
+        },
+        "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+        "total_source_buffers": 179,
+        "source_buffers_per_second_after_first": [
+          26,
+          30,
+          31,
+          30,
+          30,
+          30,
+          1
+        ]
+      },
+      "file": {
+        "valid": true,
+        "format": "matroska,webm",
+        "duration_s": 6.266666,
+        "size_bytes": 1852968,
+        "bit_rate": 2365491.0,
+        "format_tags": {
+          "encoder": "GStreamer matroskamux version 1.28.9",
+          "creation_time": "2026-12-07T14:49:22.863116Z"
+        },
+        "video": [
+          {
+            "codec": "vp9",
+            "profile": "Profile 0",
+            "pix_fmt": "yuv420p",
+            "width": 1920,
+            "height": 1200,
+            "avg_frame_rate": "15/1",
+            "r_frame_rate": "15/1",
+            "packets": 94,
+            "measured_fps": 15.0,
+            "start_time": 0.0,
+            "duration": 6.266666,
+            "first_packet_pts_s": 0.0
+          }
+        ],
+        "audio": [
+          {
+            "codec": "opus",
+            "channels": 2,
+            "sample_rate": "48000",
+            "start_time": 0.0,
+            "duration": null,
+            "tags": {
+              "language": "eng",
+              "title": "Audio",
+              "BITSPS": "96000"
+            },
+            "first_packet_pts_s": -0.007,
+            "mean_volume_db": -55.8,
+            "max_volume_db": -42.2
+          }
+        ]
+      },
+      "start_time_in_file": {
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0
+      }
+    },
+    "_seconds": 76.4
+  },
+  "t4": {
+    "monitor": {
+      "name": "eDP-1",
+      "width": 2880,
+      "height": 1800,
+      "scale": 1.6,
+      "x": 0,
+      "y": 0,
+      "refresh": 60.0,
+      "focused": true
+    },
+    "hyprland": "Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).",
+    "lua_rule_syntax": {
+      "layer": "hl.layer_rule({ name = \"reelbrief-spike-nss\", match = { namespace = \"reelbrief-spike-pill\" }, no_screen_share = true })",
+      "window": "hl.window_rule({ name = \"reelbrief-spike-nss\", match = { class = \"dev.reelbrief.spike.pill\" }, no_screen_share = true })",
+      "window_set_prop": "hl.dispatch(hl.dsp.window.set_prop({ window = \"address:<addr>\", prop = \"no_screen_share\", value = \"1\" }))   (value must be a string; boolean true is rejected)",
+      "run_with": "hyprctl eval '<lua>'  (runtime only; disable again with { name = ..., enabled = false })"
+    },
+    "layer": {
+      "method": "rule",
+      "geometry_logical": {
+        "x": 740,
+        "y": 869,
+        "w": 320,
+        "h": 96,
+        "monitor": "eDP-1",
+        "address": "0x55be055d90b0"
+      },
+      "rule_applied_via": "hyprctl eval hl.layer_rule",
+      "kms_clip": {
+        "cmd": "gpu-screen-recorder -w eDP-1 -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -o $XDG_RUNTIME_DIR/reelbrief-spike/t4-kms-layer.mp4",
+        "launch_to_first_frame_s": 0.462,
+        "error": null
+      },
+      "kms": {
+        "video_size": [
+          2880,
+          1800
+        ],
+        "crop_filter": "crop=500:142:1190:1396",
+        "before_rule": {
+          "magenta_fraction": 0.915,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            253,
+            20,
+            251
+          ],
+          "t": 1.0,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-layer-kms-before_rule.png"
+        },
+        "after_rule": {
+          "magenta_fraction": 0.91,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            253,
+            21,
+            251
+          ],
+          "t": 4.8,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-layer-kms-after_rule.png"
+        },
+        "rule_reply": "ok",
+        "rule_applied_after_launch_s": 3.03
+      },
+      "portal": {
+        "picker_needed": false,
+        "session": {
+          "node_id": 92,
+          "stream_props": {
+            "pipewire-serial": 1263,
+            "source_type": 1,
+            "mapping_id": "eDP-1",
+            "size": [
+              2880,
+              1800
+            ],
+            "position": [
+              0,
+              0
+            ]
+          },
+          "token_used": true,
+          "token_returned": true,
+          "token_rotated": false,
+          "step_seconds": {
+            "CreateSession_s": 0.084,
+            "SelectSources_s": 0.117,
+            "Start_s": 0.082
+          },
+          "picker_process_seen": false,
+          "picker_first_seen_after_s": null,
+          "total_open_s": 0.29,
+          "start_result_keys": [
+            "restore_token",
+            "source_type",
+            "streams"
+          ],
+          "cursor_mode_requested": "embedded",
+          "available_cursor_modes": 3
+        },
+        "rule_reply": "ok",
+        "rule_applied_s": 2.5,
+        "run": {
+          "set_playing_result": "async",
+          "error": null,
+          "first_video_latency_s": 0.163,
+          "cpu_percent_of_one_core_self": 125.1,
+          "source_fps_measured": 20.4,
+          "cpu_percent_other_procs": {
+            "Hyprland": 16.7,
+            "pipewire": 0.0,
+            "wireplumber": 0.0,
+            "xdph": 0.0,
+            "xdp": 0.0
+          },
+          "cpu_window_s": 4.5,
+          "eos_drain_s": 0.241,
+          "start_time": {
+            "pipeline_base_time_ns": 3829587092551,
+            "first_video_pts_ns": 97307370,
+            "first_video_capture_mono_ns": 3829684399921,
+            "first_video_capture_wall_epoch_s": 1796654980.66726,
+            "callback_wall_epoch_s": 1796654980.66746,
+            "buffer_age_at_first_callback_ms": 0.2,
+            "set_playing_wall_epoch_s": 1796654980.50421
+          },
+          "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+          "total_source_buffers": 120,
+          "source_buffers_per_second_after_first": [
+            16,
+            21,
+            20,
+            21,
+            21,
+            17,
+            3
+          ]
+        },
+        "file": {
+          "valid": true,
+          "duration_s": 6.266666,
+          "video": [
+            {
+              "codec": "vp8",
+              "profile": "0",
+              "pix_fmt": "yuv420p",
+              "width": 2880,
+              "height": 1800,
+              "avg_frame_rate": "15/1",
+              "r_frame_rate": "15/1",
+              "packets": 94,
+              "measured_fps": 15.0,
+              "start_time": 0.0,
+              "duration": 6.266666,
+              "first_packet_pts_s": 0.0
+            }
+          ]
+        },
+        "crop_filter": "crop=500:142:1190:1396",
+        "before_rule": {
+          "magenta_fraction": 0.91,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            234,
+            20,
+            242
+          ],
+          "t": 1.0,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-layer-portal-before_rule.png"
+        },
+        "after_rule": {
+          "magenta_fraction": 0.0,
+          "black_fraction": 1.0,
+          "mean_rgb": [
+            0,
+            0,
+            0
+          ],
+          "t": 4.8,
+          "class": "black",
+          "image": "spikes/linux-recorder/results/pill-layer-portal-after_rule.png"
+        }
+      }
+    },
+    "window": {
+      "method": "rule",
+      "geometry_logical": {
+        "x": 600,
+        "y": 600,
+        "w": 320,
+        "h": 96,
+        "monitor": 0,
+        "address": "0x55be055d9b80",
+        "floating": true
+      },
+      "rule_applied_via": "hyprctl eval hl.window_rule",
+      "kms_clip": {
+        "cmd": "gpu-screen-recorder -w eDP-1 -f 30 -k h264 -fm cfr -q medium -write-first-frame-ts yes -o $XDG_RUNTIME_DIR/reelbrief-spike/t4-kms-window.mp4",
+        "launch_to_first_frame_s": 0.474,
+        "error": null
+      },
+      "kms": {
+        "video_size": [
+          2880,
+          1800
+        ],
+        "crop_filter": "crop=500:142:966:966",
+        "before_rule": {
+          "magenta_fraction": 0.914,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            252,
+            20,
+            250
+          ],
+          "t": 1.0,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-window-kms-before_rule.png"
+        },
+        "after_rule": {
+          "magenta_fraction": 0.918,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            252,
+            19,
+            250
+          ],
+          "t": 4.8,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-window-kms-after_rule.png"
+        },
+        "rule_reply": "ok",
+        "rule_applied_after_launch_s": 3.04
+      },
+      "portal": {
+        "picker_needed": false,
+        "session": {
+          "node_id": 92,
+          "stream_props": {
+            "pipewire-serial": 1269,
+            "source_type": 1,
+            "mapping_id": "eDP-1",
+            "size": [
+              2880,
+              1800
+            ],
+            "position": [
+              0,
+              0
+            ]
+          },
+          "token_used": true,
+          "token_returned": true,
+          "token_rotated": false,
+          "step_seconds": {
+            "CreateSession_s": 0.083,
+            "SelectSources_s": 0.112,
+            "Start_s": 0.074
+          },
+          "picker_process_seen": false,
+          "picker_first_seen_after_s": null,
+          "total_open_s": 0.274,
+          "start_result_keys": [
+            "restore_token",
+            "source_type",
+            "streams"
+          ],
+          "cursor_mode_requested": "embedded",
+          "available_cursor_modes": 3
+        },
+        "rule_reply": "ok",
+        "rule_applied_s": 2.5,
+        "run": {
+          "set_playing_result": "async",
+          "error": null,
+          "first_video_latency_s": 0.154,
+          "cpu_percent_of_one_core_self": 127.1,
+          "source_fps_measured": 20.9,
+          "cpu_percent_other_procs": {
+            "Hyprland": 18.6,
+            "pipewire": 0.0,
+            "wireplumber": 0.0,
+            "xdph": 0.0,
+            "xdp": 0.0
+          },
+          "cpu_window_s": 4.51,
+          "eos_drain_s": 0.184,
+          "start_time": {
+            "pipeline_base_time_ns": 3848084134162,
+            "first_video_pts_ns": 89053150,
+            "first_video_capture_mono_ns": 3848173187312,
+            "first_video_capture_wall_epoch_s": 1796654999.156048,
+            "callback_wall_epoch_s": 1796654999.156246,
+            "buffer_age_at_first_callback_ms": 0.2,
+            "set_playing_wall_epoch_s": 1796654999.002015
+          },
+          "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+          "total_source_buffers": 125,
+          "source_buffers_per_second_after_first": [
+            18,
+            20,
+            21,
+            22,
+            21,
+            20,
+            2
+          ]
+        },
+        "file": {
+          "valid": true,
+          "duration_s": 6.266666,
+          "video": [
+            {
+              "codec": "vp8",
+              "profile": "0",
+              "pix_fmt": "yuv420p",
+              "width": 2880,
+              "height": 1800,
+              "avg_frame_rate": "15/1",
+              "r_frame_rate": "15/1",
+              "packets": 94,
+              "measured_fps": 15.0,
+              "start_time": 0.0,
+              "duration": 6.266666,
+              "first_packet_pts_s": 0.0
+            }
+          ]
+        },
+        "crop_filter": "crop=500:142:966:966",
+        "before_rule": {
+          "magenta_fraction": 0.91,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            234,
+            20,
+            243
+          ],
+          "t": 1.0,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-window-portal-before_rule.png"
+        },
+        "after_rule": {
+          "magenta_fraction": 0.0,
+          "black_fraction": 1.0,
+          "mean_rgb": [
+            0,
+            0,
+            0
+          ],
+          "t": 4.8,
+          "class": "black",
+          "image": "spikes/linux-recorder/results/pill-window-portal-after_rule.png"
+        }
+      }
+    },
+    "window_set_prop": {
+      "method": "set_prop",
+      "geometry_logical": {
+        "x": 600,
+        "y": 600,
+        "w": 320,
+        "h": 96,
+        "monitor": 0,
+        "address": "0x55be055d9b80",
+        "floating": true
+      },
+      "rule_applied_via": "hyprctl eval set_prop",
+      "portal": {
+        "picker_needed": false,
+        "session": {
+          "node_id": 92,
+          "stream_props": {
+            "pipewire-serial": 1275,
+            "source_type": 1,
+            "mapping_id": "eDP-1",
+            "size": [
+              2880,
+              1800
+            ],
+            "position": [
+              0,
+              0
+            ]
+          },
+          "token_used": true,
+          "token_returned": true,
+          "token_rotated": false,
+          "step_seconds": {
+            "CreateSession_s": 0.081,
+            "SelectSources_s": 0.115,
+            "Start_s": 0.077
+          },
+          "picker_process_seen": false,
+          "picker_first_seen_after_s": null,
+          "total_open_s": 0.28,
+          "start_result_keys": [
+            "restore_token",
+            "source_type",
+            "streams"
+          ],
+          "cursor_mode_requested": "embedded",
+          "available_cursor_modes": 3
+        },
+        "rule_reply": "ok",
+        "rule_applied_s": 2.5,
+        "run": {
+          "set_playing_result": "async",
+          "error": null,
+          "first_video_latency_s": 0.145,
+          "cpu_percent_of_one_core_self": 137.9,
+          "source_fps_measured": 20.7,
+          "cpu_percent_other_procs": {
+            "Hyprland": 18.4,
+            "pipewire": 0.0,
+            "wireplumber": 0.0,
+            "xdph": 0.0,
+            "xdp": 0.0
+          },
+          "cpu_window_s": 4.5,
+          "eos_drain_s": 0.246,
+          "start_time": {
+            "pipeline_base_time_ns": 3857921320139,
+            "first_video_pts_ns": 86666458,
+            "first_video_capture_mono_ns": 3858007986597,
+            "first_video_capture_wall_epoch_s": 1796655008.990847,
+            "callback_wall_epoch_s": 1796655008.990986,
+            "buffer_age_at_first_callback_ms": 0.14,
+            "set_playing_wall_epoch_s": 1796655008.846475
+          },
+          "video_caps": "video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)2880, height=(int)1800, framerate=(fraction)0/1, max-framerate=(fraction)120/1",
+          "total_source_buffers": 125,
+          "source_buffers_per_second_after_first": [
+            18,
+            20,
+            20,
+            22,
+            21,
+            21,
+            2
+          ]
+        },
+        "file": {
+          "valid": true,
+          "duration_s": 6.266666,
+          "video": [
+            {
+              "codec": "vp8",
+              "profile": "0",
+              "pix_fmt": "yuv420p",
+              "width": 2880,
+              "height": 1800,
+              "avg_frame_rate": "15/1",
+              "r_frame_rate": "15/1",
+              "packets": 94,
+              "measured_fps": 15.0,
+              "start_time": 0.0,
+              "duration": 6.266666,
+              "first_packet_pts_s": 0.0
+            }
+          ]
+        },
+        "crop_filter": "crop=500:142:966:966",
+        "before_rule": {
+          "magenta_fraction": 0.918,
+          "black_fraction": 0.0,
+          "mean_rgb": [
+            234,
+            18,
+            242
+          ],
+          "t": 1.0,
+          "class": "visible",
+          "image": "spikes/linux-recorder/results/pill-window_set_prop-portal-before_rule.png"
+        },
+        "after_rule": {
+          "magenta_fraction": 0.0,
+          "black_fraction": 1.0,
+          "mean_rgb": [
+            0,
+            0,
+            0
+          ],
+          "t": 4.8,
+          "class": "black",
+          "image": "spikes/linux-recorder/results/pill-window_set_prop-portal-after_rule.png"
+        }
+      }
+    },
+    "_seconds": 47.1
+  },
+  "t5": {
+    "plain_process_no_registry": {
+      "error": "Error: g-io-error-quark: GDBus.Error:org.freedesktop.portal.Error.NotAllowed: An app id is required (36)"
+    },
+    "host_registry_Register": {
+      "registered_app_id": "dev.reelbrief.spike",
+      "globalshortcuts_version": 1,
+      "create_session": {
+        "response": 0,
+        "results": {
+          "session_handle": "/org/freedesktop/portal/desktop/session/1_354/gs9bc85cc0"
+        }
+      },
+      "session_handle": "/org/freedesktop/portal/desktop/session/1_354/gs9bc85cc0",
+      "bind_shortcuts": {
+        "response": 0,
+        "seconds": 0.044,
+        "results": {
+          "shortcuts": [
+            [
+              "toggle",
+              {
+                "trigger_description": "",
+                "description": "ReelBrief: start/stop recording"
+              }
+            ],
+            [
+              "flag",
+              {
+                "trigger_description": "",
+                "description": "ReelBrief: drop a flag at this moment"
+              }
+            ]
+          ]
+        }
+      },
+      "list_shortcuts": {
+        "shortcuts": []
+      },
+      "hyprctl_globalshortcuts_lines": [
+        "dev.reelbrief.spike:toggle -> ReelBrief: start/stop recording",
+        "dev.reelbrief.spike:flag -> ReelBrief: drop a flag at this moment"
+      ],
+      "hyprctl_globalshortcuts_total": 49,
+      "dispatch_reply": "error: 3 [string \"return hl.dispatch(global dev.reelbrief.spike...\"]:1: ')' expected near 'dev'\n\n → Note: dispatch in lua is a shorthand for hl.dispatch(...), your syntax might need to be updated.",
+      "dispatch_lua_reply": "ok",
+      "activated_signals": [
+        [
+          "/org/freedesktop/portal/desktop/session/1_354/gs9bc85cc0",
+          "toggle",
+          3871,
+          {}
+        ]
+      ],
+      "hyprctl_globalshortcuts_after_close": [
+        "dev.reelbrief.spike:toggle -> ReelBrief: start/stop recording",
+        "dev.reelbrief.spike:flag -> ReelBrief: drop a flag at this moment"
+      ]
+    },
+    "inside_systemd_scope_app_id": {
+      "registered_app_id": null,
+      "globalshortcuts_version": 1,
+      "create_session": {
+        "response": 0,
+        "results": {
+          "session_handle": "/org/freedesktop/portal/desktop/session/1_355/gs5dc95578"
+        }
+      },
+      "session_handle": "/org/freedesktop/portal/desktop/session/1_355/gs5dc95578",
+      "bind_shortcuts": {
+        "response": 0,
+        "seconds": 0.045,
+        "results": {
+          "shortcuts": [
+            [
+              "toggle",
+              {
+                "trigger_description": "",
+                "description": "ReelBrief: start/stop recording"
+              }
+            ],
+            [
+              "flag",
+              {
+                "trigger_description": "",
+                "description": "ReelBrief: drop a flag at this moment"
+              }
+            ]
+          ]
+        }
+      },
+      "list_shortcuts": {
+        "shortcuts": []
+      },
+      "hyprctl_globalshortcuts_lines": [
+        "dev.reelbrief.spike:toggle -> ReelBrief: start/stop recording",
+        "dev.reelbrief.spike:flag -> ReelBrief: drop a flag at this moment"
+      ],
+      "hyprctl_globalshortcuts_total": 49,
+      "dispatch_reply": "error: 3 [string \"return hl.dispatch(global dev.reelbrief.spike...\"]:1: ')' expected near 'dev'\n\n → Note: dispatch in lua is a shorthand for hl.dispatch(...), your syntax might need to be updated.",
+      "dispatch_lua_reply": "ok",
+      "activated_signals": [
+        [
+          "/org/freedesktop/portal/desktop/session/1_355/gs5dc95578",
+          "toggle",
+          3874,
+          {}
+        ]
+      ],
+      "hyprctl_globalshortcuts_after_close": [
+        "dev.reelbrief.spike:toggle -> ReelBrief: start/stop recording",
+        "dev.reelbrief.spike:flag -> ReelBrief: drop a flag at this moment"
+      ]
+    },
+    "bind_syntax_check": {
+      "eval_replies": [
+        "ok",
+        "ok"
+      ],
+      "binds_listed": [
+        {
+          "modmask": 5,
+          "keycode": 0,
+          "description": "reelbrief-spike-test toggle",
+          "dispatcher": "HL.Dispatcher(global)",
+          "arg": "26"
+        },
+        {
+          "modmask": 5,
+          "keycode": 0,
+          "description": "reelbrief-spike-test flag",
+          "dispatcher": "HL.Dispatcher(global)",
+          "arg": "37"
+        }
+      ],
+      "unbind_replies": [
+        "ok",
+        "ok"
+      ],
+      "binds_before_after": [
+        257,
+        257
+      ]
+    },
+    "bindings_lua_line": {
+      "plain_hyprland_lua": "hl.bind(\"CTRL + SHIFT + 9\", hl.dsp.global(\"<app_id>:toggle\"))",
+      "omarchy": "o.bind(\"CTRL + SHIFT + 9\", \"ReelBrief: toggle recording\", hl.dsp.global(\"<app_id>:toggle\"))",
+      "note": "<app_id> is the id shown by `hyprctl globalshortcuts` (left of the colon)"
+    },
+    "_seconds": 9.5
+  }
+}
