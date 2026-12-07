@@ -30,7 +30,7 @@ jobs:
   linux:
     name: Linux (Arch, current Qt 6)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     container: archlinux:latest
     defaults:
       run:
@@ -65,7 +65,7 @@ jobs:
   linux-qt64:
     name: Linux (Ubuntu 24.04, Qt 6.4)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       JOBS: 4
       XDG_RUNTIME_DIR: /tmp/runtime-ci
@@ -91,7 +91,7 @@ jobs:
   windows:
     name: Windows (MSVC, Qt 6.8)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -149,6 +149,9 @@ jobs:
           windeployqt --release --no-translations --no-opengl-sw --compiler-runtime `
             --qmldir $env:DESKTOP_DIR/src/qml --qmlimport build stage/reelbrief-desktop.exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
+          # --screenshot forces the offscreen platform, so it ships with the app (windeployqt only picks the platform plugins a desktop session needs).
+          New-Item -ItemType Directory -Force stage/platforms | Out-Null
+          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" stage/platforms/
           Get-ChildItem stage | Select-Object Name, Length | Format-Table | Out-String | Write-Host
 
       # Run the staged copy without the Qt environment the install action set, so a missing plugin or QML module shows up here.
@@ -158,7 +161,12 @@ jobs:
           foreach ($v in 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH') {
             Remove-Item "Env:$v" -ErrorAction SilentlyContinue
           }
-          $p = Start-Process -FilePath "$PWD\stage\reelbrief-desktop.exe" -ArgumentList '--screenshot', 'staged-shots' -Wait -PassThru
+          # A missing plugin makes Qt show a blocking message box, so never wait without a limit.
+          $p = Start-Process -FilePath "$PWD\stage\reelbrief-desktop.exe" -ArgumentList '--screenshot', 'staged-shots' -PassThru
+          if (-not $p.WaitForExit(120000)) {
+            Stop-Process -Id $p.Id -Force
+            throw 'staged reelbrief-desktop --screenshot did not finish within 120 s'
+          }
           if ($p.ExitCode -ne 0) { throw "staged reelbrief-desktop --screenshot exited with $($p.ExitCode)" }
           if (@(Get-ChildItem staged-shots -Filter *.png).Count -ne 6) { throw 'staged exe did not render all six screenshots' }
 

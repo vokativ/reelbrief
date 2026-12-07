@@ -14,6 +14,12 @@ struct RunResult {
     QString err;
 };
 
+// Windows consoles and QTextStream write \r\n; compare on \n everywhere.
+inline QString fromProcessOutput(const QByteArray &bytes)
+{
+    return QString::fromUtf8(bytes).replace(u"\r\n"_s, u"\n"_s);
+}
+
 inline QString binaryPath()
 {
     const QString bin = qEnvironmentVariable("REELBRIEF_BIN");
@@ -64,7 +70,7 @@ inline RunResult runBinary(const QStringList &args, const QProcessEnvironment &e
         return result;
     }
     result.exitCode = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
-    result.out = QString::fromUtf8(process.readAllStandardOutput());
-    result.err = QString::fromUtf8(process.readAllStandardError());
+    result.out = fromProcessOutput(process.readAllStandardOutput());
+    result.err = fromProcessOutput(process.readAllStandardError());
     return result;
 }

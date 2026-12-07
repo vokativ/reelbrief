@@ -22,7 +22,7 @@ class ControlTests : public QObject {
     void drainInstance()
     {
         QTest::qWait(150); // let the pipe notifier run
-        m_instanceErr += QString::fromUtf8(m_instance.readAllStandardError());
+        m_instanceErr += fromProcessOutput(m_instance.readAllStandardError());
     }
 
 private slots:
