@@ -16,6 +16,7 @@ pub mod planner;
 pub mod render;
 pub mod report;
 pub mod segmenter;
+pub mod subtitles;
 pub mod timeline;
 pub mod whisper;
 
@@ -69,6 +70,8 @@ pub struct ProcessConfig {
     pub sensitivity: Sensitivity,
     /// Move the recording into `feedback/<session>/ReelBrief_<session>.<ext>`.
     pub keep_video: bool,
+    /// With `keep_video`: save `ReelBrief_<session>.srt` next to it (default on, like macOS).
+    pub write_subtitles: bool,
     pub whisper: WhisperConfig,
     /// Flags, clicks and app switches recorded alongside the video (`events.json`).
     pub event_log: Option<RecordingEventLog>,
@@ -88,6 +91,7 @@ impl ProcessConfig {
             source_label: "Desktop".to_string(),
             sensitivity: Sensitivity::Medium,
             keep_video: false,
+            write_subtitles: true,
             whisper: WhisperConfig::default(),
             event_log: None,
             vocabulary_hints: Vec::new(),
@@ -370,7 +374,12 @@ fn run_pipeline(
     // 7. Keep the raw recording (moved into the session folder)
     on_progress(ProcessingStage::CleaningUp);
     let kept_video_path = if config.keep_video {
-        Some(keep_recording(config, session_dir))
+        let kept = keep_recording(config, session_dir);
+        if config.write_subtitles {
+            // Subtitles next to the kept video, like macOS (players, YouTube, a starting point for the AI)
+            let _ = subtitles::write_next_to(&metadata.words, &kept);
+        }
+        Some(kept)
     } else {
         None
     };

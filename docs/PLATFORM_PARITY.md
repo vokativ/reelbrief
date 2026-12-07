@@ -32,7 +32,7 @@ that are already allowed fold to one line; explanations show only while somethin
 | 1.5 | "Check Your Notes" review window (edit, remove, Bug/Idea/Question/Works well, Save & Copy) | `save_reviewed_session` exists in the library, no UI or CLI command | 🔴 |
 | 1.6 | Notifications ("Brief Ready") | None | 🔴 |
 | 1.7 | Three modes: Feedback / Feedback + Keep Video / **Video Only** | CLI has `--keep-video`; no Video Only recorder | 🔴 |
-| 1.8 | **Subtitles with every kept video** (`.srt`, same name, next to the video; on by default, Settings → "Save subtitles with videos"). Video Only listens while recording so the file is ready at Stop | Not yet: port `SubtitleWriter` (cues ≤ 2 lines × 42 chars, ≤ 6 s) to `reelbrief-core` | 🔴 |
+| 1.8 | **Subtitles with every kept video** (`.srt`, same name, next to the video; on by default, Settings → "Save subtitles with videos"). Video Only listens while recording so the file is ready at Stop | Engine ported (`subtitles.rs`, same cue rules): `--keep-video` writes the `.srt` (`--no-subtitles` to skip). Video Only waits for the recorder | 🟡 |
 | 1.9 | Settings open in a side panel beside the menu-bar window; Mac close button = small round × at top **left** | Use the platform's style: × at top **right** on Windows/Linux | 🔴 |
 
 ## 2. Recording
@@ -74,7 +74,7 @@ that are already allowed fold to one line; explanations show only while somethin
 | 4.8 | Names: brief folder `feedback/<yyyy-MM-dd_HH-mm-ss>` and kept video `ReelBrief_<same>.<ext>` (+ `.srt`), all named after when **Record was pressed**; Video only → `ReelBrief_<same>.mp4` | Same names (folder from `--start-epoch` or file time − length). Rust keeps the original extension (`.mkv`) | 🟢 |
 | 4.9 | Missing BEFORE frame | Rust falls back to a still; Swift fails the shot | 🟡 |
 | 4.10 | Bad `--logs` file | Rust stops with an error; Swift ignores it | 🟡 |
-| 4.11 | `session.json` compatibility | Same field names, but not yet tested with a file the macOS app wrote. Add a shared fixture test | 🟡 |
+| 4.11 | `session.json` compatibility | Shared fixture `cross-platform/fixtures/macos-session.json` (written by the macOS engine from a synthetic recording): read by both Swift and Rust tests; Rust keeps every field | 🟢 |
 | 4.12 | Review edits from CLI | No command (`save_reviewed_session` is library-only) | 🔴 |
 
 ## 5. Install & packaging
@@ -92,6 +92,7 @@ that are already allowed fold to one line; explanations show only while somethin
 
 ## Suggested order
 
+0. **CI on every branch** — Windows + Linux tests now run on every push (`cross-platform.yml`), not only on `main`.
 1. **Zero-install engine** (5.1, 5.2, 4.2, 4.4): bundle Whisper, auto-download model, read video with built-in OS APIs. Makes the CLI noob-friendly on its own.
 2. **Recorder + flags** (2.1, 2.5, 3.1): one recorder per OS that writes the video + `events.json` (flags first; Windows clicks 3.2–3.5 later as Advanced).
 3. **Tray app** (1.1–1.7, 2.2–2.4): popover, pill with Flag, hotkeys, setup, review window.

@@ -2,7 +2,8 @@ name: Cross-Platform Rust CI & Packaging
 
 on:
   push:
-    branches: [main]
+    # Every branch, so Windows/Linux breakage shows up before a merge (packaging still only on tags)
+    branches: ["**"]
     tags: ["v*"]
     paths:
       - "cross-platform/**"

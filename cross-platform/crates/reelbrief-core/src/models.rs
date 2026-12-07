@@ -520,3 +520,30 @@ mod tests {
         assert_eq!(format_timestamp(-3.0), "00:00");
     }
 }
+
+#[cfg(test)]
+mod macos_fixture_tests {
+    use super::*;
+
+    /// A `session.json` written by the macOS app (synthetic recording, see `cross-platform/fixtures/`).
+    /// If this fails, the two engines no longer read each other's briefs.
+    #[test]
+    fn reads_a_session_written_by_the_macos_app() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/macos-session.json");
+        let json = std::fs::read_to_string(path).unwrap();
+        let meta: SessionMetadata = serde_json::from_str(&json).unwrap();
+        assert_eq!(meta.notes.len(), 2);
+        assert!(meta.notes[0].text.contains("save button"));
+        assert!(meta.notes[0].is_flagged);
+        assert!(!meta.notes[0].shots.is_empty());
+        assert!(!meta.words.is_empty());
+        assert!(meta.image_count() > 0);
+        // …and writes it back in the same shape
+        let again: serde_json::Value = serde_json::to_value(&meta).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for key in original.as_object().unwrap().keys() {
+            assert!(again.get(key).is_some(), "Rust drops the field `{key}`");
+        }
+    }
+}

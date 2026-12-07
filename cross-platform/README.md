@@ -8,6 +8,26 @@ This is the same pipeline as the macOS app (`Sources/FeedbackCore`), built on `f
 
 ---
 
+## First Try on a Windows or Linux PC (checklist)
+
+Today Windows and Linux have the **brief engine only** (no tray app or recorder yet): you record with
+another tool, then turn the video into a brief. About 15 minutes the first time.
+
+1. **Install Rust** (the version is pinned in `rust-toolchain.toml`; rustup fetches it):
+   - Windows: `winget install Rustlang.Rustup`, plus *Visual Studio Build Tools* with “Desktop development with C++”.
+   - Linux: `curl https://sh.rustup.rs -sSf | sh` and a C linker (`sudo apt install build-essential` / `sudo dnf install gcc`).
+2. **Install ffmpeg and whisper-cli** and put the model in place (see *What You Need* below). The model:
+   `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin`.
+3. **Build and check:** in `cross-platform/`, run `cargo test`, then `cargo run --release -p reelbrief-cli -- doctor`.
+   Everything should say OK.
+4. **Record 30–60 seconds while talking**, with the microphone on. Say “flag this” once:
+   - Windows: Snipping Tool → *Record* (`Win+Shift+R`), microphone on; or OBS Studio.
+   - Linux: OBS Studio (GNOME's built-in recorder saves no sound).
+5. **Make the brief:** `cargo run --release -p reelbrief-cli -- <video> --project <your project folder> --keep-video`
+6. **Check:** `feedback/<date_time>/FEEDBACK.md`, the pictures in `screenshots/`, and
+   `ReelBrief_<date_time>.<ext>` + `.srt` next to it. Paste the printed AI prompt into your AI.
+7. **Note for later:** the `doctor` output, how long step 5 took, and anything odd in the brief.
+
 ## What You Need
 
 1. **Rust toolchain** (`cargo` and `rustc` 1.82+): [rustup.rs](https://rustup.rs)

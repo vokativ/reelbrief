@@ -98,6 +98,10 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     keep_video: bool,
 
+    /// With --keep-video: don't save the `.srt` subtitle file next to the video.
+    #[arg(long, default_value_t = false)]
+    no_subtitles: bool,
+
     /// Path to a custom `whisper.cpp` GGML model (defaults to OS app data directory).
     #[arg(long)]
     model: Option<PathBuf>,
@@ -164,6 +168,7 @@ fn main() -> ExitCode {
     config.recording_start_epoch = cli.start_epoch;
     config.sensitivity = cli.sensitivity.into();
     config.keep_video = cli.keep_video;
+    config.write_subtitles = !cli.no_subtitles;
     config.source_label = cli.source_label;
     config.whisper = whisper;
     config.event_log = event_log;

@@ -319,3 +319,16 @@ final class PictureBudgetTests: XCTestCase {
         XCTAssertFalse(prompt.contains("open every image"))
     }
 }
+
+final class SharedFixtureTests: XCTestCase {
+    /// The same file the Rust engine's test reads (`cross-platform/fixtures/macos-session.json`).
+    func testSharedSessionFixtureStillDecodes() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("cross-platform/fixtures/macos-session.json")
+        let meta = try SessionMetadata.load(from: url)
+        XCTAssertEqual(meta.notes.count, 2)
+        XCTAssertTrue(meta.notes[0].isFlagged)
+        XCTAssertGreaterThan(meta.imageCount, 0)
+    }
+}
