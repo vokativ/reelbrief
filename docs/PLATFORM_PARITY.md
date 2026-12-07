@@ -1,7 +1,7 @@
 # Windows & Linux Parity Checklist
 
 Goal: Windows and Linux do everything the macOS app does. This is the list of what's still different.
-Tick items off as they land. *(Last updated: 2026-12-07, branch `feature/issue-first-briefs`.)*
+Tick items off as they land. *(Last updated: 2026-12-07, branch `feature/linux-windows-port`. Background and decisions: [LINUX_WINDOWS_FEASIBILITY.md](LINUX_WINDOWS_FEASIBILITY.md).)*
 
 **Where things stand:** the *brief engine* (notes, flags, before/after shots, FEEDBACK.md) is ported to Rust
 (`cross-platform/crates/reelbrief-core`, 60 tests passing). Everything the user *touches* — the tray app,
@@ -25,7 +25,7 @@ that are already allowed fold to one line; explanations show only while somethin
 
 | # | macOS feature | Windows / Linux today | Status |
 |---|---|---|---|
-| 1.1 | Menu-bar app with popover (mode picker, Record button, latest brief, Copy AI Prompt) | No app — CLI only. Plan: `iced` + native tray ([CROSS_PLATFORM_PLAN.md](CROSS_PLATFORM_PLAN.md)) | 🔴 |
+| 1.1 | Menu-bar app with popover (mode picker, Record button, latest brief, Copy AI Prompt) | No app — CLI only. Plan: native tray (`tray-icon` on Windows, `ksni` on Linux); window toolkit undecided, pending a spike ([LINUX_WINDOWS_FEASIBILITY.md](LINUX_WINDOWS_FEASIBILITY.md) decision 6, [CROSS_PLATFORM_PLAN.md](CROSS_PLATFORM_PLAN.md)) | 🔴 |
 | 1.2 | Welcome & Setup window (permissions, speech status, optional click names, save folder) | None | 🔴 |
 | 1.3 | Recording pill (HUD) with timer, **Flag** button + count, Stop | None | 🔴 |
 | 1.4 | Global hotkeys: ⌘⇧9 start/stop, ⌘⇧8 flag (only while recording) | None. Windows: `RegisterHotKey`. Linux: X11 grab; Wayland needs the GlobalShortcuts portal (GNOME/KDE) | 🔴 |
@@ -83,9 +83,9 @@ that are already allowed fold to one line; explanations show only while somethin
 |---|---|---|---|
 | 5.1 | macOS 26+: nothing to install for Feedback mode | Needs ffmpeg + whisper-cli + model. Plan in [NATIVE_TOOLS_RESEARCH.md](NATIVE_TOOLS_RESEARCH.md): bundle Whisper, use built-in media APIs | 🔴 |
 | 5.2 | Whisper model auto-downloaded when needed | CLI has no auto-download | 🔴 |
-| 5.3 | `doctor` shows what's built in vs. missing | Exists, still lists ffmpeg/whisper as required | 🟡 |
+| 5.3 | `doctor` shows what's built in vs. missing | Exists. Now also checks the voice model and looks for tools in the same places the engine looks. Still lists ffmpeg/whisper as required | 🟡 |
 | 5.4 | Docs explain flags, click logging, review | `cross-platform/README.md` covers flags & events.json; no app docs yet | 🟡 |
-| 5.5 | Distribution | Linux: native `.deb`/`.rpm`/AUR (+AppImage), **no Flatpak** — change-driven install check, see [LINUX_PACKAGING.md](LINUX_PACKAGING.md). Windows: MSIX | 🟡 |
+| 5.5 | Distribution | Linux: native `.deb`/`.rpm`/AUR (+AppImage), **no Flatpak** — change-driven install check, see [LINUX_PACKAGING.md](LINUX_PACKAGING.md). Windows: **Microsoft Store (MSIX) only**, see [SIGNING_AND_DISTRIBUTION.md](SIGNING_AND_DISTRIBUTION.md) | 🟡 |
 | 5.6 | Look & feel | Carry the design lessons in [DESIGN_LESSONS.md](DESIGN_LESSONS.md) §4 (bundled condensed font, accent colours, sounds, pre-rendered art) | 🔴 |
 
 ---

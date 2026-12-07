@@ -52,7 +52,15 @@
   <releases>
     <release version="0.1.0" date="2026-12-05">
       <description>
-        <p>Initial cross-platform release with local Whisper transcription, 8x6 visual diffing, before/after PNG stitching, and synchronized Android/iOS log slicing.</p>
+        <p>Initial release. Record your screen while talking, and ReelBrief turns it into something an AI assistant can act on:</p>
+        <ul>
+          <li>Spoken notes with timestamps, transcribed on this computer</li>
+          <li>Flags to mark moments that matter</li>
+          <li>Automatic before/after screenshots, zoomed in on what changed</li>
+          <li>A FEEDBACK.md file written for AI assistants to read</li>
+          <li>Synced Android and iOS device logs</li>
+          <li>Everything runs locally, with no uploads</li>
+        </ul>
       </description>
     </release>
   </releases>

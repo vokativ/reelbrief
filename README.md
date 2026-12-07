@@ -48,10 +48,10 @@ You only need the tools for the modes you use. Everything is free and runs local
 | **iOS Simulator Mode** *(Screen + Voice + Logs)* | **Xcode** *(provides `xcrun simctl`)* |
 
 **Windows & Linux quick commands**:
-- **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy` *(+ `whisper-cli` from `ggml-org/whisper.cpp`)*
-- **Ubuntu / Debian**: `sudo apt install -y ffmpeg android-tools-adb scrcpy`
-- **Fedora**: `sudo dnf install -y ffmpeg-free android-tools scrcpy`
-- **Arch**: `sudo pacman -S ffmpeg android-tools scrcpy` + `yay -S whisper.cpp`
+- **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy` *(+ `whisper-cli` from `ggml-org/whisper.cpp`)*. The finished Windows app will ship through the Microsoft Store ([details](docs/SIGNING_AND_DISTRIBUTION.md)).
+- **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb scrcpy` *(+ `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+; otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
+- **Fedora**: `sudo dnf install -y ffmpeg-free android-tools`, then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy` *(Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
+- **Arch / Omarchy**: `sudo pacman -S --needed ffmpeg whisper-cpp android-tools scrcpy`
 
 > **Beginner Shortcut:** Don't want to run terminal commands? Paste this into your AI coding assistant:
 > *"Check my OS and install the free local tools needed for ReelBrief (Desktop Feedback / Android / iOS mode) using my system package manager."*

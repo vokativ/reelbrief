@@ -9,7 +9,7 @@ license=('MIT')
 depends=('ffmpeg' 'gcc-libs')
 makedepends=('cargo')
 optdepends=(
-  'whisper.cpp: local offline speech-to-text transcription'
+  'whisper-cpp: speech-to-text (whisper-cli)'
   'scrcpy: USB screen recording for Android devices'
   'android-tools: adb logcat synchronization for Android devices'
 )

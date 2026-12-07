@@ -1,11 +1,13 @@
 //! Reads recordings with `ffmpeg` / `ffprobe` (the Rust counterpart of `MediaReader.swift`, which uses
 //! AVFoundation on macOS).
 
+use crate::deps::find_tool;
 use crate::diff::{LumaFrame, THUMB_HEIGHT, THUMB_WIDTH};
 use image::RgbaImage;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -20,6 +22,16 @@ pub enum MediaError {
     Failed { tool: &'static str, message: String },
     #[error("could not decode frame: {0}")]
     Decode(#[from] image::ImageError),
+}
+
+/// Where to run `ffmpeg` / `ffprobe` from: the same lookup `doctor` uses (PATH plus common install
+/// folders), done once. Falls back to the bare name so a missing tool still fails with "could not run".
+fn tool_path(tool: &'static str) -> &'static Path {
+    static FFMPEG: OnceLock<PathBuf> = OnceLock::new();
+    static FFPROBE: OnceLock<PathBuf> = OnceLock::new();
+    let cell = if tool == "ffprobe" { &FFPROBE } else { &FFMPEG };
+    cell.get_or_init(|| find_tool(tool, &[tool]).unwrap_or_else(|| PathBuf::from(tool)))
+        .as_path()
 }
 
 fn run(tool: &'static str, cmd: &mut Command) -> Result<std::process::Output, MediaError> {
@@ -40,7 +52,7 @@ fn run(tool: &'static str, cmd: &mut Command) -> Result<std::process::Output, Me
 pub fn duration(video: &Path) -> Result<f64, MediaError> {
     let output = run(
         "ffprobe",
-        Command::new("ffprobe")
+        Command::new(tool_path("ffprobe"))
             .args(["-v", "error", "-show_entries", "format=duration"])
             .args(["-of", "default=noprint_wrappers=1:nokey=1"])
             .arg(video),
@@ -56,7 +68,7 @@ pub fn duration(video: &Path) -> Result<f64, MediaError> {
 
 /// True when the file has at least one audio stream.
 pub fn has_audio_track(path: &Path) -> bool {
-    Command::new("ffprobe")
+    Command::new(tool_path("ffprobe"))
         .args([
             "-v",
             "error",
@@ -77,7 +89,7 @@ pub fn has_audio_track(path: &Path) -> bool {
 pub fn extract_audio_wav(input: &Path, output_wav: &Path) -> Result<(), MediaError> {
     run(
         "ffmpeg",
-        Command::new("ffmpeg")
+        Command::new(tool_path("ffmpeg"))
             .args(["-y", "-v", "error", "-i"])
             .arg(input)
             .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
@@ -92,7 +104,7 @@ pub fn extract_audio_wav(input: &Path, output_wav: &Path) -> Result<(), MediaErr
 pub fn scan_luma(video: &Path, interval: f64) -> Result<Vec<LumaFrame>, MediaError> {
     let fps = 1.0 / interval.max(0.01);
     let filter = format!("fps={fps},scale={THUMB_WIDTH}:{THUMB_HEIGHT}:flags=area,format=rgb24");
-    let mut child = Command::new("ffmpeg")
+    let mut child = Command::new(tool_path("ffmpeg"))
         .args(["-v", "error", "-nostats", "-i"])
         .arg(video)
         .args([
@@ -167,7 +179,7 @@ fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<bool> {
 pub fn frame(video: &Path, time_sec: f64) -> Result<RgbaImage, MediaError> {
     let output = run(
         "ffmpeg",
-        Command::new("ffmpeg")
+        Command::new(tool_path("ffmpeg"))
             .args([
                 "-v",
                 "error",
@@ -191,7 +203,7 @@ pub fn frame(video: &Path, time_sec: f64) -> Result<RgbaImage, MediaError> {
 pub fn mux(video: &Path, audio: &Path, output: &Path) -> Result<(), MediaError> {
     run(
         "ffmpeg",
-        Command::new("ffmpeg")
+        Command::new(tool_path("ffmpeg"))
             .args(["-y", "-v", "error", "-i"])
             .arg(video)
             .arg("-i")

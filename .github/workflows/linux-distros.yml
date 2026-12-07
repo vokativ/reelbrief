@@ -153,13 +153,9 @@ jobs:
         if: matrix.family == 'rpm'
         run: dnf install -y ./dist/*.rpm
 
-      - name: Install (openSUSE) — rpm's ffmpeg-free requirement doesn't exist here
+      - name: Install (openSUSE)
         if: matrix.family == 'suse'
-        run: |
-          zypper --non-interactive install ffmpeg-7 || zypper --non-interactive install ffmpeg
-          zypper --non-interactive install --allow-unsigned-rpm ./dist/*.rpm || \
-            rpm -i --nodeps ./dist/*.rpm
-          echo "::warning::openSUSE needs its own rpm dependency name for ffmpeg (see docs/LINUX_PACKAGING.md)"
+        run: zypper --non-interactive install --allow-unsigned-rpm ./dist/*.rpm
 
       - name: Install (Arch) — build the PKGBUILD from this commit
         if: matrix.family == 'arch'

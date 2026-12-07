@@ -45,7 +45,8 @@ jobs:
     name: Package Linux (.deb, .rpm, .AppImage + zsync)
     needs: test
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # Oldest supported glibc, same build host as linux-distros.yml (see docs/LINUX_PACKAGING.md).
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

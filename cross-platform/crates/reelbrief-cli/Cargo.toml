@@ -46,5 +46,6 @@ assets = [
 ]
 
 [package.metadata.generate-rpm.requires]
-ffmpeg-free = "*"
+"/usr/bin/ffmpeg" = "*"
+"/usr/bin/ffprobe" = "*"
 

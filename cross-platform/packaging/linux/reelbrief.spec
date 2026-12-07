@@ -9,7 +9,8 @@ Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
 BuildRequires:  rust >= 1.78
-Requires:       ffmpeg-free
+Requires:       /usr/bin/ffmpeg
+Requires:       /usr/bin/ffprobe
 Recommends:     scrcpy
 Recommends:     android-tools
 

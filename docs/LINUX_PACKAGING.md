@@ -62,7 +62,7 @@ Each job is billed rounded up to a whole minute.
 | **Total** | **≈ 140–210 min** (similar to a fixed weekly run, but tests happen when something actually changed) |
 
 ## Known gaps
-- **openSUSE:** the `.rpm` requires `ffmpeg-free` (a Fedora name). The check installs it with `--nodeps` and warns. Fix: a separate openSUSE spec or an OBS build.
+- **openSUSE:** the `.rpm` requires the files `/usr/bin/ffmpeg` and `/usr/bin/ffprobe` rather than a package name, so dnf and zypper each find whichever ffmpeg package the distro or RPM Fusion provides.
 - **AUR:** `PKGBUILD` uses `sha256sums=('SKIP')` and the `stable` toolchain; set real checksums and the pinned toolchain at the first tagged release, then publish to the AUR.
 - **APT/DNF repositories** for automatic updates (e.g. a GitHub Pages–hosted repo or Cloudsmith/packagecloud) are not set up yet — today users download packages from Releases.
-- **Whisper** is still an external install on Linux; bundling it is item 1 in [PLATFORM_PARITY.md](PLATFORM_PARITY.md).
+- **Whisper** is still an external install on Linux; bundling it is item 1 in [PLATFORM_PARITY.md](PLATFORM_PARITY.md). Arch has `whisper-cpp` in extra (an optdepends of the PKGBUILD); Debian 14 and Ubuntu 26.10+ have `whisper.cpp-tools`; Fedora's `whisper-cpp` has no command-line tool, so it must be built from source.

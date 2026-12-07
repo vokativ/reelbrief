@@ -44,7 +44,7 @@ winget install Gyan.FFmpeg
   ```
 - **Arch Linux**:
   ```bash
-  sudo pacman -S ffmpeg
+  sudo pacman -S --needed ffmpeg
   ```
 *(On Wayland desktops, PipeWire and `xdg-desktop-portal` are already pre-installed on modern Ubuntu, Fedora, and KDE Plasma.)*
 
@@ -73,25 +73,34 @@ Windows and Linux don't ship a built-in speech engine or video toolkit that Reel
    Download the latest Windows release (`whisper-bin-x64.zip` or `whisper-blas-bin-x64.zip`) from [`ggml-org/whisper.cpp` Releases](https://github.com/ggml-org/whisper.cpp/releases) and add `whisper-cli.exe` to your `PATH` (or pass `--whisper <path>` to `reelbrief-cli`).
 
 ### Linux
-- **Ubuntu / Debian**:
+- **Ubuntu / Debian / Mint**:
   ```bash
-  sudo apt update && sudo apt install -y ffmpeg cmake build-essential
-  # Build whisper-cli from source (takes ~1 min):
+  sudo apt update && sudo apt install -y ffmpeg
+  sudo apt install whisper.cpp-tools   # Debian 14 testing, Ubuntu 26.10+
+  ```
+  On older releases there is no `whisper-cli` package, so build it from source (takes ~1 min):
+  ```bash
+  sudo apt install -y cmake build-essential
   git clone https://github.com/ggml-org/whisper.cpp.git && cd whisper.cpp
   cmake -B build && cmake --build build -j && sudo cp build/bin/whisper-cli /usr/local/bin/
   ```
-- **Fedora**:
+- **Fedora** (Fedora's `whisper-cpp` package has no command-line tool, so build `whisper-cli` yourself):
   ```bash
   sudo dnf install -y ffmpeg-free cmake gcc-c++
-  # Build whisper-cli from source:
   git clone https://github.com/ggml-org/whisper.cpp.git && cd whisper.cpp
   cmake -B build && cmake --build build -j && sudo cp build/bin/whisper-cli /usr/local/bin/
   ```
-- **Arch Linux**:
+  (Plain `ffmpeg` on Fedora needs RPM Fusion; `ffmpeg-free` works fine for ReelBrief.)
+- **Arch Linux / Omarchy** (`whisper-cpp` is in the official `extra` repository and includes `whisper-cli`):
   ```bash
-  sudo pacman -S ffmpeg
-  yay -S whisper.cpp   # installs whisper-cli directly from AUR
+  sudo pacman -S --needed ffmpeg whisper-cpp
   ```
+
+**Voice model (all systems):** download `ggml-base.en.bin` (~148 MB) from
+[Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin) and put it in
+`~/.local/share/reelbrief/models/` (Linux) or `%LOCALAPPDATA%\ReelBrief\models\` (Windows).
+
+*(Windows note: the finished Windows app will ship through the Microsoft Store, see [SIGNING_AND_DISTRIBUTION.md](SIGNING_AND_DISTRIBUTION.md). The `winget` steps above are for the command-line tools.)*
 
 ---
 
@@ -110,17 +119,18 @@ winget install Google.PlatformTools Genymobile.scrcpy
 ```
 
 ### Linux
-- **Ubuntu / Debian**:
+- **Ubuntu / Debian / Mint**:
   ```bash
-  sudo apt update && sudo apt install -y android-tools-adb scrcpy
+  sudo apt update && sudo apt install -y adb scrcpy
   ```
-- **Fedora**:
+- **Fedora** (`scrcpy` is not in Fedora's own repositories, so it comes from a COPR):
   ```bash
-  sudo dnf install -y android-tools scrcpy
+  sudo dnf install -y android-tools
+  sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy
   ```
-- **Arch Linux**:
+- **Arch Linux / Omarchy**:
   ```bash
-  sudo pacman -S android-tools scrcpy
+  sudo pacman -S --needed android-tools scrcpy
   ```
 
 *(Make sure **USB Debugging** is turned on in your Android phone's Developer Options and tap **Allow** when you plug it in.)*

@@ -215,7 +215,7 @@ pub fn default_model_path() -> PathBuf {
     PathBuf::from("models").join("ggml-base.en.bin")
 }
 
-/// Find `whisper-cli` in an explicit path, `PATH`, or common OS install directories.
+/// Find `whisper-cli`: an explicit path first, then the same lookup `reelbrief-cli doctor` uses.
 pub fn resolve_whisper_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
         if path.is_file() {
@@ -223,42 +223,7 @@ pub fn resolve_whisper_binary(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
 
-    let names: &[&str] = if cfg!(windows) {
-        &["whisper-cli.exe", "whisper.exe"]
-    } else {
-        &["whisper-cli", "whisper-cpp"]
-    };
-
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-
-    let fallbacks: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "/opt/homebrew/bin/whisper-cli",
-            "/usr/local/bin/whisper-cli",
-        ]
-    } else if cfg!(target_os = "linux") {
-        &["/usr/local/bin/whisper-cli", "/usr/bin/whisper-cli"]
-    } else {
-        &[]
-    };
-
-    for candidate in fallbacks {
-        let path = PathBuf::from(candidate);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-
-    None
+    crate::deps::find_whisper_cli()
 }
 
 /// Run local `whisper-cli` on a 16kHz mono WAV file with one word per segment (`-ml 1 -sow`) so every
