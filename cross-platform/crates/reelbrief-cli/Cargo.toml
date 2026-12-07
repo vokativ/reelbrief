@@ -25,7 +25,7 @@ section = "video"
 priority = "optional"
 extended-description = """\
 Turn local screen and phone recordings into timestamped feedback notes, \
-side-by-side before/after screenshots, and synced mobile device logs. \
+before/after screenshots of what changed, and synced mobile device logs. \
 100% local with zero cloud uploads."""
 assets = [
     ["target/release/reelbrief-cli", "usr/bin/reelbrief-cli", "755"],

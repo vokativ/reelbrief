@@ -2,13 +2,15 @@
 
 One local Rust engine. Zero cloud uploads. Zero WebView overhead.
 
-Turn any screen or phone recording into timestamped feedback notes, side-by-side **BEFORE | AFTER** screenshots, and synced mobile device logs.
+Turn any screen or phone recording into an **issue-first feedback brief** for your AI coding assistant: one note per spoken thought, separate **BEFORE / AFTER** screenshots of what changed (zoomed in when the change is small), the clicks that led there, and synced mobile device logs.
+
+This is the same pipeline as the macOS app (`Sources/FeedbackCore`), built on `ffmpeg`, `ffprobe` and `whisper-cli` instead of Apple frameworks.
 
 ---
 
 ## What You Need
 
-1. **Rust toolchain** (`cargo` and `rustc` 1.78+): [rustup.rs](https://rustup.rs)
+1. **Rust toolchain** (`cargo` and `rustc` 1.82+): [rustup.rs](https://rustup.rs)
 2. **`ffmpeg` and `ffprobe`** in your `PATH`:
    - **Windows**: `winget install Gyan.FFmpeg`
    - **Ubuntu / Debian**: `sudo apt install ffmpeg`
@@ -47,6 +49,28 @@ Shows which local tools are installed, which are missing, the exact command for 
 reelbrief-cli recording.mp4 --project /path/to/your/repo
 ```
 
+### Desktop Recording with Flags and Clicks
+
+```bash
+reelbrief-cli recording.mp4 --project /path/to/your/repo --events events.json --language en
+```
+
+`events.json` is written by a recorder next to the video (same format as the macOS app). `x`/`y` are video pixels (top-left origin); `videoWidth`/`videoHeight` give the pixel space they refer to:
+
+```json
+{
+  "version": 1, "videoWidth": 2880, "videoHeight": 1800, "accessibilityLabels": true,
+  "events": [
+    { "timeSec": 3.6, "kind": "click", "x": 900, "y": 460, "button": "left",
+      "appName": "Shop", "windowTitle": "Checkout", "elementLabel": "\"Pay\" button" },
+    { "timeSec": 9.0, "kind": "appSwitch", "appName": "Mail" },
+    { "timeSec": 12.4, "kind": "flag", "flagSource": "hotkey" }
+  ]
+}
+```
+
+You can also flag a moment by saying **"flag this"**, "flag that", "mark this", "take a screenshot" (and a few similar phrases). The phrase is removed from the note text.
+
 ### Mobile Recording (Separate Mic + Synced Logs)
 
 ```bash
@@ -63,13 +87,51 @@ reelbrief-cli phone.mp4 \
 | Flag | What it does |
 | :--- | :--- |
 | `--project <dir>` | Target repo where `feedback/<session>/` and `feedback/latest` are saved. |
+| `--events <events.json>` | Flags, clicks and app switches recorded with the video (adds **Steps**, **Where**, click rings and flagged notes). |
+| `--language <id>` | Spoken language, e.g. `en`, `de-DE`, `sr-RS` (default: auto-detect; `*.en.*` models always use English). |
 | `--audio <wav>` | Use a separate microphone track for speech-to-text. |
 | `--logs <file>` | Attach synced Android (`adb logcat -v epoch,usec`) or iOS (`ndjson`) logs. |
 | `--log-format android\|ios` | Override automatic log format detection. |
 | `--start-epoch <sec>` | Recording start time (Unix epoch seconds) for exact log alignment. |
-| `--sensitivity low\|medium\|high` | Visual diff threshold for before/after stitching (default: `medium`). |
-| `--keep-video` | Copy the video to `feedback/<session>/recording.mp4`. |
+| `--sensitivity low\|medium\|high` | How small a screen change counts (default: `medium`). |
+| `--keep-video` | Move the video into `feedback/<session>/recording.<ext>` (`recording.mov` when combined with `--audio`). Without it, your input file is left untouched. |
 | `--model <path>` | Use a custom `whisper.cpp` GGML model file. |
+| `--whisper-bin <path>` | Use a specific `whisper-cli` binary. |
+| `--source-label <text>` (alias `--source`) | Label shown in `FEEDBACK.md` (default `Desktop`). |
+
+---
+
+## What You Get
+
+```
+your-repo/feedback/
+├── .gitignore              # contains `*` — screenshots and transcripts never reach git
+├── latest -> 2026-12-07_10-33-46
+└── 2026-12-07_10-33-46/
+    ├── FEEDBACK.md         # the brief: AI instructions, "Notes at a glance" table, one section per note
+    ├── transcript.md       # full transcript with 🚩 flags inline
+    ├── session.json        # schema v2: notes, shots, words, events (same shape as the macOS app)
+    ├── ReelBrief_<date>_<time>.mp4   # only with --keep-video (named after when recording started)
+    └── screenshots/
+        ├── 01a.png             # a still (flagged moment, or the screen while talking)
+        ├── 02a-before.png      # screen right before a change
+        ├── 02a-after.png       # right after it ("BRIEFLY SHOWN" for toasts/popups)
+        └── 02a-context.png     # whole screen with the changed area outlined (only for zoomed shots)
+```
+
+File names are `NNx` (note number, shot letter). Each image has a label bar (`BEFORE · 00:04 (zoomed)`, `AFTER · …`, `BRIEFLY SHOWN · …`, `FLAGGED · …`, `SCREEN · …`); a red ring marks the click before the change.
+
+How notes and pictures are chosen:
+
+1. **Words → notes.** whisper runs with `-ml 1 -sow` for word timings. Words become sentences (punctuation or a ≥1.2 s pause), sentences become notes (new note after a ≥2.5 s pause, a topic starter like "also / another / next / moving on", a flag, or 45 s). Filler-only bits ("okay, so") merge into the next note.
+2. **Flags.** Each flag joins the note it falls in, else a note that ended ≤4 s before, else one starting ≤1.5 s after; otherwise it becomes its own silent flagged note.
+3. **One visual scan.** The video is decoded once into 160×90 thumbnails every 0.25 s (0.5 s for recordings over 20 min). Consecutive changes are grouped into transitions with a steady BEFORE and AFTER frame; changes that revert (toasts, flashes, appear + disappear within 2.5 s) become one "briefly shown" shot.
+4. **Shot plan per note.** Flags first (the nearest change just before the flag, else a still), then up to 2 more screen changes around the note (changes right after a click rank highest), else one still. Max 3 per note and 40 per session.
+5. **Rendering.** Changes smaller than 35% of the visible area are zoomed (crops ≤1600 px) plus a `-context` image; full screens are downscaled to ≤1920 px. Single-app recordings (black around the app) are cropped to the app.
+
+Differences from the macOS app: speech is always whisper.cpp (no Apple speech engine); thumbnails are decoded by ffmpeg as RGB and converted to luma + chroma (`|Cb| + |Cr|`, counted double) like the app's YCbCr scan; label bars use a small built-in bitmap font (uppercase) instead of Menlo; and the input video, `--audio` and `--logs` files are never deleted (the app deletes its own temporary recordings).
+
+The CLI prints a ready-to-paste prompt that asks your AI assistant to turn the notes into a numbered issue list and check it with you **before** fixing anything.
 
 ---
 
@@ -122,7 +184,7 @@ Override anytime with `REELBRIEF_WHISPER_BACKEND=vulkan|openvino|directml|coreml
 
 ## Workspace Layout
 
-- `crates/reelbrief-core` — Pure-Rust visual diffing (`diff.rs`), local Whisper runner (`whisper.rs`), mobile log slicer (`logs.rs`), Hemingway-style report writer (`report.rs`), and OS capture backends (`capture.rs`).
+- `crates/reelbrief-core` — the pipeline (`lib.rs`), data model / `session.json` (`models.rs`), note segmentation and voice flags (`segmenter.rs`), thumbnail diffing (`diff.rs`), screen-transition timeline (`timeline.rs`), shot planner (`planner.rs`), image renderer (`render.rs`), ffmpeg/ffprobe access (`media.rs`), local Whisper runner (`whisper.rs`), mobile log slicer (`logs.rs`), report writer (`report.rs`), dependency doctor (`deps.rs`), and OS capture backends (`capture.rs`).
 - `crates/reelbrief-cli` — Cross-platform command-line binary (`reelbrief-cli`) with `cargo-deb` and `cargo-generate-rpm` metadata.
 - `packaging/windows/` — Microsoft Store MSIX manifest and `build-msix.ps1`.
 - `packaging/linux/` — `.desktop`, AppStream `metainfo.xml`, `build-appimage.sh` (`zsync`), `PKGBUILD`, and `reelbrief.spec`.

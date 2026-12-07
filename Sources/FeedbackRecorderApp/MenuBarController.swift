@@ -16,12 +16,20 @@ final class MenuBarController: NSObject {
 
     private let statusItem: NSStatusItem
     private let popover: NSPopover
+    /// "More settings & devices": a panel attached beside the popover (closes with it).
+    private var settingsPanel: NSPanel?
+    private var settingsPanelContentHeight: CGFloat = 600
     private let popoverModel: PopoverViewModel
     private let settings: AppSettings
     private let recorder: ScreenRecorder
     private let mobileRecorder = MobileRecorder()
     private let recordingHUD = RecordingHUDController()
     private let notifications: NotificationHelper
+    private let hotKeys: HotKeyManager
+    private let eventRecorder = EventRecorder()
+    private let reviewController = ReviewWindowController()
+    private var cachedApps: [(bundleID: String, name: String)] = []
+    private var cachedLanguages: [(id: String, name: String)] = []
 
     private var state: AppState = .idle {
         didSet {
@@ -31,19 +39,30 @@ final class MenuBarController: NSObject {
     }
 
     private var recordingTimer: Timer?
+    private var popoverOutsideClickMonitors: [Any] = []
+    private var appListObserver: NSObjectProtocol?
+    /// session.json path + modification date → stats, so the card doesn't re-read the file every sync
+    private var cachedBriefStats: (key: String, stats: LatestBriefStats?)?
     private var cachedDisplays: [DisplayOption] = []
     private var cachedMobileDevices: [MobileDevice] = []
     private var selectedMobileDevice: MobileDevice?
     private var lastSummary: String?
     private var activeRecordingMode: RecordingMode = .feedbackOnly
     private var activeCaptureSource: CaptureSource = .desktop(displayID: nil)
+    /// Transcribes and scans the screen WHILE recording, so the brief is ready soon after Stop.
+    private var liveAnalyzer: LiveSessionAnalyzer?
+    /// When Record was pressed: names the brief folder and saved videos.
+    private var activeRecordingStartedAt: Date?
+    /// Design preview only: where flags go instead of a recording.
+    private var previewFlag: ((FlagSource, Date) -> Void)?
     private var onboardingController: OnboardingWindowController?
     private var recordingPromptController: RecordingPromptWindowController?
 
     init(
         settings: AppSettings,
         recorder: ScreenRecorder,
-        notifications: NotificationHelper
+        notifications: NotificationHelper,
+        hotKeys: HotKeyManager
     ) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
@@ -51,6 +70,7 @@ final class MenuBarController: NSObject {
         self.settings = settings
         self.recorder = recorder
         self.notifications = notifications
+        self.hotKeys = hotKeys
 
         super.init()
 
@@ -64,8 +84,10 @@ final class MenuBarController: NSObject {
         }
         statusItem.autosaveName = "ReelBriefStatusItem"
 
-        // Configure sleek native SwiftUI popover
-        popover.behavior = .transient
+        // We close the popover ourselves (see showPopover): clicking the recording pill's FLAG
+        // button must NOT close it, otherwise the flagged moment loses what was on screen.
+        popover.behavior = .applicationDefined
+        popover.delegate = self
         popover.animates = true
         popover.contentViewController = NSHostingController(rootView: MenuBarPopoverView(model: popoverModel))
 
@@ -75,6 +97,10 @@ final class MenuBarController: NSObject {
             guard let self else { return }
             self.stopTimer()
             self.recordingHUD.hide()
+            self.hotKeys.setFlagShortcutEnabled(false)
+            if self.eventRecorder.isRunning {
+                _ = self.eventRecorder.stop()
+            }
             self.state = .idle
             self.lastSummary = "Stopped: \(error.localizedDescription)"
             self.notifications.notify(
@@ -83,8 +109,34 @@ final class MenuBarController: NSObject {
             )
         }
 
+        SoundPlayer.shared.isEnabled = { [weak settings] in settings?.soundsEnabled ?? true }
+
+        self.recorder.onDidStartRecording = { [weak self] date in
+            self?.activeRecordingStartedAt = date
+            self?.eventRecorder.updateStartDate(date)
+        }
+
         updateStatusItemTitle()
         syncPopoverModel()
+
+        // REELBRIEF_MENU_SNAPSHOT_DIR=<dir>: render the menu window and the settings panel to PNG
+        // (design checks without touching the mouse)
+        if let dir = ProcessInfo.processInfo.environment["REELBRIEF_MENU_SNAPSHOT_DIR"] {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self else { return }
+                @MainActor func render(_ view: some View, _ name: String) {
+                    let renderer = ImageRenderer(content: view.environment(\.colorScheme, .light))
+                    renderer.scale = 2
+                    if let cg = renderer.cgImage,
+                       let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+                    }
+                }
+                render(MenuBarPopoverView(model: self.popoverModel), "menu.png")
+                render(MenuBarPopoverView(model: self.popoverModel, isSettingsPanel: true, flatForSnapshot: true), "settings-panel.png")
+            }
+        }
     }
 
     // MARK: - Public Actions (called by HotKeyManager, AppDelegate)
@@ -96,7 +148,7 @@ final class MenuBarController: NSObject {
            let window = button.window,
            window.occlusionState.contains(.visible) {
             if !popover.isShown {
-                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+                showPopover(from: button)
             }
         } else {
             // Fallback when the menu bar icon is hidden behind a MacBook notch:
@@ -109,6 +161,7 @@ final class MenuBarController: NSObject {
         let shouldShow = settings.wasInSetupBeforeQuit
             || !settings.hasCompletedOnboarding
             || !CGPreflightScreenCaptureAccess()
+            || UserDefaults.standard.bool(forKey: "previewSetupAsNew")
         guard shouldShow else { return }
         showOnboarding()
     }
@@ -132,6 +185,18 @@ final class MenuBarController: NSObject {
             )
         }
         onboardingController?.show()
+    }
+
+    /// Marks "look at this" while recording (⌘⇧8, the HUD Flag button, or the voice command).
+    func flagMoment(source: FlagSource = .hotkey, at date: Date = Date()) {
+        if let previewFlag {
+            previewFlag(source, date)
+            return
+        }
+        guard case .recording = state, activeRecordingMode != .videoOnly else { return }
+        let count = eventRecorder.addFlag(source: source, at: date)
+        recordingHUD.didFlag(count: count, viaKeys: source == .hotkey)
+        SoundPlayer.shared.play(.flag)
     }
 
     func toggleRecording() {
@@ -159,7 +224,55 @@ final class MenuBarController: NSObject {
         } else {
             syncPopoverModel()
             NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            showPopover(from: sender)
+        }
+    }
+
+    /// Shows the popover and closes it on any click outside it, except on the recording pill
+    /// (so flagging with the pill keeps the menu on screen) and inside its own dropdown menus.
+    private func showPopover(from button: NSStatusBarButton) {
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if UserDefaults.standard.bool(forKey: "previewOpenDrawers") {
+            DispatchQueue.main.async { [weak self] in self?.openSettingsPanel() }
+        }
+        removePopoverMonitors()
+        // The app list must match what's on screen now (it used to load once, when the drawer opened)
+        refreshSourcesLazily()
+        appListObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshSourcesLazily() }
+        }
+        let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mouseDown, handler: { [weak self] _ in
+            Task { @MainActor [weak self] in self?.popover.performClose(nil) }
+        }) {
+            popoverOutsideClickMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mouseDown, handler: { [weak self] event in
+            guard let self else { return event }
+            let window = event.window
+            let isInside = window == nil
+                || window === self.popover.contentViewController?.view.window
+                || window === self.statusItem.button?.window   // the status item toggles it itself
+                || window === self.settingsPanel
+                || window?.windowNumber == self.recordingHUD.windowID.map(Int.init)
+                || (window?.level ?? .normal) >= .popUpMenu      // the popover's own dropdown menus
+            if !isInside {
+                self.popover.performClose(nil)
+            }
+            return event
+        }) {
+            popoverOutsideClickMonitors.append(local)
+        }
+    }
+
+    private func removePopoverMonitors() {
+        popoverOutsideClickMonitors.forEach(NSEvent.removeMonitor)
+        popoverOutsideClickMonitors = []
+        if let appListObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appListObserver)
+            self.appListObserver = nil
         }
     }
 
@@ -254,6 +367,63 @@ final class MenuBarController: NSObject {
         popoverModel.onShowOnboarding = { [weak self] in
             self?.showOnboarding()
         }
+        popoverModel.onReviewLatest = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.showReviewForLatest()
+        }
+        popoverModel.onToggleLogClicks = { [weak self] in
+            guard let self else { return }
+            self.settings.logClicks.toggle()
+            self.syncPopoverModel()
+        }
+        popoverModel.onToggleNameClicks = { [weak self] in
+            guard let self else { return }
+            self.settings.nameClicks.toggle()
+            if self.settings.nameClicks && !EventRecorder.isAccessibilityTrusted {
+                EventRecorder.requestAccessibility()
+            }
+            self.syncPopoverModel()
+        }
+        popoverModel.onSelectOnlyApp = { [weak self] bundleID, name in
+            guard let self else { return }
+            self.settings.onlyAppBundleID = bundleID
+            self.settings.onlyAppName = name
+            self.syncPopoverModel()
+        }
+        popoverModel.onToggleSettingsPanel = { [weak self] in
+            guard let self else { return }
+            if self.popoverModel.settingsPanelOpen { self.closeSettingsPanel() } else { self.openSettingsPanel() }
+        }
+        popoverModel.onSettingsPanelContentHeight = { [weak self] height in
+            guard let self, abs(height - self.settingsPanelContentHeight) > 0.5 else { return }
+            self.settingsPanelContentHeight = height
+            self.positionSettingsPanel()
+        }
+        popoverModel.onToggleSubtitles = { [weak self] in
+            guard let self else { return }
+            self.settings.saveSubtitles.toggle()
+            self.popoverModel.saveSubtitles = self.settings.saveSubtitles
+        }
+        popoverModel.onToggleCompatibleVideo = { [weak self] in
+            guard let self else { return }
+            self.settings.compatibleVideo.toggle()
+            self.popoverModel.compatibleVideo = self.settings.compatibleVideo
+        }
+        popoverModel.onToggleSounds = { [weak self] in
+            guard let self else { return }
+            self.settings.soundsEnabled.toggle()
+            self.syncPopoverModel()
+        }
+        popoverModel.onToggleReviewAfter = { [weak self] in
+            guard let self else { return }
+            self.settings.reviewAfterRecording.toggle()
+            self.syncPopoverModel()
+        }
+        popoverModel.onSelectLanguage = { [weak self] identifier in
+            guard let self else { return }
+            self.settings.speechLanguage = identifier
+            self.syncPopoverModel()
+        }
         popoverModel.onQuit = {
             NSApp.terminate(nil)
         }
@@ -290,6 +460,24 @@ final class MenuBarController: NSObject {
         popoverModel.selectedDisplayID = settings.selectedDisplayID
         popoverModel.mobileDevices = cachedMobileDevices
         popoverModel.selectedMobileDevice = selectedMobileDevice
+        popoverModel.reviewAfterRecording = settings.reviewAfterRecording
+        popoverModel.soundsEnabled = settings.soundsEnabled
+        popoverModel.compatibleVideo = settings.compatibleVideo
+        popoverModel.saveSubtitles = settings.saveSubtitles
+        popoverModel.logClicks = settings.logClicks
+        popoverModel.nameClicks = settings.nameClicks
+        popoverModel.accessibilityGranted = EventRecorder.isAccessibilityTrusted
+        popoverModel.onlyAppBundleID = settings.onlyAppBundleID
+        popoverModel.onlyAppName = settings.onlyAppName
+        popoverModel.recordableApps = cachedApps
+        popoverModel.speechLanguage = settings.speechLanguage
+        popoverModel.speechLanguages = cachedLanguages
+        popoverModel.latestSessionExists = settings.latestSessionURL.map {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("session.json").path)
+        } ?? false
+        popoverModel.latestResult = computeLatestResult()
+        popoverModel.lastError = lastSummary?.hasPrefix("Stopped") == true || lastSummary?.hasPrefix("Failed") == true
+            ? lastSummary : nil
 
         let latestURL = settings.effectiveProjectURL
             .appendingPathComponent("feedback", isDirectory: true)
@@ -300,6 +488,47 @@ final class MenuBarController: NSObject {
             popoverModel.latestVideoExists = FileManager.default.fileExists(atPath: latestVideo.path)
         } else {
             popoverModel.latestVideoExists = false
+        }
+    }
+
+    /// The newest brief or video ReelBrief made, wherever it was saved (not just in the current save folder).
+    private func computeLatestResult() -> LatestResult? {
+        let fm = FileManager.default
+        func modified(_ url: URL) -> Date? {
+            (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }
+        var brief: (Date, LatestResult)?
+        if let dir = settings.latestSessionURL {
+            let json = dir.appendingPathComponent("session.json")
+            let md = dir.appendingPathComponent("FEEDBACK.md")
+            if fm.fileExists(atPath: md.path), let date = modified(json) ?? modified(md) {
+                let key = "\(json.path)@\(date.timeIntervalSince1970)"
+                let stats: LatestBriefStats?
+                if let cached = cachedBriefStats, cached.key == key {
+                    stats = cached.stats
+                } else {
+                    stats = (try? SessionMetadata.load(from: json)).map {
+                        LatestBriefStats(notes: $0.activeNotes.count, flagged: $0.flaggedCount, images: $0.imageCount, finishedAt: date)
+                    }
+                    cachedBriefStats = (key, stats)
+                }
+                // Folder name of the project, not of the dated session: …/<project>/feedback/<date>
+                let project = dir.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                brief = (date, .brief(stats: stats, folderName: project, finishedAt: date))
+            }
+        }
+        var video: (Date, LatestResult)?
+        if let url = settings.latestVideoURL, fm.fileExists(atPath: url.path),
+           let date = modified(url),
+           // A Brief + Video recording keeps its video inside the session folder; the brief card covers it
+           settings.latestSessionURL.map({ !url.path.hasPrefix($0.path) }) ?? true {
+            video = (date, .video(name: url.lastPathComponent, finishedAt: date))
+        }
+        switch (brief, video) {
+        case let (b?, v?): return b.0 >= v.0 ? b.1 : v.1
+        case let (b?, nil): return b.1
+        case let (nil, v?): return v.1
+        default: return nil
         }
     }
 
@@ -368,6 +597,7 @@ final class MenuBarController: NSObject {
 
     private func beginRecording(mode: RecordingMode, source: CaptureSource) {
         activeRecordingMode = mode
+        activeRecordingStartedAt = Date()   // refined when the first frame is written
         activeCaptureSource = source
 
         let captureMic = settings.captureMic
@@ -381,35 +611,81 @@ final class MenuBarController: NSObject {
         } else {
             targetDisplayID = nil
         }
+        let allowsFlags = mode != .videoOnly
+        let onlyApp = (mode == .videoOnly) ? nil : settings.onlyAppBundleID
         let hudWindowID = recordingHUD.show(
             onDisplayID: targetDisplayID,
-            sourceLabel: source.shortLabel
-        ) { [weak self] in
-            self?.stopRecordingAndProcess()
-        }
+            sourceLabel: onlyApp != nil ? (settings.onlyAppName ?? source.shortLabel) : source.shortLabel,
+            showsFlag: allowsFlags,
+            // The pill reports the moment the button went down, a beat before anything the click closes
+            onFlag: { [weak self] pressedAt in self?.flagMoment(source: .button, at: pressedAt) },
+            onStop: { [weak self] in self?.stopRecordingAndProcess() }
+        )
         let excludedIDs: Set<CGWindowID> = hudWindowID.map { [$0] } ?? []
+        let logClicks = settings.logClicks
+        let nameClicks = settings.nameClicks
+
+        // Start the slow work now instead of after Stop (desktop briefs only; phones are recorded by other tools)
+        var live: LiveSessionAnalyzer?
+        // Video only: listen too when subtitles are on (speech only matters; the brief isn't made)
+        if !source.isMobile, allowsFlags || (settings.saveSubtitles && captureMic) {
+            let analyzer = LiveSessionAnalyzer()
+            if captureMic {
+                analyzer.beginSpeech(languageIdentifier: settings.speechLanguage,
+                                     vocabularyHints: liveVocabulary(onlyAppName: onlyApp == nil ? nil : settings.onlyAppName))
+            }
+            live = analyzer
+        }
+        liveAnalyzer = live
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 switch source {
                 case .desktop(let displayID):
-                    _ = try await self.recorder.startRecording(
+                    let requestedAt = Date()
+                    let info = try await self.recorder.startRecording(
                         displayID: displayID,
                         captureMic: captureMic,
                         captureSystemAudio: captureSystemAudio,
-                        excludedWindowIDs: excludedIDs
+                        excludedWindowIDs: excludedIDs,
+                        onlyAppBundleID: onlyApp,
+                        liveAnalyzer: live
                     )
+                    if onlyApp != nil && info.onlyAppName == nil {
+                        self.notifications.notify(
+                            title: "Recording Whole Screen",
+                            body: "\(self.settings.onlyAppName ?? "The chosen app") isn't open, so ReelBrief is recording the whole screen."
+                        )
+                    }
+                    if allowsFlags {
+                        self.eventRecorder.start(
+                            startDate: requestedAt,
+                            mapping: .init(frame: info.displayFrame, videoSize: info.videoSize),
+                            logClicks: logClicks,
+                            nameClicks: nameClicks
+                        )
+                    }
                 case .android, .iosSimulator:
                     try await self.mobileRecorder.startRecording(
                         source: source,
                         captureMic: captureMic
                     )
+                    if allowsFlags {
+                        self.eventRecorder.start(startDate: Date(), mapping: nil, logClicks: false, nameClicks: false)
+                    }
+                }
+                if allowsFlags {
+                    self.hotKeys.setFlagShortcutEnabled(true)
                 }
                 self.state = .recording(startedAt: Date(), sourceLabel: source.shortLabel)
+                SoundPlayer.shared.play(.recStart)
                 self.startTimer()
             } catch {
+                self.liveAnalyzer = nil
                 self.recordingHUD.hide()
+                _ = self.eventRecorder.stop()
+                self.hotKeys.setFlagShortcutEnabled(false)
                 self.state = .idle
                 self.lastSummary = "Start failed: \(error.localizedDescription)"
                 self.notifications.notify(
@@ -420,15 +696,32 @@ final class MenuBarController: NSObject {
         }
     }
 
+    /// Words that help live speech recognition: the project's name and the apps that are open.
+    private func liveVocabulary(onlyAppName: String?) -> [String] {
+        var hints = [settings.effectiveProjectURL.lastPathComponent]
+        if let onlyAppName { hints.append(onlyAppName) }
+        hints += NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap(\.localizedName)
+            .prefix(15)
+        return hints
+    }
+
     private func stopRecordingAndProcess() {
+        SoundPlayer.shared.play(.recStop)
         stopTimer()
         recordingHUD.hide()
+        hotKeys.setFlagShortcutEnabled(false)
+        let eventLog: RecordingEventLog? = eventRecorder.isRunning ? eventRecorder.stop() : nil
         state = .processing(status: "Finishing video...")
 
         let mode = activeRecordingMode
         let source = activeCaptureSource
         let videoOnlyDir = settings.videoOnlyOutputDirectory
         let sensitivity = settings.sensitivity
+        let live = liveAnalyzer
+        liveAnalyzer = nil
+        let startedAt = activeRecordingStartedAt
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -452,6 +745,7 @@ final class MenuBarController: NSObject {
                     videoURL = try await self.recorder.stopRecording()
                 }
             } catch {
+                if let live { Task.detached { _ = await live.finish(durationSec: 0) } }   // stop listening
                 self.state = .idle
                 self.lastSummary = "Stop failed: \(error.localizedDescription)"
                 self.notifications.notify(
@@ -462,7 +756,12 @@ final class MenuBarController: NSObject {
             }
 
             if mode == .videoOnly {
-                self.saveVideoOnly(videoURL: videoURL, outputDir: videoOnlyDir)
+                var subtitleWords: [TranscriptWord] = []
+                if let live {
+                    self.state = .processing(status: "Saving subtitles...")
+                    subtitleWords = await live.finish(durationSec: 0).transcript?.words ?? []
+                }
+                self.saveVideoOnly(videoURL: videoURL, outputDir: videoOnlyDir, startedAt: startedAt, subtitleWords: subtitleWords)
                 if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
                 if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
                 return
@@ -471,7 +770,18 @@ final class MenuBarController: NSObject {
             let projectURL = self.settings.effectiveProjectURL
             try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
 
-            if !ModelDownloader.isModelInstalled() {
+            let language = self.settings.speechLanguage
+            let appleCanTranscribe = await SpeechTranscription.appleSupports(languageIdentifier: language)
+            if !appleCanTranscribe && !DependencyChecker.check().hasWhisperCLI {
+                self.state = .idle
+                self.lastSummary = "Needs speech-to-text"
+                self.notifications.notify(
+                    title: "Speech Recognition Missing",
+                    body: "This Mac has no built-in speech recognition for this language. Install Whisper (see ReelBrief › Setup), then record again."
+                )
+                return
+            }
+            if !appleCanTranscribe && !ModelDownloader.isModelInstalled() {
                 self.state = .downloadingModel(progress: 0)
                 do {
                     _ = try await ModelDownloader.ensureModelInstalled { [weak self] progress in
@@ -492,28 +802,43 @@ final class MenuBarController: NSObject {
 
             self.state = .processing(status: "Processing...")
 
-            let config = ProcessingConfig(
+            var config = ProcessingConfig(
                 videoURL: videoURL,
                 projectDirectory: projectURL,
                 modelPath: nil,
                 keepRawVideo: (mode == .feedbackAndVideo),
                 sensitivity: sensitivity,
+                engine: .automatic,
+                languageIdentifier: language,
                 separateAudioURL: separateAudioURL,
                 deviceLogURL: deviceLogURL,
                 deviceLogPlatform: deviceLogPlatform,
                 recordingStartEpoch: recordingStartEpoch,
-                sourceLabel: sourceLabel
+                sourceLabel: sourceLabel,
+                eventLog: eventLog
             )
+            config.writeSubtitles = self.settings.saveSubtitles
+            config.recordingStartedAt = startedAt
+            if let live, let duration = try? await MediaReader.duration(of: videoURL) {
+                // What was already done while recording; anything missing is done now, as before
+                let results = await live.finish(durationSec: duration)
+                config.liveTranscript = results.transcript
+                config.liveFrames = results.frames.isEmpty ? nil : results.frames
+            }
 
             let processingTask = Task.detached(priority: .userInitiated) { [weak self] in
                 let processor = SessionProcessor()
                 return try await processor.process(config: config) { [weak self] stage in
                     let label: String
                     switch stage {
+                    case .preparingSpeech:
+                        label = "Getting speech ready (one time)..."
                     case .extractingAudio:
                         label = "Preparing audio..."
                     case .transcribing:
                         label = "Writing notes..."
+                    case .scanningVideo:
+                        label = "Finding screen changes..."
                     case .analyzingFrames(let current, let total):
                         label = "Screenshots \(current)/\(total)..."
                     case .writingReport:
@@ -532,17 +857,29 @@ final class MenuBarController: NSObject {
                 if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
                 if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
 
-                let moments = result.metadata.momentCount
-                let changes = result.metadata.visualChangeCount
-                self.lastSummary = "Last: \(moments) note(s) · \(changes) before/after"
+                let meta = result.metadata
+                let notes = meta.activeNotes.count
+                let flagged = meta.flaggedCount
+                self.settings.latestSessionURL = result.sessionDirectory
+                if mode == .feedbackAndVideo {
+                    if let kept = SessionProcessor.keptVideo(in: result.sessionDirectory) {
+                        self.settings.latestVideoURL = kept
+                    }
+                }
+                self.lastSummary = "Last: \(notes) note\(notes == 1 ? "" : "s")" + (flagged > 0 ? " · \(flagged) flagged" : "") + " · \(meta.imageCount) images"
                 self.state = .idle
+                SoundPlayer.shared.play(.briefReady)
                 self.notifications.notify(
                     title: "Brief Ready",
-                    body: "Saved \(moments) note(s) and \(changes) before/after shot(s) in \(projectURL.lastPathComponent)."
+                    body: "\(notes) note\(notes == 1 ? "" : "s")\(flagged > 0 ? " (\(flagged) flagged)" : "") and \(meta.imageCount) screenshots saved in \(projectURL.lastPathComponent)."
                 )
+                if self.settings.reviewAfterRecording {
+                    self.showReview(sessionDirectory: result.sessionDirectory)
+                }
             } catch {
                 self.lastSummary = "Failed: \(error.localizedDescription)"
                 self.state = .idle
+                SoundPlayer.shared.play(.problem)
                 self.notifications.notify(
                     title: "Processing Failed",
                     body: error.localizedDescription
@@ -551,12 +888,13 @@ final class MenuBarController: NSObject {
         }
     }
 
-    private func saveVideoOnly(videoURL: URL, outputDir: URL) {
+    private func saveVideoOnly(videoURL: URL, outputDir: URL, startedAt: Date?, subtitleWords: [TranscriptWord] = []) {
         do {
             try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            let filename = "Recording_\(formatter.string(from: Date())).mp4"
+            // Same pattern as brief videos: ReelBrief_<when Record was pressed>.mp4
+            let filename = SessionProcessor.videoFileName(
+                sessionId: SessionProcessor.makeSessionId(date: startedAt ?? Date()), ext: "mp4"
+            )
             let destinationURL = outputDir.appendingPathComponent(filename)
             try? FileManager.default.removeItem(at: destinationURL)
             do {
@@ -566,6 +904,9 @@ final class MenuBarController: NSObject {
                 try? FileManager.default.removeItem(at: videoURL)
             }
 
+            if settings.saveSubtitles, !subtitleWords.isEmpty {
+                try? SubtitleWriter.write(words: subtitleWords, nextTo: destinationURL)
+            }
             settings.latestVideoURL = destinationURL
             lastSummary = "Saved: \(filename)"
             state = .idle
@@ -612,6 +953,17 @@ final class MenuBarController: NSObject {
                let displays = try? await self.recorder.listDisplays() {
                 self.cachedDisplays = displays
             }
+            if CGPreflightScreenCaptureAccess(),
+               let apps = try? await self.recorder.listRecordableApps() {
+                self.cachedApps = apps
+            }
+            if self.cachedLanguages.isEmpty {
+                let locales = await SpeechTranscription.appleSupportedLanguages()
+                let current = Locale.current
+                self.cachedLanguages = locales
+                    .map { (id: $0.identifier(.bcp47), name: current.localizedString(forIdentifier: $0.identifier) ?? $0.identifier) }
+                    .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            }
             let devices = await DeviceDiscovery.discoverMobileDevices()
             self.cachedMobileDevices = devices
             if let selected = self.selectedMobileDevice, !devices.contains(selected) {
@@ -628,18 +980,17 @@ final class MenuBarController: NSObject {
     private func presentProjectFolderPicker(message: String? = nil) -> URL? {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
-        panel.title = "Choose Save Folder"
-        if let message {
-            panel.message = message
-        }
-        panel.prompt = "Select"
+        panel.title = "Choose Where to Save"
+        panel.message = message ?? "Go into the folder you want (usually your project folder), then click “Save Here”. ReelBrief keeps using it until you change it."
+        panel.prompt = "Save Here"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        if let currentURL = settings.targetProjectURL {
-            panel.directoryURL = currentURL
-        }
+        // Start in the folder in use now (it used to open wherever the last panel was, e.g. Movies)
+        let current = settings.effectiveProjectURL
+        try? FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        panel.directoryURL = current
 
         if panel.runModal() == .OK, let selectedURL = panel.url {
             settings.targetProjectURL = selectedURL
@@ -651,9 +1002,10 @@ final class MenuBarController: NSObject {
     private func presentVideoOnlyFolderPicker() {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
-        panel.title = "Choose Videos Folder"
-        panel.message = "Pick where Video Only recordings are saved."
-        panel.prompt = "Select"
+        panel.title = "Choose Where to Save Videos"
+        panel.message = "Go into the folder you want, then click “Save Here”. ReelBrief keeps using it until you change it."
+        panel.prompt = "Save Here"
+        try? FileManager.default.createDirectory(at: settings.videoOnlyOutputDirectory, withIntermediateDirectories: true)
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -665,9 +1017,107 @@ final class MenuBarController: NSObject {
         }
     }
 
-    private func copyAgentPrompt() {
-        let projectURL = settings.effectiveProjectURL
-        let prompt = SessionProcessor.agentPrompt(for: projectURL)
+    /// Design preview: a fake recording pill with a running timer, working Flag (count + sound) and Stop.
+    func showDesignPreview(sessionDirectory: URL?) {
+        var flags = 0
+        var running = true
+        // Every flag is logged with how long ago it was pressed (for UI tests): REELBRIEF_FLAG_LOG=<file>
+        let logURL = ProcessInfo.processInfo.environment["REELBRIEF_FLAG_LOG"].map { URL(fileURLWithPath: $0) }
+        let flag: (FlagSource, Date) -> Void = { [weak self] source, pressedAt in
+            flags += 1
+            self?.recordingHUD.didFlag(count: flags, viaKeys: source == .hotkey)
+            SoundPlayer.shared.play(.flag)
+            if let logURL {
+                let line = String(format: "flag %d source=%@ pressed=%.3f handled=%.3f\n", flags, source.rawValue,
+                                  pressedAt.timeIntervalSince1970, Date().timeIntervalSince1970)
+                if let h = try? FileHandle(forWritingTo: logURL) {
+                    h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+                } else {
+                    try? Data(line.utf8).write(to: logURL)
+                }
+            }
+        }
+        previewFlag = flag
+        hotKeys.setFlagShortcutEnabled(true)
+        SoundPlayer.shared.play(.recStart)
+        _ = recordingHUD.show(
+            onDisplayID: nil,
+            sourceLabel: "Desktop",
+            showsFlag: true,
+            onFlag: { pressedAt in flag(.button, pressedAt) },
+            onStop: { [weak self] in
+                running = false
+                self?.previewFlag = nil
+                self?.hotKeys.setFlagShortcutEnabled(false)
+                self?.recordingHUD.hide()
+                SoundPlayer.shared.play(.recStop)
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    SoundPlayer.shared.play(.briefReady)
+                    self?.syncPopoverModel()
+                }
+            }
+        )
+        Task { @MainActor [weak self] in
+            var seconds = 0
+            while running {
+                self?.recordingHUD.update(elapsedSeconds: seconds)
+                try? await Task.sleep(for: .seconds(1))
+                seconds += 1
+            }
+        }
+        if let sessionDirectory {
+            showReview(sessionDirectory: sessionDirectory)
+        }
+        // REELBRIEF_SNAPSHOT_DIR=<dir>: save the pill as it looks idle, after a click flag, and after a key flag
+        if let dir = ProcessInfo.processInfo.environment["REELBRIEF_SNAPSHOT_DIR"] {
+            Task { @MainActor [weak self] in
+                @MainActor func save(_ name: String) {
+                    try? self?.recordingHUD.snapshotPNG()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+                }
+                try? await Task.sleep(for: .seconds(1.5)); save("pill-idle.png")
+                self?.recordingHUD.didFlag(count: 1)
+                try? await Task.sleep(for: .milliseconds(120)); save("pill-click-flag.png")
+                try? await Task.sleep(for: .seconds(1))
+                self?.recordingHUD.didFlag(count: 2, viaKeys: true)
+                try? await Task.sleep(for: .milliseconds(120)); save("pill-key-flag.png")
+                try? await Task.sleep(for: .seconds(1)); save("pill-after.png")
+            }
+        }
+    }
+
+    private func showReviewForLatest() {
+        if let dir = settings.latestSessionURL {
+            showReview(sessionDirectory: dir)
+            return
+        }
+        let latest = settings.effectiveProjectURL.appendingPathComponent("feedback/latest", isDirectory: true)
+        showReview(sessionDirectory: latest.resolvingSymlinksInPath())
+    }
+
+    private func showReview(sessionDirectory: URL) {
+        do {
+            try reviewController.show(
+                sessionDirectory: sessionDirectory,
+                reviewAfterRecording: settings.reviewAfterRecording,
+                sortIntoTypes: settings.sortNotesIntoTypes,
+                // The prompt for THIS brief (not whatever was recorded last)
+                onCopyPrompt: { [weak self] in self?.copyAgentPrompt(sessionDirectory: sessionDirectory) },
+                onToggleReviewAfter: { [weak self] value in
+                    self?.settings.reviewAfterRecording = value
+                },
+                onToggleSortIntoTypes: { [weak self] value in
+                    self?.settings.sortNotesIntoTypes = value
+                }
+            )
+        } catch {
+            notifications.notify(title: "Could Not Open Notes", body: error.localizedDescription)
+        }
+    }
+
+    private func copyAgentPrompt(sessionDirectory: URL? = nil) {
+        let prompt = (sessionDirectory ?? settings.latestSessionURL).map { SessionProcessor.agentPrompt(sessionDirectory: $0) }
+            ?? SessionProcessor.agentPrompt(for: settings.effectiveProjectURL)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(prompt, forType: .string)
@@ -706,12 +1156,12 @@ final class MenuBarController: NSObject {
     }
 
     private func openLatestFeedback() {
-        let projectURL = settings.effectiveProjectURL
-        let latestURL = projectURL
-            .appendingPathComponent("feedback", isDirectory: true)
-            .appendingPathComponent("latest", isDirectory: true)
         popover.performClose(nil)
-        NSWorkspace.shared.open(latestURL)
+        if let dir = settings.latestSessionURL {
+            NSWorkspace.shared.activateFileViewerSelecting([dir.appendingPathComponent("FEEDBACK.md")])
+        } else {
+            NSWorkspace.shared.open(settings.effectiveProjectURL.appendingPathComponent("feedback/latest", isDirectory: true))
+        }
     }
 
     private func openLatestVideo() {
@@ -765,5 +1215,82 @@ final class MenuBarController: NSObject {
 
     @objc private func handleQuit() {
         NSApp.terminate(nil)
+    }
+}
+
+
+// MARK: - Settings panel beside the popover
+
+private final class SettingsSidePanel: NSPanel {
+    override var canBecomeKey: Bool { true }   // Esc and the dropdowns need key focus
+}
+
+extension MenuBarController {
+    func openSettingsPanel() {
+        guard popover.isShown, let popoverWindow = popover.contentViewController?.view.window else { return }
+        onRefreshSourcesForPanel()
+        if settingsPanel == nil {
+            let panel = SettingsSidePanel(
+                contentRect: NSRect(x: 0, y: 0, width: 348, height: 400),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered, defer: false
+            )
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+            panel.isReleasedWhenClosed = false
+            panel.hidesOnDeactivate = false
+            panel.animationBehavior = .utilityWindow
+            panel.contentViewController = NSHostingController(
+                rootView: MenuBarPopoverView(model: popoverModel, isSettingsPanel: true)
+            )
+            settingsPanel = panel
+        }
+        guard let panel = settingsPanel else { return }
+        panel.level = popoverWindow.level
+        popoverModel.settingsPanelOpen = true
+        positionSettingsPanel()
+        if panel.parent == nil { popoverWindow.addChildWindow(panel, ordered: .above) }
+        panel.orderFront(nil)
+        panel.makeKey()
+    }
+
+    func closeSettingsPanel() {
+        popoverModel.settingsPanelOpen = false
+        guard let panel = settingsPanel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+    }
+
+    /// Right of the popover, top edges level, as tall as its content but never past the screen bottom.
+    /// No room on the right → left of the popover.
+    func positionSettingsPanel() {
+        guard let panel = settingsPanel, let popoverWindow = popover.contentViewController?.view.window,
+              let screen = popoverWindow.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let pop = popoverWindow.frame
+        let contentView = popover.contentViewController?.view
+        // the popover window has a transparent margin + arrow; align with the visible card
+        let card = contentView.map { $0.convert($0.bounds, to: nil) }.map { popoverWindow.convertToScreen($0) } ?? pop
+        let gap: CGFloat = 8
+        let width: CGFloat = 348
+        let top = card.maxY
+        let height = min(settingsPanelContentHeight, top - visible.minY - 8)
+        var x = card.maxX + gap
+        if x + width > visible.maxX - 4 { x = card.minX - gap - width }
+        panel.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: true, animate: false)
+    }
+
+    private func onRefreshSourcesForPanel() {
+        popoverModel.onRefreshSources?()
+    }
+}
+
+extension MenuBarController: NSPopoverDelegate {
+    nonisolated func popoverDidClose(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            self?.removePopoverMonitors()
+            self?.closeSettingsPanel()
+        }
     }
 }

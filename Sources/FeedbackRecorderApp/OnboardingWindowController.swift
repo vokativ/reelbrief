@@ -60,6 +60,11 @@ final class OnboardingViewModel {
     func refreshStatus() {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        // `-previewSetupAsNew YES`: show Setup as a brand-new user sees it (design checks; changes no permissions)
+        if UserDefaults.standard.bool(forKey: "previewSetupAsNew") {
+            screenRecordingGranted = false
+            microphoneStatus = .notDetermined
+        }
         dependencyStatus = DependencyChecker.check()
         selectedMode = settings.lastRecordingMode
         targetProjectURL = settings.targetProjectURL
@@ -75,6 +80,9 @@ final class OnboardingViewModel {
     }
 
     func openSettingsAndApplications() {
+        // Puts ReelBrief in the Screen Recording list (switched off) so it only needs flipping on.
+        // macOS shows its own prompt the first time; later calls just return.
+        _ = CGRequestScreenCaptureAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
@@ -163,7 +171,84 @@ final class OnboardingViewModel {
 private struct OnboardingView: View {
     @Bindable var viewModel: OnboardingViewModel
 
+    /// Real height of everything in the window, measured (not guessed).
+    @State private var contentHeight: CGFloat = 700
+    /// True while part of the content is hidden below the window's bottom edge.
+    @State private var hasMoreBelow = false
+
     var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    content
+                    Color.clear.frame(height: 1).id("setup-bottom")
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollIndicators(.visible)
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentOffset.y + geo.containerSize.height < geo.contentSize.height - 12
+            } action: { _, more in
+                withAnimation(.easeOut(duration: 0.2)) { hasMoreBelow = more }
+            }
+            // When the screen is too short for everything, say so: a fade plus a "More below" button
+            .overlay(alignment: .bottom) {
+                if hasMoreBelow {
+                    moreBelowCue {
+                        withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("setup-bottom", anchor: .bottom) }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+        }
+        .frame(width: 600, height: windowHeight)
+    }
+
+    private func moreBelowCue(scroll: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [Color(nsColor: .windowBackgroundColor).opacity(0),
+                                    Color(nsColor: .windowBackgroundColor)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 36)
+                .allowsHitTesting(false)
+            HStack {
+                Spacer()
+                Button(action: scroll) {
+                    HStack(spacing: 6) {
+                        Text("More below")
+                            .font(.callout.weight(.semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.callout.weight(.bold))
+                            .symbolEffect(.bounce, options: .repeat(.periodic(delay: 2.5)))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.accentColor))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .help("Scroll down to see the rest of Setup")
+                Spacer()
+            }
+            .padding(.bottom, 12)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    /// As tall as the content, so nothing needs scrolling — unless the screen is too short for it.
+    private var windowHeight: CGFloat {
+        let screen = NSApp.keyWindow?.screen ?? NSScreen.main
+        let titleBar: CGFloat = 32
+        var available = (screen?.visibleFrame.height ?? 900) - titleBar - 8
+        // `-previewSetupMaxHeight 600`: pretend the screen is short (design checks)
+        let previewMax = UserDefaults.standard.double(forKey: "previewSetupMaxHeight")
+        if previewMax > 0 { available = min(available, previewMax) }
+        return min(contentHeight, max(420, available))
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             // Header with vintage cameraman app icon
             HStack(spacing: 14) {
@@ -177,12 +262,19 @@ private struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Welcome to ReelBrief")
                         .font(.title2.bold())
-                    Text("Show and tell for your screen. Private and free on your Mac.")
+                    Text("Show and tell for your screen.\nPrivate and free on your Mac.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    Text("100% local · Zero cloud uploads · Zero API fees")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 12)
+
+                // The promises sit in the header's empty right side, so they cost no height
+                VStack(alignment: .leading, spacing: 4) {
+                    promise("lock.fill", "100% on this Mac")
+                    promise("icloud.slash", "No cloud uploads")
+                    promise("creditcard", "No API fees")
                 }
             }
 
@@ -195,16 +287,16 @@ private struct OnboardingView: View {
                     detail: "Press \(HotKeyManager.defaultShortcutDisplay). Speak as you click."
                 )
                 storyCard(
-                    icon: "sparkles.rectangle.stack",
-                    tint: .blue,
-                    title: "2. Auto notes & shots",
-                    detail: "Writes your notes. Pairs before/after shots."
+                    icon: "flag.fill",
+                    tint: .orange,
+                    title: "2. Flag problems",
+                    detail: "Press \(HotKeyManager.flagShortcutDisplay) or say “flag this”. Notes & shots are automatic."
                 )
                 storyCard(
                     icon: "doc.on.doc.fill",
                     tint: .green,
                     title: "3. Paste or save",
-                    detail: "Copy one AI prompt, or save a video."
+                    detail: "Check your notes, then copy one AI prompt."
                 )
             }
 
@@ -212,211 +304,223 @@ private struct OnboardingView: View {
 
             // Setup Checklist
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
+                // Allowed permissions are small green chips on the title line (no vertical space);
+                // only what still needs doing gets a full row below.
+                HStack(spacing: 8) {
                     Text("1. Permissions")
                         .font(.headline)
-                    Spacer()
-                    Button("Refresh Status") {
-                        viewModel.refreshStatus()
+                        .fixedSize()
+                    if viewModel.microphoneStatus == .authorized {
+                        allowedChip("mic.fill", "Microphone")
                     }
-                    .controlSize(.small)
+                    if viewModel.screenRecordingGranted {
+                        allowedChip("rectangle.dashed.badge.record", "Screen Recording")
+                    }
+                    Spacer(minLength: 0)
+                    if !permissionsDone {
+                        Button("Refresh Status") {
+                            viewModel.refreshStatus()
+                        }
+                        .controlSize(.small)
+                    }
                 }
 
-                // Screen Recording (ONE clear button + looping drag-and-drop animation when needed)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: viewModel.screenRecordingGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
+                if viewModel.microphoneStatus != .authorized {
+                    // Microphone first: a simple yes/no popup, no restart (Screen Recording needs System Settings + a restart)
+                    checklistRow(
+                        title: "Microphone",
+                        subtitle: "Lets ReelBrief hear your voice so it can write down what you say. A quick popup — no restart.",
+                        isReady: viewModel.microphoneStatus == .authorized,
+                        statusText: microphoneStatusLabel,
+                        buttonTitle: viewModel.microphoneStatus == .authorized ? "Allowed" : "Allow Access",
+                        buttonDisabled: viewModel.microphoneStatus == .authorized
+                    ) {
+                        viewModel.requestMicrophone()
+                    }
+                }
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text("Screen Recording")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(viewModel.screenRecordingGranted ? "Allowed" : "Needed")
-                                    .font(.caption2.weight(.medium))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background((viewModel.screenRecordingGranted ? Color.green : Color.orange).opacity(0.15))
-                                    .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
-                                    .clipShape(Capsule())
+                if !viewModel.screenRecordingGranted {
+                    // Screen Recording (ONE clear button + looping drag-and-drop animation when needed)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: viewModel.screenRecordingGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("Screen Recording")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(viewModel.screenRecordingGranted ? "Allowed" : "Needed")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((viewModel.screenRecordingGranted ? Color.green : Color.orange).opacity(0.15))
+                                        .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
+                                        .clipShape(Capsule())
+                                }
+                                if !viewModel.screenRecordingGranted {
+                                    Text("Turn on ReelBrief in Screen Recording. Not in the list? Drag it in from Applications.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                            Text(viewModel.screenRecordingGranted
-                                 ? "ReelBrief can capture your screen and screenshots."
-                                 : "Drag ReelBrief from Applications into Screen Recording, then flip it on.")
-                                .font(.caption)
+
+                            Spacer(minLength: 8)
+
+                            if !viewModel.screenRecordingGranted {
+                                Button("Open Settings & Applications") {
+                                    viewModel.openSettingsAndApplications()
+                                }
+                                .controlSize(.small)
+                                .buttonStyle(.borderedProminent)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+
+                        if !viewModel.screenRecordingGranted {
+                            ScreenRecordingDragAnimationView()
+                        }
+
+                        if !viewModel.screenRecordingGranted {
+                            Text("Heads up: On your first recording, macOS asks to 'bypass the private window picker.' Click **Allow** — every 1-click Mac screen recorder needs this.")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-
-                        Spacer(minLength: 8)
-
-                        if viewModel.screenRecordingGranted {
-                            Button("Open Settings") {
-                                viewModel.openScreenRecordingSettings()
-                            }
-                            .controlSize(.small)
-                            .fixedSize(horizontal: true, vertical: false)
-                        } else {
-                            Button("Open Settings & Applications") {
-                                viewModel.openSettingsAndApplications()
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
                     }
-
-                    if !viewModel.screenRecordingGranted {
-                        ScreenRecordingDragAnimationView()
-                    }
-
-                    Text("Heads up: On your first recording, macOS asks to 'bypass the private window picker.' Click **Allow** — every 1-click Mac screen recorder needs this.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(10)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                // Microphone
-                checklistRow(
-                    title: "Microphone",
-                    subtitle: "Lets ReelBrief hear your voice so it can write down what you say.",
-                    isReady: viewModel.microphoneStatus == .authorized,
-                    statusText: microphoneStatusLabel,
-                    buttonTitle: viewModel.microphoneStatus == .authorized ? "Allowed" : "Allow Access",
-                    buttonDisabled: viewModel.microphoneStatus == .authorized
-                ) {
-                    viewModel.requestMicrophone()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, viewModel.screenRecordingGranted ? 7 : 10)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
 
-                // Local Tools (ffmpeg + whisper-cpp for Feedback modes)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: viewModel.dependencyStatus.isFeedbackReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
+                // Speech-to-Text is not a permission: only shown when something must be installed
+                if !viewModel.dependencyStatus.isFeedbackReady {
+                    // Local Tools (ffmpeg + whisper-cpp for Feedback modes)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: viewModel.dependencyStatus.isFeedbackReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text("Local Tools")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(viewModel.dependencyStatus.isFeedbackReady ? "All tools ready" : "Needed")
-                                    .font(.caption2.weight(.medium))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background((viewModel.dependencyStatus.isFeedbackReady ? Color.green : Color.orange).opacity(0.15))
-                                    .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
-                                    .clipShape(Capsule())
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("Speech-to-Text")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(viewModel.dependencyStatus.isFeedbackReady
+                                         ? (viewModel.dependencyStatus.hasAppleSpeech ? "Built in" : "Ready")
+                                         : "Needed")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((viewModel.dependencyStatus.isFeedbackReady ? Color.green : Color.orange).opacity(0.15))
+                                        .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
+                                        .clipShape(Capsule())
+                                }
+                                if !viewModel.dependencyStatus.isFeedbackReady {
+                                    Text("This macOS version has no built-in speech engine ReelBrief can use. Install Whisper (one command) to get notes. Video Only works without it.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                            Text(viewModel.dependencyStatus.isFeedbackReady
-                                 ? "ffmpeg and whisper-cpp are ready on your Mac."
-                                 : "Missing: \(viewModel.dependencyStatus.missingFeedbackPackages.joined(separator: ", ")). Needed for notes & screenshots (Video Only works without them).")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
 
-                        Spacer(minLength: 8)
+                            Spacer(minLength: 8)
+
+                            if !viewModel.dependencyStatus.isFeedbackReady {
+                                Button("Re-check") {
+                                    viewModel.refreshStatus()
+                                }
+                                .controlSize(.small)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
 
                         if !viewModel.dependencyStatus.isFeedbackReady {
-                            Button("Re-check") {
-                                viewModel.refreshStatus()
+                            HStack(spacing: 8) {
+                                Button {
+                                    viewModel.copyInstallPrompt()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: viewModel.justCopiedInstallPrompt ? "checkmark" : "sparkles")
+                                            .font(.caption2)
+                                        Text(viewModel.justCopiedInstallPrompt ? "Copied!" : "Copy AI Prompt")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(viewModel.justCopiedInstallPrompt ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.14))
+                                    .foregroundStyle(viewModel.justCopiedInstallPrompt ? Color.green : Color.accentColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    viewModel.copyInstallCommand()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: viewModel.justCopiedInstallCommand ? "checkmark" : "terminal")
+                                            .font(.caption2)
+                                        Text(viewModel.justCopiedInstallCommand ? "Copied!" : "Copy Command")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(viewModel.justCopiedInstallCommand ? Color.green.opacity(0.18) : Color.primary.opacity(0.08))
+                                    .foregroundStyle(viewModel.justCopiedInstallCommand ? Color.green : Color.primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .controlSize(.small)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.leading, 32)
                         }
                     }
-
-                    if !viewModel.dependencyStatus.isFeedbackReady {
-                        HStack(spacing: 8) {
-                            Button {
-                                viewModel.copyInstallPrompt()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: viewModel.justCopiedInstallPrompt ? "checkmark" : "sparkles")
-                                        .font(.caption2)
-                                    Text(viewModel.justCopiedInstallPrompt ? "Copied!" : "Copy AI Prompt")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(viewModel.justCopiedInstallPrompt ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.14))
-                                .foregroundStyle(viewModel.justCopiedInstallPrompt ? Color.green : Color.accentColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                viewModel.copyInstallCommand()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: viewModel.justCopiedInstallCommand ? "checkmark" : "terminal")
-                                        .font(.caption2)
-                                    Text(viewModel.justCopiedInstallCommand ? "Copied!" : "Copy Command")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(viewModel.justCopiedInstallCommand ? Color.green.opacity(0.18) : Color.primary.opacity(0.08))
-                                .foregroundStyle(viewModel.justCopiedInstallCommand ? Color.green : Color.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.leading, 32)
-                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, viewModel.dependencyStatus.isFeedbackReady ? 7 : 10)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
-                .padding(10)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
             // 2. Unified Default Mode & Save Location Card
             VStack(alignment: .leading, spacing: 10) {
-                Text("2. Default Mode & Save Location")
+                Text("2. What You Get & Where It's Saved")
                     .font(.headline)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        setupModePill(.feedbackOnly, title: "Feedback", subtitle: "Notes + shots", icon: "doc.text.image")
-                        setupModePill(.feedbackAndVideo, title: "+ Video", subtitle: "Notes, shots & .mp4", icon: "film.stack")
-                        setupModePill(.videoOnly, title: "Video Only", subtitle: "Just save a video", icon: "video.fill")
+                    ModePicker(selected: viewModel.selectedMode) { mode in
+                        viewModel.selectMode(mode)
                     }
+                    Text("You can switch any time from the menu bar.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
                     Divider()
 
                     HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: viewModel.isSaveLocationReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        // A save folder always exists, so no status badge: just where it goes
+                        Image(systemName: "folder.fill")
                             .font(.title3)
-                            .foregroundStyle(viewModel.isSaveLocationReady ? .green : .orange)
+                            .foregroundStyle(Color.accentColor)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(viewModel.selectedMode == .videoOnly ? "Videos Folder" : "Save Folder")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("Ready")
-                                    .font(.caption2.weight(.medium))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.green.opacity(0.15))
-                                    .foregroundStyle(.green)
-                                    .clipShape(Capsule())
-                            }
+                            Text(viewModel.selectedMode == .videoOnly ? "Videos are saved to" : "Briefs are saved to")
+                                .font(.subheadline.weight(.semibold))
                             Text(saveLocationDescription)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            if isUsingDefaultForCurrentMode {
-                                Text("Saves here by default. Pick your project folder anytime.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
+                            Text(isUsingDefaultForCurrentMode && viewModel.selectedMode != .videoOnly
+                                 ? "Used for every recording until you change it. Tip: pick your project folder so your AI assistant finds the brief."
+                                 : "Used for every recording until you change it.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         Spacer(minLength: 8)
@@ -432,14 +536,14 @@ private struct OnboardingView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
-            Spacer(minLength: 0)
-
             // Footer
             HStack {
-                Text("macOS may ask to reopen ReelBrief after you allow Screen Recording.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !viewModel.screenRecordingGranted {
+                    Text("After you allow Screen Recording, macOS asks to quit & reopen ReelBrief. It comes back on its own.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 Button(viewModel.allReady ? "Done — Ready to Record" : "I'll Finish Later") {
                     viewModel.completeOnboarding()
@@ -450,10 +554,7 @@ private struct OnboardingView: View {
             }
         }
         .padding(22)
-        .frame(
-            width: 600,
-            height: (viewModel.screenRecordingGranted ? 690 : 815) + (viewModel.dependencyStatus.isFeedbackReady ? 0 : 40)
-        )
+        .frame(width: 600, alignment: .topLeading)
     }
 
     private var microphoneStatusLabel: String {
@@ -486,9 +587,9 @@ private struct OnboardingView: View {
 
     private var saveLocationButtonTitle: String {
         if viewModel.selectedMode == .videoOnly {
-            return "Change Folder..."
+            return "Change…"
         }
-        return viewModel.isUsingDefaultProjectFolder ? "Choose Project Folder..." : "Change Folder..."
+        return viewModel.isUsingDefaultProjectFolder ? "Choose Project Folder…" : "Change…"
     }
 
     private func storyCard(icon: String, tint: Color, title: String, detail: String) -> some View {
@@ -509,35 +610,41 @@ private struct OnboardingView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private func setupModePill(_ mode: RecordingMode, title: String, subtitle: String, icon: String) -> some View {
-        let isSelected = viewModel.selectedMode == mode
-        return Button {
-            viewModel.selectMode(mode)
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Image(systemName: icon)
-                        .font(.caption)
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                }
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(isSelected ? Color.accentColor.opacity(0.9) : Color.secondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            )
+    private var permissionsDone: Bool {
+        viewModel.microphoneStatus == .authorized && viewModel.screenRecordingGranted
+            && viewModel.dependencyStatus.isFeedbackReady
+    }
+
+    /// A granted permission: one small green outlined chip with a check.
+    private func allowedChip(_ symbol: String, _ title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 9, weight: .heavy))
+            Image(systemName: symbol)
+                .font(.caption2.weight(.semibold))
+            Text(title)
+                .font(.caption.weight(.semibold))
         }
-        .buttonStyle(.plain)
+        .fixedSize()
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .foregroundStyle(Color.green)
+        .background(Capsule().fill(Color.green.opacity(0.10)))
+        .overlay(Capsule().strokeBorder(Color.green.opacity(0.55), lineWidth: 1))
+        .help("\(title) is allowed")
+        .accessibilityLabel("\(title) allowed")
+    }
+
+    private func promise(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.green)
+                .frame(width: 14)
+            Text(text)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func checklistRow(
@@ -566,19 +673,25 @@ private struct OnboardingView: View {
                         .foregroundStyle(isReady ? .green : .orange)
                         .clipShape(Capsule())
                 }
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                // Allowed = nothing to do: fold to one line. The explanation only shows while it's needed.
+                if !isReady {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
 
             Spacer(minLength: 8)
 
-            Button(buttonTitle, action: action)
-                .controlSize(.small)
-                .disabled(buttonDisabled)
+            if !isReady {
+                Button(buttonTitle, action: action)
+                    .controlSize(.small)
+                    .disabled(buttonDisabled)
+            }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, isReady ? 7 : 10)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
@@ -849,6 +962,7 @@ final class OnboardingWindowController {
     private let viewModel: OnboardingViewModel
     private let onDidClose: (() -> Void)?
     private var window: NSWindow?
+    private var resizeObserver: (any NSObjectProtocol)?
     private var keyObserver: NSObjectProtocol?
     private var closeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
@@ -905,6 +1019,21 @@ final class OnboardingWindowController {
             newWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             newWindow.center()
             self.window = newWindow
+
+            // When the content grows, the window grows: keep it fully on screen (below the menu bar).
+            self.resizeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResizeNotification,
+                object: newWindow,
+                queue: .main
+            ) { [weak newWindow] _ in
+                MainActor.assumeIsolated {
+                    guard let newWindow, let visible = (newWindow.screen ?? NSScreen.main)?.visibleFrame else { return }
+                    var frame = newWindow.frame
+                    if frame.maxY > visible.maxY { frame.origin.y = visible.maxY - frame.height }
+                    if frame.minY < visible.minY { frame.origin.y = max(visible.minY, visible.maxY - frame.height) }
+                    if frame != newWindow.frame { newWindow.setFrame(frame, display: true) }
+                }
+            }
 
             self.keyObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didBecomeKeyNotification,

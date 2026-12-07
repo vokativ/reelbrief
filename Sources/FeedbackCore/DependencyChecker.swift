@@ -1,43 +1,49 @@
 import Foundation
 
 public struct DependencyStatus: Sendable, Equatable {
-    public let hasFFmpeg: Bool
-    public let hasFFprobe: Bool
+    /// Apple's built-in on-device speech recognition (macOS 26+). When true, Feedback mode needs nothing installed.
+    public let hasAppleSpeech: Bool
     public let hasWhisperCLI: Bool
     public let hasADB: Bool
     public let hasScrcpy: Bool
     public let hasSimctl: Bool
 
     public init(
-        hasFFmpeg: Bool,
-        hasFFprobe: Bool,
+        hasAppleSpeech: Bool,
         hasWhisperCLI: Bool,
         hasADB: Bool,
         hasScrcpy: Bool,
         hasSimctl: Bool
     ) {
-        self.hasFFmpeg = hasFFmpeg
-        self.hasFFprobe = hasFFprobe
+        self.hasAppleSpeech = hasAppleSpeech
         self.hasWhisperCLI = hasWhisperCLI
         self.hasADB = hasADB
         self.hasScrcpy = hasScrcpy
         self.hasSimctl = hasSimctl
     }
 
-    /// Homebrew packages missing for Desktop / Mobile Feedback modes (`ffmpeg` provides both `ffmpeg` and `ffprobe`).
+    /// Homebrew packages missing for Feedback modes. Empty on macOS 26+ (Apple speech is built in);
+    /// older Macs need `whisper-cpp` (video and images are handled by built-in AVFoundation).
     public var missingFeedbackPackages: [String] {
-        var missing: [String] = []
-        if !hasFFmpeg || !hasFFprobe {
-            missing.append("ffmpeg")
+        if hasAppleSpeech || hasWhisperCLI {
+            return []
         }
-        if !hasWhisperCLI {
-            missing.append("whisper-cpp")
-        }
-        return missing
+        return ["whisper-cpp"]
     }
 
     public var isFeedbackReady: Bool {
         missingFeedbackPackages.isEmpty
+    }
+
+    /// Plain-English name of the speech engine Feedback mode will use.
+    public var speechEngineDescription: String {
+        if hasAppleSpeech {
+            return "Built-in Apple speech recognition"
+        }
+        if hasWhisperCLI {
+            return "Whisper (installed with Homebrew)"
+        }
+        return "None yet"
     }
 
     /// Homebrew packages missing for Android USB recording + log capture.
@@ -66,7 +72,7 @@ public struct DependencyStatus: Sendable, Equatable {
         guard let command = brewInstallCommand else { return nil }
         let missingList = missingFeedbackPackages.joined(separator: ", ")
         return """
-        Please install the missing macOS tools for ReelBrief (\(missingList)) by running `\(command)`. If Homebrew is not installed yet, install Homebrew first. Then verify `ffmpeg`, `ffprobe`, and `whisper-cli` work on my Mac and let me know when ready.
+        Please install the missing macOS tool for ReelBrief (\(missingList)) by running `\(command)`. If Homebrew is not installed yet, install Homebrew first. Then check that `whisper-cli` runs on my Mac and tell me when it is ready.
         """
     }
 }
@@ -90,28 +96,39 @@ public struct DependencyChecker: Sendable {
         return dirs
     }
 
-    /// Fast (<1ms) pure-filesystem check across standard macOS Homebrew, Android SDK, and PATH directories.
-    public static func check() -> DependencyStatus {
-        check(searchDirectories: defaultSearchDirectories(), xcrunPath: "/usr/bin/xcrun")
+    /// Full path of an executable in the standard Homebrew / Android SDK / PATH directories.
+    public static func findExecutable(_ name: String, searchDirectories: [String] = defaultSearchDirectories()) -> String? {
+        let fm = FileManager.default
+        for dir in searchDirectories {
+            let candidate = (dir as NSString).appendingPathComponent(name)
+            if fm.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
     }
 
-    /// Testable variant accepting explicit search directories and xcrun path.
+    /// Fast (<1ms) filesystem check plus Apple speech availability.
+    public static func check() -> DependencyStatus {
+        check(
+            searchDirectories: defaultSearchDirectories(),
+            xcrunPath: "/usr/bin/xcrun",
+            appleSpeechAvailable: SpeechTranscription.isAppleSpeechAvailable
+        )
+    }
+
+    /// Testable variant accepting explicit search directories, xcrun path, and Apple speech availability.
     public static func check(
         searchDirectories: [String],
-        xcrunPath: String = "/usr/bin/xcrun"
+        xcrunPath: String = "/usr/bin/xcrun",
+        appleSpeechAvailable: Bool = false
     ) -> DependencyStatus {
         let fm = FileManager.default
         func hasExecutable(_ name: String) -> Bool {
-            for dir in searchDirectories {
-                let candidate = (dir as NSString).appendingPathComponent(name)
-                if fm.isExecutableFile(atPath: candidate) {
-                    return true
-                }
-            }
-            return false
+            findExecutable(name, searchDirectories: searchDirectories) != nil
         }
 
-        // simctl ships with Xcode / Command Line Tools via /usr/bin/xcrun + Xcode.app or active developer dir
+        // simctl ships with Xcode / Command Line Tools via /usr/bin/xcrun
         let hasSimctl: Bool = {
             guard fm.isExecutableFile(atPath: xcrunPath) else { return false }
             let xcodeSimctlPaths = [
@@ -125,8 +142,7 @@ public struct DependencyChecker: Sendable {
         }()
 
         return DependencyStatus(
-            hasFFmpeg: hasExecutable("ffmpeg"),
-            hasFFprobe: hasExecutable("ffprobe"),
+            hasAppleSpeech: appleSpeechAvailable,
             hasWhisperCLI: hasExecutable("whisper-cli"),
             hasADB: hasExecutable("adb"),
             hasScrcpy: hasExecutable("scrcpy"),

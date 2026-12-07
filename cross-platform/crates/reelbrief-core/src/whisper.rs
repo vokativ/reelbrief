@@ -1,3 +1,4 @@
+use crate::models::TranscriptWord;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fmt;
@@ -103,11 +104,17 @@ impl HardwareBackend {
     }
 }
 
+pub use crate::models::TranscriptSegment;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WhisperConfig {
     pub binary_path: Option<PathBuf>,
     pub model_path: PathBuf,
-    pub language: String,
+    /// Spoken language (`en`, `de`, or a BCP-47 id like `sr-RS`). `None` = auto-detect.
+    /// English-only models (`*.en.*`) always use `en`.
+    pub language: Option<String>,
+    /// Optional vocabulary hint passed to whisper as `--prompt` (app and screen names).
+    pub prompt: Option<String>,
     pub threads: Option<usize>,
     pub backend: HardwareBackend,
 }
@@ -117,25 +124,48 @@ impl Default for WhisperConfig {
         Self {
             binary_path: None,
             model_path: default_model_path(),
-            language: "en".to_string(),
+            language: None,
+            prompt: None,
             threads: None,
             backend: HardwareBackend::detect(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TranscriptSegment {
-    pub start_sec: f64,
-    pub end_sec: f64,
-    pub text: String,
-}
+impl WhisperConfig {
+    /// The whisper `-l` value: `en` for English-only models, else the language code, else `auto`.
+    pub fn language_arg(&self) -> String {
+        let file_name = self
+            .model_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if file_name.contains(".en.") {
+            return "en".to_string();
+        }
+        self.language_code().unwrap_or_else(|| "auto".to_string())
+    }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CoalescedMoment {
-    pub start_sec: f64,
-    pub end_sec: f64,
-    pub text: String,
+    /// The language code part of `language` (`sr-RS` -> `sr`), if one was given.
+    pub fn language_code(&self) -> Option<String> {
+        let raw = self.language.as_deref()?.trim();
+        let code = raw
+            .split(['-', '_'])
+            .next()
+            .unwrap_or(raw)
+            .to_ascii_lowercase();
+        (!code.is_empty()).then_some(code)
+    }
+
+    /// Engine name shown in transcript.md / session.json, e.g. `whisper.cpp (ggml-base.en.bin)`.
+    pub fn engine_name(&self) -> String {
+        let model = self
+            .model_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "model".to_string());
+        format!("whisper.cpp ({model})")
+    }
 }
 
 /// Default local model path per OS (`ggml-base.en.bin`).
@@ -211,7 +241,10 @@ pub fn resolve_whisper_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     }
 
     let fallbacks: &[&str] = if cfg!(target_os = "macos") {
-        &["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"]
+        &[
+            "/opt/homebrew/bin/whisper-cli",
+            "/usr/local/bin/whisper-cli",
+        ]
     } else if cfg!(target_os = "linux") {
         &["/usr/local/bin/whisper-cli", "/usr/bin/whisper-cli"]
     } else {
@@ -228,10 +261,57 @@ pub fn resolve_whisper_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-/// Run local `whisper-cli` on a 16kHz mono WAV file and parse the JSON segments.
+/// Run local `whisper-cli` on a 16kHz mono WAV file with one word per segment (`-ml 1 -sow`) so every
+/// word gets its own timestamp, and return the words.
+pub fn transcribe_words(
+    wav_path: &Path,
+    config: &WhisperConfig,
+) -> Result<Vec<TranscriptWord>, WhisperError> {
+    let segments = run_whisper(wav_path, config, true)?;
+    Ok(words_from_word_segments(&segments))
+}
+
+/// Run local `whisper-cli` on a 16kHz mono WAV file and parse the JSON segments (sentence-level).
 pub fn transcribe_wav(
     wav_path: &Path,
     config: &WhisperConfig,
+) -> Result<Vec<TranscriptSegment>, WhisperError> {
+    run_whisper(wav_path, config, false)
+}
+
+/// The `whisper-cli` arguments (without the binary) for one run.
+pub fn whisper_args(
+    wav_path: &Path,
+    out_prefix: &Path,
+    config: &WhisperConfig,
+    word_level: bool,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-m".into(),
+        config.model_path.to_string_lossy().into(),
+        "-f".into(),
+        wav_path.to_string_lossy().into(),
+        "-oj".into(),
+    ];
+    if word_level {
+        args.extend(["-ml".into(), "1".into(), "-sow".into()]);
+    }
+    args.extend(["-of".into(), out_prefix.to_string_lossy().into()]);
+    args.extend(["-l".into(), config.language_arg()]);
+    if let Some(prompt) = config.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
+        args.extend(["--prompt".into(), prompt.to_string()]);
+    }
+    if let Some(threads) = config.threads {
+        args.extend(["-t".into(), threads.to_string()]);
+    }
+    args.extend(config.backend.cli_args().into_iter().map(String::from));
+    args
+}
+
+fn run_whisper(
+    wav_path: &Path,
+    config: &WhisperConfig,
+    word_level: bool,
 ) -> Result<Vec<TranscriptSegment>, WhisperError> {
     let binary = resolve_whisper_binary(config.binary_path.as_deref())
         .ok_or(WhisperError::BinaryNotFound)?;
@@ -246,25 +326,9 @@ pub fn transcribe_wav(
     let out_prefix = env::temp_dir().join(format!("reelbrief-whisper-{nonce}"));
     let json_path = PathBuf::from(format!("{}.json", out_prefix.display()));
 
-    let mut cmd = Command::new(&binary);
-    cmd.arg("-m")
-        .arg(&config.model_path)
-        .arg("-f")
-        .arg(wav_path)
-        .arg("-l")
-        .arg(&config.language)
-        .arg("-oj")
-        .arg("-of")
-        .arg(&out_prefix);
-
-    if let Some(threads) = config.threads {
-        cmd.arg("-t").arg(threads.to_string());
-    }
-    for flag in config.backend.cli_args() {
-        cmd.arg(flag);
-    }
-
-    let output = cmd.output()?;
+    let output = Command::new(&binary)
+        .args(whisper_args(wav_path, &out_prefix, config, word_level))
+        .output()?;
     if !output.status.success() {
         let _ = fs::remove_file(&json_path);
         return Err(WhisperError::ExecutionFailed {
@@ -336,41 +400,30 @@ pub fn parse_whisper_json(json: &str) -> Result<Vec<TranscriptSegment>, WhisperE
     Ok(segments)
 }
 
-/// Coalesce short speech fragments into coherent feedback moments.
-pub fn coalesce_segments(
-    segments: &[TranscriptSegment],
-    max_gap_sec: f64,
-    max_duration_sec: f64,
-) -> Vec<CoalescedMoment> {
-    let mut result: Vec<CoalescedMoment> = Vec::new();
-
+/// Converts one-word-per-segment output into words. Punctuation-only tokens (e.g. a lone ".") are
+/// attached to the previous word so sentence detection still works.
+pub fn words_from_word_segments(segments: &[TranscriptSegment]) -> Vec<TranscriptWord> {
+    let mut words: Vec<TranscriptWord> = Vec::new();
     for seg in segments {
-        let text = seg.text.trim();
-        if text.is_empty() {
+        let pieces: Vec<&str> = seg.text.split(' ').filter(|p| !p.is_empty()).collect();
+        if pieces.is_empty() {
             continue;
         }
-
-        if let Some(last) = result.last_mut() {
-            let gap = seg.start_sec - last.end_sec;
-            let combined_duration = seg.end_sec - last.start_sec;
-            if gap <= max_gap_sec && combined_duration <= max_duration_sec {
-                last.end_sec = seg.end_sec.max(last.end_sec);
-                if !last.text.ends_with(' ') {
-                    last.text.push(' ');
+        let span = (seg.end_sec - seg.start_sec).max(0.01) / pieces.len() as f64;
+        for (i, piece) in pieces.iter().enumerate() {
+            let punctuation_only = piece.chars().all(crate::segmenter::is_punctuation);
+            if punctuation_only {
+                if let Some(last) = words.last_mut() {
+                    last.end_sec = last.end_sec.max(seg.end_sec);
+                    last.text.push_str(piece);
+                    continue;
                 }
-                last.text.push_str(text);
-                continue;
             }
+            let start = seg.start_sec + i as f64 * span;
+            words.push(TranscriptWord::new(start, start + span, *piece));
         }
-
-        result.push(CoalescedMoment {
-            start_sec: seg.start_sec,
-            end_sec: seg.end_sec,
-            text: text.to_string(),
-        });
     }
-
-    result
+    words
 }
 
 fn clean_transcript_text(raw: &str) -> String {
@@ -378,8 +431,18 @@ fn clean_transcript_text(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    const IGNORED: &[&str] = &[
+        "[BLANK_AUDIO]",
+        "(BLANK_AUDIO)",
+        "[SILENCE]",
+        "(SILENCE)",
+        "[MUSIC]",
+        "(MUSIC)",
+        "[INAUDIBLE]",
+        "(INAUDIBLE)",
+    ];
     let upper = trimmed.to_ascii_uppercase();
-    if upper == "[BLANK_AUDIO]" || upper == "(MUSIC)" || upper == "[SILENCE]" {
+    if IGNORED.contains(&upper.as_str()) {
         return String::new();
     }
     trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -418,32 +481,48 @@ mod tests {
     }
 
     #[test]
-    fn coalesces_nearby_segments_within_gap_and_duration() {
-        let segments = vec![
-            TranscriptSegment {
-                start_sec: 1.0,
-                end_sec: 3.0,
-                text: "First part.".to_string(),
-            },
-            TranscriptSegment {
-                start_sec: 4.0,
-                end_sec: 6.0,
-                text: "Second part.".to_string(),
-            },
-            TranscriptSegment {
-                start_sec: 12.0,
-                end_sec: 14.0,
-                text: "Separate thought.".to_string(),
-            },
-        ];
+    fn word_segments_become_words_with_punctuation_attached() {
+        let sample = r#"{"transcription": [
+            {"offsets": {"from": 0, "to": 400}, "text": " The"},
+            {"offsets": {"from": 400, "to": 900}, "text": " button"},
+            {"offsets": {"from": 900, "to": 1000}, "text": "."},
+            {"offsets": {"from": 1000, "to": 1100}, "text": " [BLANK_AUDIO]"},
+            {"offsets": {"from": 2000, "to": 2600}, "text": " Flag"},
+            {"offsets": {"from": 2600, "to": 3000}, "text": " this!"}
+        ]}"#;
+        let words = words_from_word_segments(&parse_whisper_json(sample).unwrap());
+        let texts: Vec<_> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, vec!["The", "button.", "Flag", "this!"]);
+        assert_eq!(words[1].start_sec, 0.4);
+        assert_eq!(words[1].end_sec, 1.0);
+        assert_eq!(words[2].start_sec, 2.0);
+    }
 
-        let moments = coalesce_segments(&segments, 1.8, 18.0);
-        assert_eq!(moments.len(), 2);
-        assert_eq!(moments[0].start_sec, 1.0);
-        assert_eq!(moments[0].end_sec, 6.0);
-        assert_eq!(moments[0].text, "First part. Second part.");
-        assert_eq!(moments[1].start_sec, 12.0);
-        assert_eq!(moments[1].text, "Separate thought.");
+    #[test]
+    fn whisper_args_use_word_timing_language_and_prompt() {
+        let mut config = WhisperConfig {
+            model_path: PathBuf::from("/m/ggml-base.en.bin"),
+            language: Some("de-DE".into()),
+            prompt: Some("Checkout, Settings".into()),
+            backend: HardwareBackend::Vulkan,
+            ..WhisperConfig::default()
+        };
+        let args = whisper_args(Path::new("a.wav"), Path::new("out"), &config, true);
+        let joined = args.join(" ");
+        assert!(joined.contains("-oj -ml 1 -sow -of out"));
+        assert!(
+            joined.contains("-l en"),
+            "English-only model forces en: {joined}"
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--prompt" && w[1] == "Checkout, Settings"));
+
+        config.model_path = PathBuf::from("/m/ggml-small.bin");
+        assert_eq!(config.language_arg(), "de");
+        config.language = None;
+        assert_eq!(config.language_arg(), "auto");
+        assert_eq!(config.engine_name(), "whisper.cpp (ggml-small.bin)");
     }
 
     #[test]

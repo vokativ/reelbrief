@@ -38,7 +38,7 @@ jobs:
 
       - name: Run cargo test
         working-directory: cross-platform
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --locked
 
   package-linux:
     name: Package Linux (.deb, .rpm, .AppImage + zsync)
@@ -59,7 +59,7 @@ jobs:
 
       - name: Install packaging tools
         run: |
-          cargo install cargo-deb cargo-generate-rpm --locked
+          cargo install cargo-deb@3.8.0 cargo-generate-rpm@0.21.1 --locked
           sudo apt-get update
           sudo apt-get install -y appstream desktop-file-utils zsync
 
@@ -71,7 +71,7 @@ jobs:
 
       - name: Build release binary
         working-directory: cross-platform
-        run: cargo build --release -p reelbrief-cli
+        run: cargo build --release --locked -p reelbrief-cli
 
       - name: Build .deb package
         working-directory: cross-platform

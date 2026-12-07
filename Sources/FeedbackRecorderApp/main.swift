@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 
 @MainActor
@@ -15,14 +16,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = MenuBarController(
             settings: settings,
             recorder: recorder,
-            notifications: notifications
+            notifications: notifications,
+            hotKeys: hotKeyManager
         )
         self.menuBarController = controller
 
         hotKeyManager.onTrigger = { [weak controller] in
             controller?.toggleRecording()
         }
+        hotKeyManager.onFlag = { [weak controller] pressedAt in
+            controller?.flagMoment(source: .hotkey, at: pressedAt)
+        }
         hotKeyManager.register()
+
+        // `--design-preview [session folder]`: show the recording pill (with working Flag/Stop and sounds)
+        // and, if a session folder is given, its review window — without recording anything.
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--design-preview") {
+            let session = args.indices.contains(i + 1) ? URL(fileURLWithPath: args[i + 1], isDirectory: true) : nil
+            Task { @MainActor [weak controller] in
+                controller?.showDesignPreview(sessionDirectory: session)
+            }
+            return
+        }
 
         // Show the Welcome & Setup guide on first launch once the run loop is active
         Task { @MainActor [weak controller] in
@@ -41,6 +57,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotKeyManager.unregister()
+        relaunchIfQuitForScreenRecordingPermission()
+    }
+
+    /// macOS "Quit & Reopen" (after allowing Screen Recording) doesn't always reopen the app.
+    /// If we're quit while Setup is open and the permission isn't active yet, start ourselves again
+    /// a moment later. If macOS already reopened us, `open` just brings the running copy forward.
+    private func relaunchIfQuitForScreenRecordingPermission() {
+        guard UserDefaults.standard.bool(forKey: "wasInSetupBeforeQuit"),
+              !CGPreflightScreenCaptureAccess() else { return }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 1.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+        try? task.run()
     }
 }
 

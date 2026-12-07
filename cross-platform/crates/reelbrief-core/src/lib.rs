@@ -1,42 +1,56 @@
+//! ReelBrief's cross-platform post-processing engine: turns a screen recording (plus optional
+//! `events.json`, microphone track and device logs) into an issue-first feedback brief.
+//!
+//! Port of the macOS pipeline in `Sources/FeedbackCore` (`SessionProcessor.swift`): words -> notes,
+//! one visual scan of the whole video -> screen transitions, a per-note shot plan, separate
+//! BEFORE/AFTER images (zoomed when the change is small), and `FEEDBACK.md` / `transcript.md` /
+//! `session.json`. Uses `ffmpeg`, `ffprobe` and `whisper-cli` (no Apple frameworks).
+
 pub mod capture;
 pub mod deps;
 pub mod diff;
 pub mod logs;
+pub mod media;
+pub mod models;
+pub mod planner;
+pub mod render;
 pub mod report;
+pub mod segmenter;
+pub mod timeline;
 pub mod whisper;
 
-use crate::diff::{select_best_before_candidate, stitch_before_after, DiffError, Sensitivity};
+use crate::diff::{compute_diff, content_bounds, is_visual_change, LumaFrame, Sensitivity};
 use crate::logs::{
     parse_log_file, slice_logs_for_moment, DeviceLogPlatform, LogError, DEFAULT_MAX_LOG_LINES,
 };
-use crate::report::{
-    agent_prompt, format_timestamp, write_session_report, FeedbackMoment, ReportError,
-    ScreenshotInfo, SessionReport,
+use crate::media::MediaError;
+use crate::models::{
+    FeedbackShot, FlagSource, RecordingEventLog, SessionEvent, SessionEventKind, SessionMetadata,
+    ShotKind, ShotReason, TranscriptSegment, TranscriptWord,
 };
-use crate::whisper::{
-    coalesce_segments, transcribe_wav, HardwareBackend, WhisperConfig, WhisperError,
-};
+use crate::render::{frame_key, FrameSet, Geometry, RenderError};
+use crate::report::ReportError;
+use crate::timeline::frame_at;
+use crate::whisper::{HardwareBackend, WhisperConfig, WhisperError};
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-
-const CANDIDATE_OFFSETS_SEC: &[f64] = &[6.0, 3.0, 1.0];
 
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("input video not found: {0}")]
     VideoNotFound(PathBuf),
-    #[error("ffmpeg failed: {0}")]
-    FfmpegFailed(String),
+    #[error(transparent)]
+    Media(#[from] MediaError),
     #[error(transparent)]
     Whisper(#[from] WhisperError),
     #[error(transparent)]
-    Diff(#[from] DiffError),
-    #[error(transparent)]
     Logs(#[from] LogError),
+    #[error(transparent)]
+    Render(#[from] RenderError),
     #[error(transparent)]
     Report(#[from] ReportError),
     #[error("io error: {0}")]
@@ -53,8 +67,13 @@ pub struct ProcessConfig {
     pub recording_start_epoch: Option<f64>,
     pub source_label: String,
     pub sensitivity: Sensitivity,
+    /// Move the recording into `feedback/<session>/ReelBrief_<session>.<ext>`.
     pub keep_video: bool,
     pub whisper: WhisperConfig,
+    /// Flags, clicks and app switches recorded alongside the video (`events.json`).
+    pub event_log: Option<RecordingEventLog>,
+    /// Words that help speech recognition (app name, screen names...).
+    pub vocabulary_hints: Vec<String>,
 }
 
 impl ProcessConfig {
@@ -70,239 +89,507 @@ impl ProcessConfig {
             sensitivity: Sensitivity::Medium,
             keep_video: false,
             whisper: WhisperConfig::default(),
+            event_log: None,
+            vocabulary_hints: Vec::new(),
         }
     }
+}
+
+/// Progress reported while processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessingStage {
+    ReadingRecording,
+    Transcribing,
+    ScanningVideo,
+    AnalyzingFrames { current: usize, total: usize },
+    WritingReport,
+    CleaningUp,
 }
 
 #[derive(Debug, Clone)]
 pub struct ProcessResult {
     pub session_dir: PathBuf,
     pub feedback_md_path: PathBuf,
-    pub moment_count: usize,
+    pub transcript_md_path: PathBuf,
+    pub session_json_path: PathBuf,
+    pub latest_link: PathBuf,
+    pub screenshots_dir: PathBuf,
+    /// Where the recording was kept (only with `keep_video`).
+    pub kept_video_path: Option<PathBuf>,
+    pub metadata: SessionMetadata,
     pub whisper_backend: HardwareBackend,
     pub prompt: String,
 }
 
-/// Run the full 100% local ReelBrief post-processing pipeline on a recording.
+/// Run the full local ReelBrief post-processing pipeline on a recording.
 pub fn process_session(config: &ProcessConfig) -> Result<ProcessResult, CoreError> {
+    process_session_with_progress(config, |_| {})
+}
+
+/// Same as [`process_session`], reporting each stage to `on_progress`.
+pub fn process_session_with_progress(
+    config: &ProcessConfig,
+    mut on_progress: impl FnMut(ProcessingStage),
+) -> Result<ProcessResult, CoreError> {
     if !config.video_path.is_file() {
         return Err(CoreError::VideoNotFound(config.video_path.clone()));
     }
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let session_id = format!("session-{nonce}");
+    let feedback_root = config.project_dir.join("feedback");
+    fs::create_dir_all(&feedback_root)?;
+    report::ensure_gitignore(&feedback_root)?;
 
-    let work_dir = env::temp_dir().join(format!("reelbrief-work-{nonce}"));
+    // Named after when Record was pressed, like the macOS app
+    let session_dir = unique_directory(&feedback_root.join(session_id_for(&recording_start(config))));
+    let screenshots_dir = session_dir.join("screenshots");
+    fs::create_dir_all(&screenshots_dir)?;
+
+    let work_dir = env::temp_dir().join(format!("reelbrief-work-{}", unique_suffix()));
     fs::create_dir_all(&work_dir)?;
-
-    let result = run_pipeline(config, &session_id, &work_dir);
+    let result = run_pipeline(
+        config,
+        &feedback_root,
+        &session_dir,
+        &work_dir,
+        &mut on_progress,
+    );
     let _ = fs::remove_dir_all(&work_dir);
     result
 }
 
 fn run_pipeline(
     config: &ProcessConfig,
-    session_id: &str,
+    feedback_root: &Path,
+    session_dir: &Path,
     work_dir: &Path,
+    on_progress: &mut dyn FnMut(ProcessingStage),
 ) -> Result<ProcessResult, CoreError> {
+    let screenshots_dir = session_dir.join("screenshots");
+
+    // 1. Duration
+    on_progress(ProcessingStage::ReadingRecording);
+    let probed_duration = media::duration(&config.video_path)
+        .ok()
+        .filter(|d| *d > 0.0);
+
+    // 2. Speech -> words (whisper.cpp)
     let audio_source = config
         .separate_audio_path
         .as_deref()
         .unwrap_or(&config.video_path);
-    let wav_path = work_dir.join("audio_16k.wav");
-    extract_wav_16k(audio_source, &wav_path)?;
+    let mut words: Vec<TranscriptWord> = Vec::new();
+    let mut engine_name = None;
+    let mut language_used = None;
+    if media::has_audio_track(audio_source) {
+        on_progress(ProcessingStage::Transcribing);
+        let wav_path = work_dir.join("audio_16k.wav");
+        media::extract_audio_wav(audio_source, &wav_path)?;
+        let mut whisper_config = config.whisper.clone();
+        if whisper_config.prompt.is_none() {
+            let hints = vocabulary(config);
+            if !hints.is_empty() {
+                whisper_config.prompt = Some(hints.join(", "));
+            }
+        }
+        words = whisper::transcribe_words(&wav_path, &whisper_config)?;
+        engine_name = Some(whisper_config.engine_name());
+        language_used = whisper_config.language_code();
+    }
 
-    let duration_sec = probe_duration_sec(&config.video_path).unwrap_or(0.0);
-    let segments = transcribe_wav(&wav_path, &config.whisper)?;
-    let coalesced = coalesce_segments(&segments, 1.8, 18.0);
+    // 3. Scan the whole video once for screen changes
+    on_progress(ProcessingStage::ScanningVideo);
+    let interval = timeline::sample_interval(probed_duration.unwrap_or(0.0));
+    let luma_frames = media::scan_luma(&config.video_path, interval)?;
+    let duration_sec = probed_duration.unwrap_or_else(|| {
+        luma_frames
+            .last()
+            .map(|f| f.time_sec + interval)
+            .or_else(|| words.last().map(|w| w.end_sec))
+            .unwrap_or(0.0)
+    });
 
-    let log_entries = if let Some(log_path) = &config.device_log_path {
-        let (_platform, entries) = parse_log_file(
-            log_path,
-            config.device_log_platform,
-            config.recording_start_epoch,
-        )?;
-        entries
-    } else {
-        Vec::new()
+    // 4. Flags (hotkey/button + spoken "flag this"), clicks, notes
+    let (voice_flag_times, spoken_words) = segmenter::extract_voice_flags(&words);
+    let mut events: Vec<SessionEvent> = config
+        .event_log
+        .as_ref()
+        .map(|l| l.events.clone())
+        .unwrap_or_default();
+    events.extend(
+        voice_flag_times
+            .iter()
+            .map(|&t| SessionEvent::flag(t, FlagSource::Voice)),
+    );
+    events.retain(|e| e.time_sec >= 0.0 && e.time_sec <= duration_sec + 1.0);
+    events.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    let flag_times: Vec<f64> = events
+        .iter()
+        .filter(|e| e.kind == SessionEventKind::Flag)
+        .map(|e| e.time_sec)
+        .collect();
+
+    let sentences = segmenter::sentences(&spoken_words);
+    let mut notes = segmenter::build_notes(&sentences, &flag_times);
+    segmenter::attach_steps(&mut notes, &events, 8);
+
+    let transitions = timeline::detect_transitions(&luma_frames, config.sensitivity);
+    let geometry = Geometry {
+        content: content_bounds(&luma_frames, 6),
+        click_space_size: config.event_log.as_ref().and_then(|l| {
+            match (l.video_width, l.video_height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f64, h as f64)),
+                _ => None,
+            }
+        }),
     };
 
-    let feedback_root = config.project_dir.join("feedback");
-    let session_dir = feedback_root.join(session_id);
-    let screenshots_dir = session_dir.join("screenshots");
-    fs::create_dir_all(&screenshots_dir)?;
+    // 5. Choose and render the pictures for each note
+    let plans = planner::plan(&notes, &transitions, &events, duration_sec);
 
-    let mut moments = Vec::with_capacity(coalesced.len());
+    let device_logs = match &config.device_log_path {
+        Some(path) => {
+            parse_log_file(
+                path,
+                config.device_log_platform,
+                config.recording_start_epoch,
+            )?
+            .1
+        }
+        None => Vec::new(),
+    };
 
-    for (idx, item) in coalesced.iter().enumerate() {
-        let moment_index = idx + 1;
-        let anchor_sec = clamp_timestamp(item.end_sec, duration_sec);
-        let after_tmp = work_dir.join(format!("m{moment_index:02}_after.png"));
-
-        let screenshot = if extract_frame(&config.video_path, anchor_sec, &after_tmp).is_ok() {
-            let mut candidates: Vec<(f64, PathBuf)> = Vec::new();
-            for offset in CANDIDATE_OFFSETS_SEC {
-                let candidate_ts = (anchor_sec - offset).max(0.0);
-                if (anchor_sec - candidate_ts).abs() < 0.25 {
-                    continue;
-                }
-                let candidate_path =
-                    work_dir.join(format!("m{moment_index:02}_before_{}.png", *offset as u32));
-                if extract_frame(&config.video_path, candidate_ts, &candidate_path).is_ok() {
-                    candidates.push((candidate_ts, candidate_path));
-                }
-            }
-
-            let ts_slug = format_timestamp(anchor_sec).replace(':', "-");
-            if let Some((before_ts, before_path, metrics)) =
-                select_best_before_candidate(&candidates, &after_tmp, config.sensitivity)?
-            {
-                let filename = format!("{moment_index:02}_{ts_slug}_before_after.png");
-                let out_path = screenshots_dir.join(&filename);
-                let before_label = format!("BEFORE {}", format_timestamp(before_ts));
-                let after_label = format!("AFTER {}", format_timestamp(anchor_sec));
-                stitch_before_after(
-                    &before_path,
-                    &after_tmp,
-                    &before_label,
-                    &after_label,
-                    &out_path,
-                )?;
-                Some(ScreenshotInfo {
-                    relative_path: format!("screenshots/{filename}"),
-                    is_before_after: true,
-                    before_sec: Some(before_ts),
-                    after_sec: anchor_sec,
-                    diff_metrics: Some(metrics),
-                })
-            } else {
-                let filename = format!("{moment_index:02}_{ts_slug}.png");
-                let out_path = screenshots_dir.join(&filename);
-                fs::copy(&after_tmp, &out_path)?;
-                Some(ScreenshotInfo {
-                    relative_path: format!("screenshots/{filename}"),
-                    is_before_after: false,
-                    before_sec: None,
-                    after_sec: anchor_sec,
-                    diff_metrics: None,
-                })
-            }
-        } else {
-            None
-        };
-
-        let log_snippet = if log_entries.is_empty() {
-            Vec::new()
-        } else {
-            slice_logs_for_moment(&log_entries, anchor_sec, DEFAULT_MAX_LOG_LINES)
-        };
-
-        moments.push(FeedbackMoment {
-            index: moment_index,
-            start_sec: item.start_sec,
-            end_sec: item.end_sec,
-            text: item.text.clone(),
-            screenshot,
-            log_snippet,
+    let mut last_screen: Option<(LumaFrame, String)> = None;
+    let total = notes.len();
+    for (note_idx, note) in notes.iter_mut().enumerate() {
+        on_progress(ProcessingStage::AnalyzingFrames {
+            current: note_idx + 1,
+            total,
         });
+        let plan = &plans[note_idx];
+        let mut needed: Vec<f64> = Vec::new();
+        let mut seen = HashSet::new();
+        for p in plan {
+            for t in std::iter::once(p.time_sec).chain(p.before_time_sec) {
+                if seen.insert(frame_key(t)) {
+                    needed.push(t);
+                }
+            }
+        }
+        let mut frames = FrameSet::new();
+        for t in needed {
+            if let Ok(img) = media::frame(&config.video_path, t) {
+                frames.insert(frame_key(t), img);
+            }
+        }
+
+        let mut shots: Vec<FeedbackShot> = Vec::new();
+        for (shot_idx, planned) in plan.iter().enumerate() {
+            let current_luma = frame_at(planned.time_sec, &luma_frames);
+
+            // Same screen as the previous picture and nothing new to point at: reuse that image
+            if planned.kind == ShotKind::Still
+                && planned.reason == ShotReason::Context
+                && planned.click.is_none()
+            {
+                if let (Some((prev_luma, prev_path)), Some(cur)) = (&last_screen, current_luma) {
+                    if !is_visual_change(&compute_diff(prev_luma, cur), config.sensitivity) {
+                        let mut shot = FeedbackShot::new(
+                            ShotKind::Still,
+                            ShotReason::Context,
+                            planned.time_sec,
+                            prev_path.clone(),
+                        );
+                        shot.reuses_earlier_image = true;
+                        shots.push(shot);
+                        continue;
+                    }
+                }
+            }
+
+            if !frames.contains_key(&frame_key(planned.time_sec)) {
+                continue;
+            }
+            let letter = (b'a' + shot_idx.min(25) as u8) as char;
+            let stem = format!("{:02}{letter}", note.index);
+            let shot = render::render(
+                planned,
+                &stem,
+                &frames,
+                &geometry,
+                &screenshots_dir,
+                "screenshots",
+            )?;
+            if let Some(cur) = current_luma {
+                let path = shot
+                    .context_image_path
+                    .clone()
+                    .unwrap_or_else(|| shot.image_path.clone());
+                last_screen = Some((cur.clone(), path));
+            }
+            shots.push(shot);
+        }
+        note.shots = shots;
+
+        if !device_logs.is_empty() {
+            let anchor = plan.first().map(|p| p.time_sec).unwrap_or(note.end_sec);
+            let sliced = slice_logs_for_moment(&device_logs, anchor, DEFAULT_MAX_LOG_LINES);
+            note.log_snippet = (!sliced.is_empty()).then_some(sliced);
+        }
     }
 
-    let report_duration = if duration_sec > 0.0 {
-        duration_sec
+    // 6. Reports
+    on_progress(ProcessingStage::WritingReport);
+    let session_id = session_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let metadata = SessionMetadata {
+        schema_version: models::CURRENT_SCHEMA_VERSION,
+        session_id,
+        created_at: report::now_iso8601(),
+        duration_sec,
+        sensitivity: config.sensitivity,
+        notes,
+        words,
+        raw_transcript: sentences
+            .iter()
+            .map(|s| TranscriptSegment {
+                start_sec: s.start_sec,
+                end_sec: s.end_sec,
+                text: s.text.clone(),
+            })
+            .collect(),
+        events,
+        source_label: Some(config.source_label.clone()).filter(|s| !s.is_empty()),
+        transcription_engine: engine_name,
+        transcription_language: language_used,
+        reviewed_at: None,
+    };
+    let paths = report::write_reports(&metadata, session_dir, feedback_root)?;
+
+    // 7. Keep the raw recording (moved into the session folder)
+    on_progress(ProcessingStage::CleaningUp);
+    let kept_video_path = if config.keep_video {
+        Some(keep_recording(config, session_dir))
     } else {
-        segments.last().map(|s| s.end_sec).unwrap_or(0.0)
+        None
     };
 
-    let has_logs = moments.iter().any(|m| !m.log_snippet.is_empty());
-    let report = SessionReport {
-        session_id: session_id.to_string(),
-        source_label: config.source_label.clone(),
-        duration_sec: report_duration,
-        whisper_backend: config.whisper.backend.to_string(),
-        moments,
-        transcript: segments,
-    };
-
-    let written_dir = write_session_report(&config.project_dir, &report)?;
-
-    if config.keep_video {
-        let dest_video = written_dir.join("recording.mp4");
-        fs::copy(&config.video_path, dest_video)?;
-    }
-
-    let feedback_md_path = written_dir.join("FEEDBACK.md");
     Ok(ProcessResult {
-        session_dir: written_dir,
-        feedback_md_path,
-        moment_count: report.moments.len(),
+        session_dir: session_dir.to_path_buf(),
+        feedback_md_path: paths.feedback_md,
+        transcript_md_path: paths.transcript_md,
+        session_json_path: paths.session_json,
+        latest_link: paths.latest_link,
+        screenshots_dir,
+        kept_video_path,
+        metadata,
         whisper_backend: config.whisper.backend,
-        prompt: agent_prompt(&config.project_dir, has_logs),
+        prompt: agent_prompt(&config.project_dir),
     })
 }
 
-fn clamp_timestamp(ts: f64, duration_sec: f64) -> f64 {
-    if duration_sec > 0.1 {
-        ts.clamp(0.0, (duration_sec - 0.05).max(0.0))
-    } else {
-        ts.max(0.0)
+/// Moves the recording into the session folder as `ReelBrief_<session>.<ext>` (same stem as the folder,
+/// so a copied video still says when it was made). With a separate microphone track, the two are combined
+/// into `.mov` (no re-encoding).
+fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> PathBuf {
+    if let Some(audio) = config
+        .separate_audio_path
+        .as_deref()
+        .filter(|a| a.is_file())
+    {
+        let muxed = session_dir.join(video_file_name(session_dir, "mov"));
+        if media::mux(&config.video_path, audio, &muxed).is_ok() {
+            let _ = fs::remove_file(&config.video_path);
+            return muxed;
+        }
+        let _ = fs::remove_file(&muxed);
     }
+    let ext = config
+        .video_path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "mp4".to_string());
+    let kept = session_dir.join(video_file_name(session_dir, &ext));
+    if fs::rename(&config.video_path, &kept).is_err() {
+        // Different volume: copy instead (the original stays where it was)
+        let _ = fs::copy(&config.video_path, &kept);
+    }
+    kept
 }
 
-fn extract_wav_16k(input: &Path, output_wav: &Path) -> Result<(), CoreError> {
-    let status = Command::new("ffmpeg")
-        .args(["-y", "-i"])
-        .arg(input)
-        .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
-        .arg(output_wav)
-        .output()
-        .map_err(|e| CoreError::FfmpegFailed(format!("could not spawn ffmpeg: {e}")))?;
-
-    if !status.status.success() {
-        return Err(CoreError::FfmpegFailed(
-            String::from_utf8_lossy(&status.stderr).trim().to_string(),
-        ));
-    }
-    Ok(())
+/// The prompt the user pastes into their AI coding assistant (triage first, then fix).
+pub fn agent_prompt(project_dir: &Path) -> String {
+    let latest_dir = project_dir.join("feedback").join("latest");
+    let feedback_md = latest_dir.join("FEEDBACK.md");
+    let screenshots = format!(
+        "{}{}",
+        latest_dir.join("screenshots").display(),
+        std::path::MAIN_SEPARATOR
+    );
+    format!(
+        "Read my app feedback in `{}` and open every image it links (they are in `{}`).\n\
+         \n\
+         Before changing any code:\n\
+         1. Turn the notes into a numbered issue list: short title, where in the app, what happened vs. what I expected, steps to reproduce (use the recorded clicks), and a severity guess. One problem per issue. Keep ideas separate from bugs and skip narration.\n\
+         2. Show me the list and ask about anything unclear.\n\
+         \n\
+         Then fix the issues one at a time, 🚩 flagged notes first, and tell me how you checked each fix.\n\
+         \n\
+         Housekeeping, do it silently: `transcript.md` and `session.json` in the same folder have the full transcript and raw data. The `feedback/` folder (recordings, screenshots, transcripts) must never be committed. ReelBrief puts a `.gitignore` in it for that. If this project is a git repository, check once (`git check-ignore` on FEEDBACK.md); only if it is NOT ignored, add `feedback/` to the project's `.gitignore` (and untrack anything already committed from it) and tell me. If it's already ignored or this isn't a git repository, skip this and don't mention it.",
+        feedback_md.display(),
+        screenshots
+    )
 }
 
-fn extract_frame(video: &Path, timestamp_sec: f64, output_png: &Path) -> Result<(), CoreError> {
-    let status = Command::new("ffmpeg")
-        .args(["-y", "-ss", &format!("{timestamp_sec:.3}"), "-i"])
-        .arg(video)
-        .args(["-frames:v", "1", "-c:v", "png"])
-        .arg(output_png)
-        .output()
-        .map_err(|e| CoreError::FfmpegFailed(format!("could not spawn ffmpeg: {e}")))?;
-
-    if !status.status.success() {
-        return Err(CoreError::FfmpegFailed(
-            String::from_utf8_lossy(&status.stderr).trim().to_string(),
-        ));
+/// Vocabulary hints for whisper: user hints, the project folder name, and app names from events.
+fn vocabulary(config: &ProcessConfig) -> Vec<String> {
+    let mut hints = config.vocabulary_hints.clone();
+    if let Some(name) = config.project_dir.file_name() {
+        hints.push(name.to_string_lossy().to_string());
     }
-    Ok(())
+    if let Some(log) = &config.event_log {
+        hints.extend(log.events.iter().filter_map(|e| e.app_name.clone()));
+    }
+    let mut seen = HashSet::new();
+    hints
+        .into_iter()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty() && h.chars().count() < 40 && seen.insert(h.to_lowercase()))
+        .take(20)
+        .collect()
 }
 
-fn probe_duration_sec(video: &Path) -> Option<f64> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(video)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+/// Local time as `yyyy-MM-dd_HH-mm-ss`.
+fn session_id_for(time: &chrono::DateTime<chrono::Local>) -> String {
+    time.format("%Y-%m-%d_%H-%M-%S").to_string()
+}
+
+#[cfg(test)]
+fn make_session_id() -> String {
+    session_id_for(&chrono::Local::now())
+}
+
+/// `ReelBrief_<session folder name>.<ext>`
+pub fn video_file_name(session_dir: &Path, ext: &str) -> String {
+    let id = session_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("ReelBrief_{id}.{ext}")
+}
+
+/// When Record was pressed: the recorder's start time if known, else the video's last write time
+/// minus its length, else now.
+fn recording_start(config: &ProcessConfig) -> chrono::DateTime<chrono::Local> {
+    use chrono::TimeZone;
+    let now = chrono::Local::now();
+    if let Some(epoch) = config.recording_start_epoch {
+        if let chrono::LocalResult::Single(t) = chrono::Local.timestamp_millis_opt((epoch * 1000.0) as i64) {
+            return t;
+        }
     }
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<f64>()
-        .ok()
+    let modified = fs::metadata(&config.video_path).and_then(|m| m.modified()).ok();
+    if let (Some(modified), Ok(duration)) = (modified, media::duration(&config.video_path)) {
+        if duration > 0.0 {
+            let start: chrono::DateTime<chrono::Local> = (modified
+                - std::time::Duration::from_secs_f64(duration))
+            .into();
+            if start <= now {
+                return start;
+            }
+        }
+    }
+    now
+}
+
+fn unique_directory(path: &Path) -> PathBuf {
+    let mut candidate = path.to_path_buf();
+    let mut n = 2;
+    while candidate.exists() {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        candidate = path.with_file_name(format!("{name}-{n}"));
+        n += 1;
+    }
+    candidate
+}
+
+fn unique_suffix() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos}", std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_prompt_is_triage_first() {
+        let prompt = agent_prompt(Path::new("/work/app"));
+        let sep = std::path::MAIN_SEPARATOR;
+        assert!(prompt.starts_with(&format!(
+            "Read my app feedback in `{}` and open every image it links",
+            Path::new("/work/app/feedback/latest/FEEDBACK.md").display()
+        )));
+        assert!(prompt.contains(&format!("screenshots{sep}`).")));
+        assert!(prompt
+            .contains("Before changing any code:\n1. Turn the notes into a numbered issue list"));
+        assert!(prompt.contains("2. Show me the list and ask about anything unclear.\n\nThen fix the issues one at a time, 🚩 flagged notes first"));
+    }
+
+    #[test]
+    fn vocabulary_dedupes_and_limits() {
+        let mut config = ProcessConfig::new(PathBuf::from("v.mp4"), PathBuf::from("/x/ShopApp"));
+        config.vocabulary_hints = vec![
+            " Checkout ".into(),
+            "checkout".into(),
+            "".into(),
+            "x".repeat(50),
+        ];
+        let mut log = RecordingEventLog::default();
+        let mut e = SessionEvent::new(1.0, SessionEventKind::AppSwitch);
+        e.app_name = Some("shopapp".into());
+        log.events.push(e);
+        config.event_log = Some(log);
+        assert_eq!(
+            vocabulary(&config),
+            vec!["Checkout".to_string(), "ShopApp".to_string()]
+        );
+    }
+
+    #[test]
+    fn unique_directory_appends_counter() {
+        let base = env::temp_dir().join(format!("reelbrief-unique-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let next = unique_directory(&base);
+        assert_eq!(
+            next.file_name().unwrap().to_string_lossy(),
+            format!("{}-2", base.file_name().unwrap().to_string_lossy())
+        );
+        let _ = fs::remove_dir_all(&base);
+        assert!(make_session_id().len() == 19);
+    }
+
+    #[test]
+    fn kept_video_is_named_after_the_session() {
+        let dir = Path::new("/tmp/feedback/2026-12-07_16-12-05");
+        assert_eq!(video_file_name(dir, "mp4"), "ReelBrief_2026-12-07_16-12-05.mp4");
+    }
+
+    #[test]
+    fn session_is_named_after_recording_start() {
+        let mut config = ProcessConfig::new(PathBuf::from("/nonexistent.mp4"), PathBuf::from("/tmp"));
+        config.recording_start_epoch = Some(1_765_000_000.0);
+        let expected = chrono::DateTime::from_timestamp(1_765_000_000, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        assert_eq!(session_id_for(&recording_start(&config)), session_id_for(&expected));
+    }
 }

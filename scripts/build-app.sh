@@ -38,6 +38,13 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$APP_BINARY" "$APP_BUNDLE/Contents/MacOS/ReelBrief"
 chmod +x "$APP_BUNDLE/Contents/MacOS/ReelBrief"
 cp "$REPO_ROOT/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+
+if [[ ! -d "$REPO_ROOT/Resources/Sounds" ]]; then
+    echo "==> Generating UI sounds..."
+    python3 "$REPO_ROOT/scripts/generate-sounds.py" "$REPO_ROOT/Resources/Sounds"
+fi
+rm -rf "$APP_BUNDLE/Contents/Resources/Sounds"
+cp -R "$REPO_ROOT/Resources/Sounds" "$APP_BUNDLE/Contents/Resources/Sounds"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 ICON_PNG="$REPO_ROOT/Resources/AppIcon.png"
@@ -64,14 +71,22 @@ if [[ -f "$ICON_ICNS" ]]; then
     cp "$ICON_ICNS" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
+# Ad-hoc signing makes macOS treat every rebuild as a NEW app: Screen Recording and Microphone
+# permissions are lost each time (and stale "ReelBrief" entries pile up in System Settings).
+# For day-to-day development, sign with your own certificate once:
+#   security find-identity -v -p codesigning
+#   mkdir -p .local && echo "Apple Development: Your Name (TEAMID)" > .local/signing-identity
+if [[ -z "${SIGN_IDENTITY:-}" && -f "$REPO_ROOT/.local/signing-identity" ]]; then
+    SIGN_IDENTITY="$(head -n1 "$REPO_ROOT/.local/signing-identity")"
+fi
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 ENTITLEMENTS_FILE="$REPO_ROOT/Resources/ReelBrief.entitlements"
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
-    echo "==> Ad-hoc signing $APP_BUNDLE..."
+    echo "==> Ad-hoc signing $APP_BUNDLE (permissions reset on every rebuild — see .local/signing-identity above)..."
     codesign --force --deep --sign - "$APP_BUNDLE"
 else
-    echo "==> Signing $APP_BUNDLE with Developer ID ($SIGN_IDENTITY) + Hardened Runtime..."
+    echo "==> Signing $APP_BUNDLE with \"$SIGN_IDENTITY\" + Hardened Runtime..."
     codesign --force --deep --options runtime --timestamp \
         --entitlements "$ENTITLEMENTS_FILE" \
         --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
@@ -82,26 +97,33 @@ echo "==> Installing reelbrief-process symlink to $LOCAL_BIN_DIR/reelbrief-proce
 mkdir -p "$LOCAL_BIN_DIR"
 ln -sf "$CLI_BINARY" "$LOCAL_BIN_DIR/reelbrief-process"
 
-echo "==> Checking Whisper model at $MODEL_FILE..."
-mkdir -p "$MODELS_DIR"
-if [[ ! -s "$MODEL_FILE" ]]; then
-    if [[ -s "$LEGACY_MODEL_FILE" ]]; then
-        echo "    Migrating existing Whisper model from $LEGACY_MODEL_FILE..."
-        cp "$LEGACY_MODEL_FILE" "$MODEL_FILE"
-    else
-        echo "    Downloading ggml-base.en.bin (~148 MB) from Hugging Face..."
-        TMP_MODEL="${MODEL_FILE}.download"
-        rm -f "$TMP_MODEL"
-        curl -fL --retry 3 --retry-delay 2 -o "$TMP_MODEL" "$MODEL_URL"
-        mv "$TMP_MODEL" "$MODEL_FILE"
-        echo "    Model downloaded to $MODEL_FILE"
-    fi
+MACOS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
+if [[ "$MACOS_MAJOR" -ge 26 && "${REELBRIEF_FORCE_WHISPER_MODEL:-0}" != "1" ]]; then
+    echo "==> macOS $MACOS_MAJOR has built-in speech recognition: skipping the Whisper model download."
+    MODEL_SUMMARY="not needed (built-in Apple speech; set REELBRIEF_FORCE_WHISPER_MODEL=1 to download anyway)"
 else
-    echo "    Model already present."
+    echo "==> Checking Whisper model at $MODEL_FILE..."
+    mkdir -p "$MODELS_DIR"
+    if [[ ! -s "$MODEL_FILE" ]]; then
+        if [[ -s "$LEGACY_MODEL_FILE" ]]; then
+            echo "    Migrating existing Whisper model from $LEGACY_MODEL_FILE..."
+            cp "$LEGACY_MODEL_FILE" "$MODEL_FILE"
+        else
+            echo "    Downloading ggml-base.en.bin (~148 MB) from Hugging Face..."
+            TMP_MODEL="${MODEL_FILE}.download"
+            rm -f "$TMP_MODEL"
+            curl -fL --retry 3 --retry-delay 2 -o "$TMP_MODEL" "$MODEL_URL"
+            mv "$TMP_MODEL" "$MODEL_FILE"
+            echo "    Model downloaded to $MODEL_FILE"
+        fi
+    else
+        echo "    Model already present."
+    fi
+    MODEL_SUMMARY="$MODEL_FILE"
 fi
 
 echo ""
 echo "Build complete!"
-echo "  App:   $APP_BUNDLE"
-echo "  CLI:   $LOCAL_BIN_DIR/reelbrief-process -> $CLI_BINARY"
-echo "  Model: $MODEL_FILE"
+echo "  App:    $APP_BUNDLE"
+echo "  CLI:    $LOCAL_BIN_DIR/reelbrief-process -> $CLI_BINARY"
+echo "  Speech: $MODEL_SUMMARY"

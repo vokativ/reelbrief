@@ -1,0 +1,277 @@
+# Linux install check that only runs when something we depend on changed.
+#
+# A daily ~1-minute "plan" job (.github/scripts/distro_watch.py, no containers) fingerprints each distro:
+# its container image digest + its ffmpeg package version. A distro gets a real install test only when
+# its fingerprint changed (respecting a per-distro minimum gap: Arch 2 days, Fedora 3, Tumbleweed 7,
+# Debian/Ubuntu 1) or when its heartbeat is due (Arch 14 days … Debian 60 days). Manual runs,
+# packaging PRs and release tags test every distro.
+#
+# The packages are built once per code change (cached by source hash), installed in a clean container
+# of each selected distro, and used to make a real brief from a generated video with a flag.
+# Budget: see docs/LINUX_PACKAGING.md.
+
+name: Linux Distro Install Check
+
+on:
+  schedule:
+    - cron: "23 5 * * *" # daily plan; most days it decides to test nothing
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Distros to test regardless of changes: all, or ids like arch,fedora-45"
+        default: all
+  pull_request:
+    paths:
+      - "cross-platform/packaging/linux/**"
+      - "cross-platform/crates/reelbrief-cli/Cargo.toml"
+      - "cross-platform/rust-toolchain.toml"
+      - "cross-platform/Cargo.lock"
+      - ".github/workflows/linux-distros.yml"
+      - ".github/scripts/distro_watch.py"
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: linux-distros-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Decide which distros to test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Restore last results
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-state
+          key: distro-state-${{ github.run_id }}
+          restore-keys: distro-state-
+
+      - name: Plan
+        id: plan
+        env:
+          FORCE: ${{ github.event_name == 'schedule' && '' || (github.event.inputs.force || 'all') }}
+        run: |
+          mkdir -p .ci-state
+          python3 -I .github/scripts/distro_watch.py plan --state .ci-state/distros.json --force "$FORCE" --out plan.json
+          {
+            echo "### Linux distro plan"
+            echo '```'
+            python3 -I -c "import json;[print(p['id'],'-',p['reason']) for p in json.load(open('plan.json'))['include']] or print('nothing changed — no tests today')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: plan.json
+          retention-days: 3
+
+  build:
+    name: Build packages
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    # Oldest supported Ubuntu = oldest glibc, so the binary runs on every newer distro
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reuse packages built from the same source
+        id: pkgcache
+        uses: actions/cache@v4
+        with:
+          path: cross-platform/dist
+          key: linux-pkgs-${{ hashFiles('cross-platform/**/*.rs', 'cross-platform/**/Cargo.toml', 'cross-platform/Cargo.lock', 'cross-platform/rust-toolchain.toml', 'cross-platform/packaging/linux/**', 'Resources/AppIcon.png', 'LICENSE') }}
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        if: steps.pkgcache.outputs.cache-hit != 'true'
+        working-directory: cross-platform
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.pkgcache.outputs.cache-hit != 'true'
+        with:
+          workspaces: cross-platform -> target
+
+      - name: Test, then build .deb, .rpm and the Arch source tarball
+        if: steps.pkgcache.outputs.cache-hit != 'true'
+        working-directory: cross-platform
+        run: |
+          cargo install cargo-deb@3.8.0 cargo-generate-rpm@0.21.1 --locked
+          cargo test --workspace --locked
+          cargo build --release --locked -p reelbrief-cli
+          mkdir -p dist
+          cargo deb -p reelbrief-cli --no-build --output dist/
+          cargo generate-rpm -p crates/reelbrief-cli -o dist/
+          (cd .. && git archive --format=tar.gz --prefix=reelbrief-0.1.0/ -o cross-platform/dist/reelbrief-0.1.0.tar.gz HEAD)
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: cross-platform/dist/*
+          retention-days: 3
+
+  install:
+    name: ${{ matrix.image }}
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+
+      - name: Install (Debian / Ubuntu)
+        if: matrix.family == 'deb'
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y ./dist/*.deb
+
+      - name: Install (Fedora)
+        if: matrix.family == 'rpm'
+        run: dnf install -y ./dist/*.rpm
+
+      - name: Install (openSUSE) — rpm's ffmpeg-free requirement doesn't exist here
+        if: matrix.family == 'suse'
+        run: |
+          zypper --non-interactive install ffmpeg-7 || zypper --non-interactive install ffmpeg
+          zypper --non-interactive install --allow-unsigned-rpm ./dist/*.rpm || \
+            rpm -i --nodeps ./dist/*.rpm
+          echo "::warning::openSUSE needs its own rpm dependency name for ffmpeg (see docs/LINUX_PACKAGING.md)"
+
+      - name: Install (Arch) — build the PKGBUILD from this commit
+        if: matrix.family == 'arch'
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg
+          useradd -m builder
+          mkdir -p /home/builder/pkg
+          cp "$GITHUB_WORKSPACE"/dist/reelbrief-0.1.0.tar.gz /home/builder/pkg/
+          # Extract the PKGBUILD from the tarball and point it at the local source
+          tar -xzf /home/builder/pkg/reelbrief-0.1.0.tar.gz -C /tmp reelbrief-0.1.0/cross-platform/packaging/linux/PKGBUILD
+          sed -e 's|^source=.*|source=("reelbrief-0.1.0.tar.gz")|' \
+              -e 's|RUSTUP_TOOLCHAIN=stable|RUSTUP_TOOLCHAIN=1.100.1|' \
+              /tmp/reelbrief-0.1.0/cross-platform/packaging/linux/PKGBUILD > /home/builder/pkg/PKGBUILD
+          chown -R builder /home/builder
+          su builder -c "rustup toolchain install 1.100.1 --profile minimal && cd ~/pkg && makepkg --noconfirm --nocheck"
+          pacman -U --noconfirm /home/builder/pkg/reelbrief-*.pkg.tar.zst
+
+      - name: Smoke test — doctor
+        run: |
+          reelbrief-cli doctor || true   # exits non-zero when whisper is missing; we only check it runs
+
+      - name: Smoke test — make a brief from a silent video with one flag
+        run: |
+          set -e
+          mkdir -p /tmp/rb && cd /tmp/rb
+          # 6 s video: grey screen, a white box appears at 3 s (no audio → no Whisper needed)
+          ffmpeg -loglevel error -f lavfi -i "color=c=gray:s=640x360:d=6:r=10" \
+            -vf "drawbox=x=200:y=120:w=240:h=120:color=white:t=fill:enable='gte(t,3)'" \
+            -c:v mpeg4 -q:v 3 rec.mp4
+          cat > events.json <<'JSON'
+          {"version":1,"videoWidth":640,"videoHeight":360,"accessibilityLabels":false,
+           "events":[{"timeSec":3.5,"kind":"flag","flagSource":"hotkey"}]}
+          JSON
+          reelbrief-cli rec.mp4 --project proj --events events.json
+          test -s proj/feedback/latest/FEEDBACK.md
+          test -s proj/feedback/latest/session.json
+          test -f proj/feedback/.gitignore
+          ls proj/feedback/latest/screenshots/*.png
+          grep -q "Flagged" proj/feedback/latest/FEEDBACK.md
+          echo "OK on ${{ matrix.image }}"
+
+      - name: Mark as passed
+        run: echo pass > result-${{ matrix.id }}.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.id }}
+          path: result-${{ matrix.id }}.txt
+          retention-days: 3
+
+  record:
+    name: Remember results
+    needs: [plan, install]
+    if: always() && needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci-state
+          key: distro-state-${{ github.run_id }}
+          restore-keys: distro-state-
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          merge-multiple: true
+          path: results
+        continue-on-error: true
+
+      - name: Record passes and failures
+        id: record
+        run: |
+          mkdir -p .ci-state results
+          planned=$(python3 -I -c "import json;print(' '.join(p['id'] for p in json.load(open('plan.json'))['include']))")
+          passed=""; failed=""
+          for id in $planned; do
+            if [ -f "results/result-$id.txt" ]; then passed="$passed,$id"; else failed="$failed,$id"; fi
+          done
+          python3 -I .github/scripts/distro_watch.py record --state .ci-state/distros.json --plan plan.json \
+            --passed "${passed#,}" --failed "${failed#,}" --out .ci-state/distros.json
+          echo "failed=${failed#,}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-state
+          key: distro-state-${{ github.run_id }}
+
+      - name: Open or update an issue on failure
+        if: steps.record.outputs.failed != '' && github.event_name != 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          FAILED: ${{ steps.record.outputs.failed }}
+        with:
+          script: |
+            const title = 'Linux distro install check failed';
+            const body = `Failed: ${process.env.FAILED}\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const open = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: 'linux-ci' });
+            const existing = open.data.find(i => i.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
+            } else {
+              await github.rest.issues.create({ ...context.repo, title, body, labels: ['linux-ci'] });
+            }

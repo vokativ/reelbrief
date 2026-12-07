@@ -15,7 +15,7 @@ Recommends:     android-tools
 
 %description
 ReelBrief turns local screen and phone recordings into timestamped feedback
-notes, side-by-side before/after screenshots, and synced mobile device logs.
+notes, before/after screenshots of what changed, and synced mobile device logs.
 Everything runs locally with zero cloud uploads.
 
 %prep

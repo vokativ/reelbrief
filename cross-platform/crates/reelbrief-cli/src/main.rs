@@ -2,8 +2,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use reelbrief_core::deps::check_dependencies;
 use reelbrief_core::diff::Sensitivity;
 use reelbrief_core::logs::DeviceLogPlatform;
+use reelbrief_core::models::RecordingEventLog;
 use reelbrief_core::whisper::WhisperConfig;
-use reelbrief_core::{process_session, ProcessConfig};
+use reelbrief_core::{process_session_with_progress, ProcessConfig, ProcessingStage};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -45,7 +46,8 @@ enum Commands {
     Doctor,
 }
 
-/// Turn a local screen recording into written feedback notes, before/after screenshots, and synced device logs.
+/// Turn a local screen recording into an issue-first feedback brief: spoken notes, before/after screenshots
+/// of what changed, recorded clicks, and synced device logs.
 #[derive(Debug, Parser)]
 #[command(
     name = "reelbrief-cli",
@@ -64,6 +66,14 @@ struct Cli {
     #[arg(long)]
     project: Option<PathBuf>,
 
+    /// `events.json` with flags / clicks / app switches recorded alongside the video.
+    #[arg(long)]
+    events: Option<PathBuf>,
+
+    /// Spoken language, e.g. `en`, `de-DE`, `sr-RS` (default: auto-detect; English-only models use `en`).
+    #[arg(long)]
+    language: Option<String>,
+
     /// Optional separate microphone audio file (.wav, .m4a) for mobile or dual-track recordings.
     #[arg(long)]
     audio: Option<PathBuf>,
@@ -80,11 +90,11 @@ struct Cli {
     #[arg(long)]
     start_epoch: Option<f64>,
 
-    /// Visual diff sensitivity for before/after screenshot stitching.
+    /// How small a screen change counts (low = major changes only, high = subtle UI changes).
     #[arg(long, value_enum, default_value_t = CliSensitivity::Medium)]
     sensitivity: CliSensitivity,
 
-    /// Copy the raw video into `feedback/<session>/recording.mp4`.
+    /// Keep the recording as `feedback/<session>/ReelBrief_<session>.<ext>` (`.mov` when combined with `--audio`).
     #[arg(long, default_value_t = false)]
     keep_video: bool,
 
@@ -97,7 +107,7 @@ struct Cli {
     whisper_bin: Option<PathBuf>,
 
     /// Label shown in FEEDBACK.md (for example: "Desktop" or "Android · Pixel 8").
-    #[arg(long, default_value = "Desktop")]
+    #[arg(long, visible_alias = "source", default_value = "Desktop")]
     source_label: String,
 }
 
@@ -123,7 +133,23 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let mut whisper = WhisperConfig::default();
+    let event_log = match cli
+        .events
+        .as_deref()
+        .map(RecordingEventLog::load)
+        .transpose()
+    {
+        Ok(log) => log,
+        Err(err) => {
+            eprintln!("reelbrief-cli error: could not read --events file: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut whisper = WhisperConfig {
+        language: cli.language.filter(|l| !l.trim().is_empty()),
+        ..WhisperConfig::default()
+    };
     if let Some(model) = cli.model {
         whisper.model_path = model;
     }
@@ -140,12 +166,46 @@ fn main() -> ExitCode {
     config.keep_video = cli.keep_video;
     config.source_label = cli.source_label;
     config.whisper = whisper;
+    config.event_log = event_log;
 
-    match process_session(&config) {
+    let progress = |stage: ProcessingStage| {
+        let message = match stage {
+            ProcessingStage::ReadingRecording => "Reading recording...".to_string(),
+            ProcessingStage::Transcribing => "Transcribing locally with whisper.cpp...".to_string(),
+            ProcessingStage::ScanningVideo => "Scanning video for screen changes...".to_string(),
+            ProcessingStage::AnalyzingFrames { current, total } => {
+                format!("Screenshots for note {current}/{total}...")
+            }
+            ProcessingStage::WritingReport => {
+                "Writing FEEDBACK.md, transcript.md, session.json...".to_string()
+            }
+            ProcessingStage::CleaningUp => "Finishing...".to_string(),
+        };
+        eprintln!("[reelbrief-cli] {message}");
+    };
+
+    match process_session_with_progress(&config, progress) {
         Ok(result) => {
-            println!("Saved {} feedback notes.", result.moment_count);
-            println!("Backend: {}", result.whisper_backend);
-            println!("Report:  {}", result.feedback_md_path.display());
+            let meta = &result.metadata;
+            println!("Session ID: {}", meta.session_id);
+            println!(
+                "Notes: {} ({} flagged) · Images: {}",
+                meta.active_notes().count(),
+                meta.flagged_count(),
+                meta.image_count()
+            );
+            println!(
+                "Speech: {} · Backend: {}",
+                meta.transcription_engine
+                    .as_deref()
+                    .unwrap_or("none (no audio)"),
+                result.whisper_backend
+            );
+            println!("Report: {}", result.feedback_md_path.display());
+            println!("Latest: {}", result.latest_link.display());
+            if let Some(video) = &result.kept_video_path {
+                println!("Video:  {}", video.display());
+            }
             println!("\nAI Prompt:\n{}", result.prompt);
             ExitCode::SUCCESS
         }
@@ -174,6 +234,12 @@ mod tests {
             "--sensitivity",
             "high",
             "--keep-video",
+            "--events",
+            "events.json",
+            "--language",
+            "de-DE",
+            "--source",
+            "Android · Pixel 8",
         ])
         .expect("CLI arguments should parse");
 
@@ -184,12 +250,14 @@ mod tests {
         assert_eq!(parsed.logs, Some(PathBuf::from("logcat.txt")));
         assert!(matches!(parsed.sensitivity, CliSensitivity::High));
         assert!(parsed.keep_video);
+        assert_eq!(parsed.events, Some(PathBuf::from("events.json")));
+        assert_eq!(parsed.language.as_deref(), Some("de-DE"));
+        assert_eq!(parsed.source_label, "Android · Pixel 8");
     }
 
     #[test]
     fn parses_doctor_subcommand() {
-        let parsed =
-            Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
+        let parsed = Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
         assert!(matches!(parsed.command, Some(Commands::Doctor)));
         assert!(parsed.video.is_none());
     }

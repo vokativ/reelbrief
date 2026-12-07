@@ -1,0 +1,6 @@
+# Pinned so CI and packaging builds are reproducible. Bump deliberately (the weekly
+# distro check in .github/workflows/linux-distros.yml tells us when a bump is safe).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

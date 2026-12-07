@@ -7,6 +7,7 @@ repository.workspace = true
 description = "100% local, cross-platform post-processing engine for ReelBrief."
 
 [dependencies]
+chrono.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

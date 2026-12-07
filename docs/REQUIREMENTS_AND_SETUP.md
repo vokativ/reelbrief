@@ -17,7 +17,7 @@ Don't want to touch terminal commands? Paste this into **Cursor, Claude Code, An
 | Mode | macOS | Windows 11 | Linux (Ubuntu / Fedora / Arch) |
 | :--- | :--- | :--- | :--- |
 | **1. Video Only** *(Desktop Screen Recording)* | **Nothing extra!** *(Built-in macOS ScreenCaptureKit)* | `ffmpeg` | `ffmpeg` *(+ PipeWire / `xdg-desktop-portal` on Wayland)* |
-| **2. Feedback Notes & Screenshots** *(Desktop)* | `ffmpeg` + `whisper-cpp` + local model (~141 MB, auto-downloaded) | `ffmpeg` + `whisper-cli` (`whisper.cpp`) + local model | `ffmpeg` + `whisper-cli` (`whisper.cpp`) + local model |
+| **2. Feedback Notes & Screenshots** *(Desktop)* | **macOS 26+: nothing extra** (built-in speech + AVFoundation). macOS 15: `whisper-cpp` + local model (~141 MB, auto-downloaded) | `ffmpeg` + `whisper-cli` (`whisper.cpp`) + local model | `ffmpeg` + `whisper-cli` (`whisper.cpp`) + local model |
 | **3. Android Mobile Mode** *(Screen + Voice + Logs)* | `adb` + `scrcpy` *(recommended)* | `adb` + `scrcpy` *(recommended)* | `adb` + `scrcpy` *(recommended)* |
 | **4. iOS Simulator / iPhone Mode** | **Xcode** (`xcrun simctl` for Simulator; `xcrun devicectl` or `pymobiledevice3` for physical iPhone roadmap) | Physical iPhone roadmap: `pymobiledevice3` | Physical iPhone roadmap: `pymobiledevice3` |
 
@@ -52,12 +52,17 @@ winget install Gyan.FFmpeg
 
 ## Mode 2: Feedback Notes & Screenshots (Desktop)
 
-Requires **`ffmpeg`** (for audio/frame extraction), **`whisper-cli`** (`whisper.cpp` for local speech-to-text), and the offline **`ggml-base.en.bin`** voice model (~141 MB, downloaded automatically by ReelBrief on first run).
+### macOS
+- **macOS 26 or newer: nothing to install.** ReelBrief reads the video with Apple's AVFoundation and turns speech into text with Apple's on-device speech recognition (`SpeechAnalyzer`). The first time you use a language, macOS downloads its speech model by itself (one time, no account needed). Pick the language you speak in **More › Language You Speak**.
+- **macOS 15:** Apple's new speech engine isn't available, so ReelBrief uses Whisper instead:
+  ```bash
+  brew install whisper-cpp
+  ```
+  The offline `ggml-base.en.bin` voice model (~141 MB) downloads automatically on first use. `ffmpeg` is **no longer needed** on macOS.
+- **Optional, advanced — “Name the buttons I click”** (More › Advanced, after turning on “Add my clicks as steps”): System Settings › Privacy & Security › Accessibility › turn on ReelBrief. Without it, clicks are still logged as time + position + app/window. ReelBrief never records keystrokes or text-field contents.
 
-### macOS (Homebrew)
-```bash
-brew install ffmpeg whisper-cpp
-```
+### Windows & Linux
+Windows and Linux don't ship a built-in speech engine or video toolkit that ReelBrief can use, so the tools below are required there.
 
 ### Windows 11 (`winget`)
 1. Install `ffmpeg`:
@@ -134,5 +139,6 @@ winget install Google.PlatformTools Genymobile.scrcpy
 Run this in your terminal to confirm what's installed:
 
 ```bash
-which ffmpeg ffprobe whisper-cli adb scrcpy xcrun
+reelbrief-process --doctor      # macOS: shows built-in speech status
+which ffmpeg ffprobe whisper-cli adb scrcpy xcrun   # Windows/Linux
 ```
