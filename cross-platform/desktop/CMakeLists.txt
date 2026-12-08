@@ -66,7 +66,8 @@ set(QML_FILES
   SoundSwitch.qml
   MenuRow.qml
   PillWindow.qml
-  PanelWindow.qml)
+  PanelWindow.qml
+  AboutWindow.qml)
 set(QML_SOURCES)
 foreach(f IN LISTS QML_FILES)
   set(path "${CMAKE_CURRENT_SOURCE_DIR}/src/qml/${f}")

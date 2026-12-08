@@ -87,6 +87,7 @@ final class PopoverViewModel {
     var onToggleAskBefore: (() -> Void)?
     var onDownloadModel: (() -> Void)?
     var onShowOnboarding: (() -> Void)?
+    var onShowAbout: (() -> Void)?
     var onQuit: (() -> Void)?
     var onReviewLatest: (() -> Void)?
     var onToggleLogClicks: (() -> Void)?
@@ -759,6 +760,9 @@ struct MenuBarPopoverView: View {
             VStack(spacing: 2) {
                 MenuRowButton(title: "Setup & Guide…", symbol: "gearshape") {
                     model.onShowOnboarding?()
+                }
+                MenuRowButton(title: "About ReelBrief", symbol: "info.circle") {
+                    model.onShowAbout?()
                 }
                 MenuRowButton(title: "Quit ReelBrief", symbol: "power", shortcut: "⌘Q") {
                     model.onQuit?()
