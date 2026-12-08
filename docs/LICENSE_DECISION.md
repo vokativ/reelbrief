@@ -80,3 +80,18 @@ Reasoning: the goal is reach and reputation, and there is no revenue to defend. 
 - `cross-platform/Cargo.toml:12` (`license = "MIT"`) and `cross-platform/crates/reelbrief-cli/Cargo.toml:41`
 - `cross-platform/packaging/linux/PKGBUILD:8` (`license=('MIT')`), `reelbrief.spec:6` (`License: MIT`), `com.reelbrief.app.metainfo.xml:8` (`<project_license>`)
 - Optional: SPDX headers (`// SPDX-License-Identifier: Apache-2.0`) in sources
+
+## Follow-ups (after the macOS notarization is done)
+
+Applied on this branch already: `LICENSE`, `NOTICE`, license fields, `NSHumanReadableCopyright`, and LICENSE/NOTICE shipped in the macOS bundle, AppImage, MSIX staging, deb, rpm, AUR and CMake install.
+
+To do later:
+1. **"About ReelBrief" in the app.** Show version, "Copyright © 2026 Nemanja Grujicic", "Apache License 2.0", a link to the repo, and a button that opens the bundled `LICENSE` / `NOTICE`.
+   - macOS: new item in the menu-bar menu (`Sources/FeedbackRecorderApp/MenuBarController.swift`, near the "How it Works & Setup..." item at line ~293). `NSApp.orderFrontStandardAboutPanel(options:)` reads the new Info.plist copyright; credits can carry the license line. The app is `LSUIElement`, so activate the app first.
+   - Linux/Windows Qt tray: new action in `cross-platform/desktop/src/tray.cpp` (menu at line ~41), plus a small QML dialog. `REELBRIEF_VERSION` is already a compile definition.
+   - Possibly an "about" folder or page in `docs/` for the same text.
+2. **Re-notarize.** The bundle contents changed (Info.plist, `Contents/Resources/LICENSE` + `NOTICE`), so any build notarized before this branch lands is a different artifact. Merge this branch before cutting the notarized release, or rebuild after.
+3. **Qt LGPL texts for Windows.** If the MSIX bundles Qt DLLs, ship Qt's LGPL text next to them and keep Qt as replaceable DLLs. The `NOTICE` line does not replace this.
+4. **Verify packaging builds.** The deb, rpm, AppImage and MSIX asset paths for LICENSE/NOTICE were not built locally; confirm in CI.
+5. **SPDX headers** (`SPDX-License-Identifier: Apache-2.0` plus the copyright line) in source files, optional.
+6. **Contributions.** Before accepting outside PRs, add a short CONTRIBUTING note (Apache-2.0 inbound = outbound, optionally DCO sign-off).
