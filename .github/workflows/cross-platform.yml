@@ -167,13 +167,37 @@ jobs:
         with:
           workspaces: cross-platform -> target
 
+      # The tray app goes into the MSIX too: same Qt and build steps as .github/workflows/desktop.yml (windows job).
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build and stage the desktop app
+        shell: pwsh
+        working-directory: cross-platform/desktop
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREELBRIEF_BUILD_TESTS=OFF "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build build
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+          .\tools\stage-windows.ps1 -BuildDir build -OutDir stage
+
       - name: Build Windows release binary and MSIX package
         shell: pwsh
         working-directory: cross-platform
         run: |
           $tag = $env:GITHUB_REF_NAME
           $ver = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "$($Matches[1]).0" } else { "0.1.0.0" }
-          .\packaging\windows\build-msix.ps1 -Version $ver -Arch x64 -OutputDir dist
+          .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -Version $ver -Arch x64 -OutputDir dist
           Copy-Item target\release\reelbrief-cli.exe dist\reelbrief-cli-x64.exe
 
       - name: Upload Windows release artifacts

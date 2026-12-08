@@ -141,34 +141,11 @@ jobs:
           path: screenshots/*.png
           if-no-files-found: warn
 
-      # What the MSIX packaging will consume: the exe plus every Qt DLL, plugin and QML module it needs.
-      # The ReelBrief QML module itself is linked in statically; --qmlimport lets the scanner resolve it.
+      # What the MSIX packaging will consume: the exe plus every Qt DLL, plugin and QML module it needs, and the
+      # licence texts. tools/stage-windows.ps1 is the same script packaging runs (build-msix.ps1 -DesktopStage).
       - name: Stage with windeployqt
         if: ${{ !cancelled() && hashFiles('build/reelbrief-desktop.exe') != '' }}
-        run: |
-          New-Item -ItemType Directory -Force stage | Out-Null
-          Copy-Item build/reelbrief-desktop.exe stage/
-          windeployqt --release --no-translations --no-opengl-sw --compiler-runtime `
-            --qmldir $env:DESKTOP_DIR/src/qml --qmlimport build stage/reelbrief-desktop.exe
-          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
-          # --screenshot forces the offscreen platform, so it ships with the app (windeployqt only picks the platform plugins a desktop session needs).
-          New-Item -ItemType Directory -Force stage/platforms | Out-Null
-          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" stage/platforms/
-          # The licence texts travel with the app (Apache-2.0 asks for LICENSE and NOTICE; the LGPL-3.0 text goes with the Qt DLLs, which stay separate files).
-          Copy-Item LICENSE stage/LICENSE.txt
-          Copy-Item NOTICE stage/NOTICE.txt
-          $lgpl = $null
-          foreach ($name in 'LGPL-3.0-only.txt', 'LICENSE.LGPL3') {
-            $lgpl = Get-ChildItem -Path (Join-Path $env:QT_ROOT_DIR '..\..') -Filter $name -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($lgpl) { break }
-          }
-          if ($lgpl) {
-            Copy-Item $lgpl.FullName stage/Qt-LGPL-3.0.txt
-          } else {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gnu.org/licenses/lgpl-3.0.txt' -OutFile stage/Qt-LGPL-3.0.txt
-          }
-          if (-not (Test-Path stage/Qt-LGPL-3.0.txt) -or (Get-Item stage/Qt-LGPL-3.0.txt).Length -lt 1000) { throw 'could not stage the Qt LGPL-3.0 text' }
-          Get-ChildItem stage | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+        run: ./${{ env.DESKTOP_DIR }}/tools/stage-windows.ps1 -BuildDir build -OutDir stage
 
       # Run the staged copy without the Qt environment the install action set, so a missing plugin or QML module shows up here.
       - name: Smoke-test the staged folder
