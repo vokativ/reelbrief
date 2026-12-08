@@ -83,6 +83,7 @@ qt_add_qml_module(reelbrief-ui
   QML_FILES ${QML_SOURCES}
   SOURCES
     src/controller.h src/controller.cpp
+    src/briefrunner.h src/briefrunner.cpp
     src/platform.h src/platform.cpp
     src/control.h src/control.cpp
     src/fonts.h src/fonts.cpp
@@ -155,6 +156,7 @@ if(REELBRIEF_BUILD_TESTS)
   # `ui`: loads the real QML windows against the real Theme/controller; fails on any QML warning;
   # checks that nothing in the pill or panel changes size or position while the numbers change.
   qt_add_executable(test_ui tests/ui_tests.cpp)
+  target_include_directories(test_ui PRIVATE tests)
   target_link_libraries(test_ui PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Test)
   add_test(NAME ui COMMAND test_ui)
   set_tests_properties(ui PROPERTIES ENVIRONMENT "${TEST_ENV}")
@@ -174,6 +176,12 @@ if(REELBRIEF_BUILD_TESTS)
   target_link_libraries(test_recorder PRIVATE reelbrief-ui Qt6::Test)
   add_test(NAME recorder COMMAND test_recorder)
   set_tests_properties(recorder PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `brief`: the brief runner's pure parts (reelbrief-cli arguments, events.json, file names, finding the CLI).
+  qt_add_executable(test_brief tests/brief_tests.cpp)
+  target_link_libraries(test_brief PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME brief COMMAND test_brief)
+  set_tests_properties(brief PROPERTIES ENVIRONMENT "${TEST_ENV}")
 
   # `qmllint`: zero warnings across the QML module.
   add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)

@@ -1,7 +1,11 @@
 // The recorder's pure parts: the gpu-screen-recorder and ffmpeg command lines for every switch combination,
-// the first-frame file, monitor picking. No process is started and no screen is touched.
+// the first-frame file, monitor picking, file naming. And the Linux recorder's lifecycle against a stand-in
+// gpu-screen-recorder script and the real ffmpeg. No screen is touched.
 #include "recorder.h"
 
+#include <QDir>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <memory>
@@ -24,7 +28,79 @@ QStringList audioSources(const QStringList &args)
 class RecorderTests : public QObject {
     Q_OBJECT
 
+    // A stand-in `gpu-screen-recorder` first on PATH: writes a small real .mkv, then the first-frame file, and
+    // finishes on SIGINT like the real one. FAKE_GSR_GARBAGE=1 writes something ffmpeg cannot read instead.
+    QTemporaryDir m_fake;
+    QByteArray m_oldPath;
+    QString m_recordings;
+
+    bool setUpFakeGsr()
+    {
+        if (QStandardPaths::findExecutable(u"ffmpeg"_s).isEmpty() || QStandardPaths::findExecutable(u"sh"_s).isEmpty())
+            return false;
+        if (!m_fake.isValid() || !QDir(m_fake.path()).mkpath(u"bin"_s))
+            return false;
+        QFile script(m_fake.path() + u"/bin/gpu-screen-recorder"_s);
+        if (!script.open(QIODevice::WriteOnly))
+            return false;
+        script.write(R"(#!/bin/sh
+if [ -n "$FAKE_GSR_ARGS" ]; then echo "$@" > "$FAKE_GSR_ARGS"; fi
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; fi
+  shift
+done
+if [ -n "$FAKE_GSR_GARBAGE" ]; then
+  echo "not a video" > "$out"
+else
+  ffmpeg -y -loglevel error -f lavfi -i testsrc=size=64x48:rate=30 -f lavfi -i sine=frequency=440 -t 0.3 \
+    -c:v mpeg4 -c:a aac "$out" </dev/null || exit 1
+fi
+printf 'monotonic_microsec\trealtime_microsec\n1000\t1796685359045806\n' > "$out.ts"
+trap 'exit 0' INT TERM
+while :; do sleep 0.05; done
+)");
+        script.close();
+        QFile::setPermissions(script.fileName(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        m_oldPath = qgetenv("PATH");
+        qputenv("PATH", (m_fake.path() + u"/bin:"_s).toLocal8Bit() + m_oldPath);
+        qputenv("XDG_DATA_HOME", (m_fake.path() + u"/data"_s).toLocal8Bit());
+        qputenv("XDG_SESSION_TYPE", "x11");
+        qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        qunsetenv("REELBRIEF_FAKE_RECORDER");
+        qunsetenv("REELBRIEF_GSR_CAPTURE");
+        qunsetenv("FAKE_GSR_GARBAGE");
+        qunsetenv("FAKE_GSR_ARGS");
+        m_recordings = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + u"/recordings"_s;
+        QDir(m_recordings).removeRecursively(); // each test starts with an empty folder
+        return true;
+    }
+
+    // The .mkv.ts files exist once the stand-in has "captured" its first frame.
+    bool waitForFirstFrames(int count)
+    {
+        QElapsedTimer waited;
+        waited.start();
+        while (waited.elapsed() < 15000) {
+            if (QDir(m_recordings).entryList({u"*.mkv.ts"_s}).size() >= count)
+                return true;
+            QTest::qWait(1);
+        }
+        return false;
+    }
+
+    QStringList filesInRecordings() const { return QDir(m_recordings).entryList(QDir::Files, QDir::Name); }
+
 private slots:
+    void cleanup()
+    {
+        if (!m_oldPath.isNull())
+            qputenv("PATH", m_oldPath);
+        qunsetenv("FAKE_GSR_GARBAGE");
+        qunsetenv("FAKE_GSR_ARGS");
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
+    }
     void portalCommandLine_data()
     {
         QTest::addColumn<bool>("mic");
@@ -139,6 +215,170 @@ private slots:
         QVERIFY(recorder::monitorFromHyprctl("not json").isEmpty());
         QCOMPARE(recorder::firstMonitorFromGsrList(u"DP-1|3840x2160\nHDMI-A-1|1920x1080\n"_s), u"DP-1"_s);
         QVERIFY(recorder::firstMonitorFromGsrList(QString()).isEmpty());
+    }
+
+    void captureTargetFollowsTheSession_data()
+    {
+        QTest::addColumn<QString>("captureOverride");
+        QTest::addColumn<QString>("session");
+        QTest::addColumn<bool>("waylandDisplay");
+        QTest::addColumn<bool>("x11Display");
+        QTest::addColumn<int>("mode");
+        const int portal = int(recorder::CaptureMode::Portal), screen = int(recorder::CaptureMode::Screen),
+                  monitor = int(recorder::CaptureMode::Monitor);
+        QTest::newRow("wayland") << QString() << u"wayland"_s << true << false << portal;
+        QTest::newRow("wayland with xwayland") << QString() << u"wayland"_s << true << true << portal;
+        // gpu-screen-recorder refuses the portal on X11: Record would fail on every X11 session.
+        QTest::newRow("x11") << QString() << u"x11"_s << false << true << screen;
+        QTest::newRow("x11 session type wins") << QString() << u"X11"_s << true << true << screen;
+        QTest::newRow("no session type, only X") << QString() << QString() << false << true << screen;
+        QTest::newRow("tty over ssh with X") << QString() << u"tty"_s << false << true << screen;
+        QTest::newRow("no session type, wayland display") << QString() << QString() << true << true << portal;
+        QTest::newRow("nothing known") << QString() << QString() << false << false << portal;
+        QTest::newRow("unattended override, wayland") << u"monitor"_s << u"wayland"_s << true << false << monitor;
+        QTest::newRow("unattended override, x11") << u"monitor"_s << u"x11"_s << false << true << monitor;
+    }
+
+    void captureTargetFollowsTheSession()
+    {
+        QFETCH(QString, captureOverride);
+        QFETCH(QString, session);
+        QFETCH(bool, waylandDisplay);
+        QFETCH(bool, x11Display);
+        QFETCH(int, mode);
+        QCOMPARE(int(recorder::captureMode(captureOverride, session, waylandDisplay, x11Display)), mode);
+    }
+
+    void x11CapturesTheScreenNotThePortal()
+    {
+        const QStringList args = recorder::gsrArguments({{true, true}, u"/state/token"_s, u"/tmp/r.mkv"_s, u"screen"_s});
+        QCOMPARE(args.mid(0, 2), (QStringList{u"-w"_s, u"screen"_s}));
+        QVERIFY(!args.contains(u"portal"_s));
+        QVERIFY(!args.contains(u"-portal-session-token-filepath"_s));
+    }
+
+    void remuxNeverOverwrites()
+    {
+        const QStringList args = recorder::remuxArguments(u"in.mkv"_s, u"out.mp4"_s, {true, true});
+        QVERIFY(args.contains(u"-n"_s));
+        QVERIFY(!args.contains(u"-y"_s));
+    }
+
+    void reservedNamesNeverCollide()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString base = u"reelbrief-20260101-000000"_s;
+        // Two recordings starting in the same second (two instances sharing the folder) get different names.
+        const QString a = recorder::reserveRecordingStem(dir.path(), base);
+        const QString b = recorder::reserveRecordingStem(dir.path(), base);
+        QVERIFY(!a.isEmpty() && !b.isEmpty());
+        QVERIFY(a != b);
+        QVERIFY(QFile::exists(a + recorder::kReservationSuffix));
+        QVERIFY(QFile::exists(b + recorder::kReservationSuffix));
+
+        // A finished recording keeps its name after its claim is released: nothing is ever written over it.
+        QFile finished(a + u".mp4"_s);
+        QVERIFY(finished.open(QIODevice::WriteOnly));
+        finished.write("kept");
+        finished.close();
+        QVERIFY(QFile::remove(a + recorder::kReservationSuffix));
+        const QString c = recorder::reserveRecordingStem(dir.path(), base);
+        QVERIFY(c != a && c != b);
+        QFile again(a + u".mp4"_s);
+        QVERIFY(again.open(QIODevice::ReadOnly));
+        QCOMPARE(again.readAll(), QByteArray("kept"));
+
+        // A raw file that was kept after a failed remux holds its name as well.
+        QVERIFY(QFile::remove(c + recorder::kReservationSuffix));
+        QFile raw(c + u".mkv"_s);
+        QVERIFY(raw.open(QIODevice::WriteOnly));
+        raw.close();
+        const QString d = recorder::reserveRecordingStem(dir.path(), base);
+        QVERIFY(d != a && d != b && d != c);
+
+        QVERIFY(recorder::reserveRecordingStem(dir.path() + u"/missing/folder"_s, base).isEmpty());
+    }
+
+    void stoppingRightAfterTheFirstFrameKeepsTheRecording()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr())
+            QSKIP("needs ffmpeg and sh");
+        qputenv("FAKE_GSR_ARGS", (m_fake.path() + u"/args.txt"_s).toLocal8Bit());
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        RecordingResult result;
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { result = r; done = true; });
+        connect(rec.get(), &Recorder::failed, this, [&](const QString &) { done = true; });
+        rec->start({true, false});
+        QVERIFY(waitForFirstFrames(1));
+        // Stop at once: the 50 ms first-frame poll may not have seen the file yet. The frames still count.
+        rec->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QVERIFY(result.filePath.endsWith(u".mp4"));
+        QVERIFY(QFileInfo(result.filePath).size() > 0);
+        QVERIFY(result.startEpochMs > 0);
+        // Only the finished file is left: no raw file, no partial mp4, no claim.
+        QCOMPARE(filesInRecordings(), QStringList{QFileInfo(result.filePath).fileName()});
+        // X11: the screen, never the portal (gpu-screen-recorder refuses it there).
+        QFile args(m_fake.path() + u"/args.txt"_s);
+        QVERIFY(args.open(QIODevice::ReadOnly));
+        QVERIFY(args.readAll().startsWith("-w screen "));
+    }
+
+    void twoRecordersAtOnceNeverShareAFile()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr())
+            QSKIP("needs ffmpeg and sh");
+        // Two instances sharing the recordings folder, started in the same second.
+        std::unique_ptr<Recorder> a(createRecorder(nullptr)), b(createRecorder(nullptr));
+        RecordingResult resultA, resultB;
+        bool doneA = false, doneB = false;
+        connect(a.get(), &Recorder::finished, this, [&](const RecordingResult &r) { resultA = r; doneA = true; });
+        connect(b.get(), &Recorder::finished, this, [&](const RecordingResult &r) { resultB = r; doneB = true; });
+        a->start({true, false});
+        b->start({true, false});
+        QVERIFY(waitForFirstFrames(2)); // two raw files: neither deleted the other's
+        a->stop();
+        b->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(doneA && doneB, 20000);
+        QVERIFY2(resultA.ok && resultB.ok, qPrintable(resultA.error + resultB.error));
+        QVERIFY(resultA.filePath != resultB.filePath);
+        QVERIFY(QFileInfo(resultA.filePath).size() > 0 && QFileInfo(resultB.filePath).size() > 0);
+        QCOMPARE(filesInRecordings().size(), 2);
+    }
+
+    void aFailedRemuxPublishesNoMp4()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr())
+            QSKIP("needs ffmpeg and sh");
+        qputenv("FAKE_GSR_GARBAGE", "1");
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        RecordingResult result;
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { result = r; done = true; });
+        rec->start({true, false});
+        QVERIFY(waitForFirstFrames(1));
+        QTest::qWait(150); // the poll has seen the first frame: a normal stop
+        rec->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        QVERIFY(!result.ok);
+        QVERIFY(!result.error.isEmpty());
+        // The raw file is kept and is all that is left: no .mp4 under the final name, no half-written one.
+        QVERIFY(result.filePath.endsWith(u".mkv"));
+        QVERIFY(QFileInfo::exists(result.filePath));
+        for (const QString &name : filesInRecordings())
+            QVERIFY2(!name.endsWith(u".mp4"), qPrintable(name));
     }
 
     void fakeRecorderIsOnlyUsedWhenAsked()

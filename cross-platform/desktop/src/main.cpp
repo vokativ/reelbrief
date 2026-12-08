@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QQuickWindow>
 #include <QSocketNotifier>
+#include <QThread>
 #include <QTextStream>
 
 #include <optional>
@@ -40,7 +41,7 @@ const char kUsage[] =
     "  --panel            open/close the panel of the running instance\n"
     "  --toggle           start/stop recording            (exit 2: not running, 1: cannot record)\n"
     "  --flag             add a flag while recording      (exit 1: not recording)\n"
-    "  --status           `ok idle`, `ok starting`, `ok recording MM:SS flags=N` or `ok saving`\n"
+    "  --status           `ok idle`, `ok starting`, `ok recording MM:SS flags=N`, `ok saving` or `ok processing`\n"
     "  --last             `ok <path>` of the last finished recording (exit 1: none yet)\n"
     "  --copy             copy the AI prompt to the clipboard\n"
     "  --quit             quit the running instance\n"
@@ -109,14 +110,18 @@ int main(int argc, char *argv[])
 #ifdef Q_OS_WIN
     // A GUI-subsystem exe has no console; print command replies into the one that launched it.
     // When stdout/stderr already go somewhere (a pipe or file: QProcess, ctest, `> out.txt`) leave them alone.
+    // Whether a stream already goes somewhere has to be read BEFORE attaching: AttachConsole hands the process
+    // console handles, which would then look like a redirection.
     const auto redirected = [](DWORD handleId) {
         const HANDLE h = GetStdHandle(handleId);
         return h && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN;
     };
-    if ((!redirected(STD_OUTPUT_HANDLE) || !redirected(STD_ERROR_HANDLE)) && AttachConsole(ATTACH_PARENT_PROCESS)) {
-        if (!redirected(STD_OUTPUT_HANDLE))
+    const bool stdoutRedirected = redirected(STD_OUTPUT_HANDLE);
+    const bool stderrRedirected = redirected(STD_ERROR_HANDLE);
+    if ((!stdoutRedirected || !stderrRedirected) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        if (!stdoutRedirected)
             (void)freopen("CONOUT$", "w", stdout);
-        if (!redirected(STD_ERROR_HANDLE))
+        if (!stderrRedirected)
             (void)freopen("CONOUT$", "w", stderr);
     }
 #endif
@@ -171,16 +176,31 @@ int main(int argc, char *argv[])
     app.setDesktopFileName(u"com.reelbrief.app"_s);
     app.setQuitOnLastWindowClosed(false);
 
+    // Take the control endpoint before anything else: a second launch that lost the race to a first one hands
+    // over to it right here without ever touching the tray or the compositor.
+    Controller *controllerPtr = nullptr;
+    ControlServer server([&](const QString &cmd) {
+        return controllerPtr ? controllerPtr->handleCommand(cmd) : u"error: starting"_s;
+    });
+    if (server.listen() == ControlServer::ListenResult::AlreadyRunning) {
+        // Another instance holds the endpoint: still starting, or running. Open its panel like a plain second launch.
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (sendControlCommand(u"panel"_s, true) != 2)
+                return 0;
+            QThread::msleep(150);
+        }
+        QTextStream(stderr) << "reelbrief-desktop is already starting\n";
+        return 1;
+    }
+    // (A failed listen has already said why; the app still runs, just without a command line.)
+
     Platform platform(true);
     Controller controller(&platform);
+    controllerPtr = &controller;
     // The offscreen platform (tests) has no tray host and Qt complains when asked for one.
     std::optional<Tray> tray;
     if (QGuiApplication::platformName() != u"offscreen")
         tray.emplace(&controller);
-
-    ControlServer server([&](const QString &cmd) { return controller.handleCommand(cmd); });
-    if (!server.listen())
-        qWarning("cannot listen on %s", qPrintable(controlSocketName()));
 
     platform.hidePillFromCapture(true);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
@@ -192,7 +212,19 @@ int main(int argc, char *argv[])
     // The handler only writes a byte to a pipe; a QSocketNotifier turns it into a normal quit().
     if (::pipe2(g_signalPipe, O_CLOEXEC | O_NONBLOCK) == 0) {
         auto *notifier = new QSocketNotifier(g_signalPipe[0], QSocketNotifier::Read, &app);
-        QObject::connect(notifier, &QSocketNotifier::activated, &app, &QCoreApplication::quit);
+        // Through Controller::quit(): a recording in progress is saved before the app leaves. A second signal
+        // does not wait for that.
+        QObject::connect(notifier, &QSocketNotifier::activated, &app, [&controller, asked = false]() mutable {
+            char drain[16];
+            while (::read(g_signalPipe[0], drain, sizeof drain) > 0) {
+            }
+            if (asked) {
+                QCoreApplication::quit();
+                return;
+            }
+            asked = true;
+            controller.quit();
+        });
         for (int sig : {SIGINT, SIGTERM})
             std::signal(sig, [](int) { const char b = 0; (void)!::write(g_signalPipe[1], &b, 1); });
     }

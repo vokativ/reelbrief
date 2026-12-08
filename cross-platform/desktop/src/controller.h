@@ -2,9 +2,12 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QSettings>
+#include <QList>
 #include <QStringList>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
+
+#include "briefrunner.h"
 
 class Platform;
 class Recorder;
@@ -29,6 +32,7 @@ class Controller : public QObject {
     Q_PROPERTY(bool captureSystemAudio READ captureSystemAudio WRITE setCaptureSystemAudio NOTIFY captureSystemAudioChanged)
     // A plain sentence about what went wrong with the last Record/Stop; empty when all is well.
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+    Q_PROPERTY(bool processing READ processing NOTIFY phaseChanged)
     Q_PROPERTY(QString lastRecording READ lastRecording NOTIFY lastRecordingChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY elapsedChanged)
     Q_PROPERTY(QString elapsed READ elapsed NOTIFY elapsedChanged)
@@ -54,18 +58,28 @@ public:
     bool recording() const { return m_phase == Phase::Recording; }
     bool starting() const { return m_phase == Phase::Starting; }
     bool locked() const { return m_phase == Phase::Starting || m_phase == Phase::Recording; }
+    // The notes are being made from the recording that just ended.
+    bool processing() const { return m_phase == Phase::Processing; }
     bool captureMic() const { return m_captureMic; }
     void setCaptureMic(bool on);
     bool captureSystemAudio() const { return m_captureSystemAudio; }
     void setCaptureSystemAudio(bool on);
     QString notice() const { return m_notice; }
-    // Path of the last finished recording (the .mp4); empty until one exists.
+    // What `--last` prints: the FEEDBACK.md of the last brief, the .mp4 in the videos folder after a Video-only
+    // recording, or the recording itself when the brief could not be made. Empty until one exists.
     QString lastRecording() const { return m_lastRecording; }
     int seconds() const { return m_seconds; }
     QString elapsed() const { return formatElapsed(m_seconds); }
     int flags() const { return m_flags; }
+    // 0 Brief, 1 Brief + Video, 2 Video. Remembered (setting `mode`); the mode at Record decides what Stop makes.
     int mode() const { return m_mode; }
     void setMode(int mode);
+    // Where the notes go (setting `saveFolder`, default ~/Documents/ReelBrief) and where a Video-only recording
+    // goes (setting `videosFolder`, default ~/Videos/ReelBrief). No UI for them yet.
+    QString saveFolder() const;
+    void setSaveFolder(const QString &folder);
+    QString videosFolder() const;
+    void setVideosFolder(const QString &folder);
     bool keysLit() const { return m_keysLit; }
     bool flagPulse() const { return m_flagPulse; }
     QStringList flagKeys() const { return {QStringLiteral("Ctrl"), QStringLiteral("\u21E7"), QStringLiteral("8")}; }
@@ -111,15 +125,20 @@ signals:
     void flagPulseChanged();
 
 private:
-    enum class Phase { Idle, Starting, Recording, Saving };
+    enum class Phase { Idle, Starting, Recording, Saving, Processing };
 
     void start();
     void stop();
     void setPhase(Phase phase);
     void setNotice(const QString &notice);
-    void onStarted();
+    void setLastRecording(const QString &path);
+    void onStarted(qint64 startEpochMs);
     void onFinished(const RecordingResult &result);
     void onFailed(const QString &message);
+    void startBrief(const RecordingResult &result);
+    void onBriefFinished(bool ok, const brief::Output &output);
+    void saveVideo(const QString &recording);
+    void finishRecording();
     void tick();
     void addFlag(bool viaKeys);
     void ensureEngine();
@@ -148,5 +167,14 @@ private:
     int m_seconds = 0;
     int m_flags = 0;
     int m_mode = 0;
+    // What this recording was started with: the mode at Record decides what Stop produces, whatever
+    // the panel shows later.
+    int m_recordedMode = 0;
+    qint64 m_startEpochMs = 0;    // wall clock of the first frame, 0 = unknown
+    double m_startOffsetSec = 0;  // how long after it the clock (m_clock) started
+    QList<brief::Flag> m_flagLog; // every flag of this recording, for events.json
+    BriefRunner *m_brief;
+    QString m_briefVideo;         // the recording being turned into a brief
+    QString m_briefEvents;        // its events.json
     static inline Controller *s_instance = nullptr;
 };

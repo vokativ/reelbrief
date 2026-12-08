@@ -4,8 +4,8 @@ The Linux and Windows front end of ReelBrief: tray icon, the recording pill, the
 control socket. C++ and QML, built with CMake into one binary, `reelbrief-desktop`. It looks like the Mac app on
 purpose (same tokens as `Sources/FeedbackRecorderApp/Theme.swift`, see `docs/DESIGN_LESSONS.md` §4).
 
-The Rust brief engine (`../crates`) stays separate and will be called as a worker process; nothing in here
-links it yet. Recording is real on Linux (gpu-screen-recorder, see "Recording and sound" below); on Windows the
+The Rust brief engine (`../crates`) stays separate: after a recording the app runs its `reelbrief-cli` as a worker
+process (see "After Stop"); nothing in here links it. Recording is real on Linux (gpu-screen-recorder, see "Recording and sound" below); on Windows the
 panel and the switches exist but recording says `Recording isn't available on Windows yet.`
 
 | | |
@@ -44,8 +44,8 @@ Each command is one line to the running instance and one line back. The client s
 | `reelbrief-desktop` / `--panel` | `ok` (panel opens/closes). Without a running instance a plain launch becomes the instance | 0 |
 | `--toggle` | `ok recording` (started at once) / `ok starting` (capture is being set up; the pill and the clock begin at the first frame) / `ok stopped` / `error: <plain sentence>` when this computer cannot record or the last recording is still being saved | 0 / 1 |
 | `--flag` | `ok flags=N` (lights the key caps like the hotkey does) / `error: not recording` | 0 / 1 |
-| `--status` | `ok idle` / `ok starting` / `ok recording MM:SS flags=N` (`H:MM:SS` after an hour) / `ok saving` (finishing the file after Stop) | 0 |
-| `--last` | `ok <path>` of the last finished recording (the .mp4; this run only) / `error: no recording yet` | 0 / 1 |
+| `--status` | `ok idle` / `ok starting` / `ok recording MM:SS flags=N` (`H:MM:SS` after an hour) / `ok saving` (finishing the file after Stop) / `ok processing` (the notes are being made) | 0 |
+| `--last` | `ok <path>`: the `FEEDBACK.md` of the last brief, the `.mp4` in the videos folder after a Video recording, or the recording itself when no brief could be made (this run only) / `error: no recording yet` | 0 / 1 |
 | `--copy` | `ok` (AI prompt to the clipboard) | 0 |
 | `--quit` | `ok` | 0 |
 | `--screenshot DIR` | prints the written PNG paths, one per line; no instance needed | 0 / 1 |
@@ -53,8 +53,10 @@ Each command is one line to the running instance and one line back. The client s
 
 Exit code 2 and `reelbrief-desktop is not running` on stderr when a command finds no instance.
 
-Socket: `$XDG_RUNTIME_DIR/reelbrief.sock` (temp dir when unset); on Windows the named pipe `reelbrief`.
-`REELBRIEF_SOCKET` replaces the name (tests, a second instance).
+Socket: `$XDG_RUNTIME_DIR/reelbrief.sock` when that folder belongs to you and isn't writable by others; otherwise
+`~/.cache/reelbrief/run/reelbrief.sock` (created 0700). On Windows the named pipe `reelbrief`.
+`REELBRIEF_SOCKET` replaces it (tests, a second instance): a bare name goes into that private folder; a path's folder must
+belong to you and not be group- or other-writable. One instance per socket (`flock` on `<socket>.lock`).
 
 ### stderr contract
 
@@ -71,10 +73,11 @@ Hyprland rule replies.
 | `REELBRIEF_FORCE_SCHEME=light\|dark` | pin light/dark instead of the portal value |
 | `REELBRIEF_REDUCED_MOTION=0\|1` | pin reduced motion (no pulsing dot, no key bounce) |
 | `REELBRIEF_LAYER_SHELL=0\|1` | force layer-shell off/on on Wayland (try the frameless fallback) |
-| `REELBRIEF_SOCKET=name` | control socket path/name |
+| `REELBRIEF_SOCKET=name` | control socket name (in the private folder) or path (folder must be private) |
 | `REELBRIEF_CONFIG_DIR=dir` | read/write the settings file in `dir` instead of the user's config directory (tests, screenshots) |
 | `REELBRIEF_GSR_CAPTURE=monitor` | Linux: capture the focused monitor (`hyprctl`, else the first one gpu-screen-recorder lists) instead of the portal, for unattended runs: no share picker |
 | `REELBRIEF_FAKE_RECORDER=1\|unavailable` | tests: no capture at all (starts and stops at once, writes nothing) / behave like a computer without gpu-screen-recorder |
+| `REELBRIEF_CLI=file` | the `reelbrief-cli` to run after Stop instead of the one next to the app / on `PATH` (tests use a fake) |
 | `OMARCHY_LOOK_SCREENSHOT=file.png` | render the panel to that file and exit (what `omarchy agent look app -- ./build/reelbrief-desktop` uses) |
 
 ### Recording and sound
@@ -106,12 +109,37 @@ Without gpu-screen-recorder or ffmpeg, Record answers `Recording needs gpu-scree
 (`REELBRIEF_GSR_CAPTURE=monitor`) is black when the app's parent has `no_new_privs` (sandboxes); the portal path is not.
 Windows: no recorder yet, `Recording isn't available on Windows yet.`
 
+### After Stop: notes and videos
+
+The mode chosen at Record (the three cards in the panel; remembered as the setting `mode`: 0 Brief, 1 Brief + Video,
+2 Video) decides what Stop makes. While the notes are being made the state is `processing` (`--status`:
+`ok processing`, the panel says `Creating your notes & screenshots…`); a new recording has to wait.
+
+| Mode | What happens after a recording that finished cleanly |
+|---|---|
+| Brief | `reelbrief-cli <recording> --project <save folder> --start-epoch <first frame, Unix seconds> --events <events.json>`; the recording is deleted when the CLI exited with 0 |
+| Brief + Video | the same plus `--keep-video` (the CLI moves the recording into `<save folder>/feedback/<session>/`); the original is deleted once the kept copy is confirmed |
+| Video | no CLI: the recording moves to `<videos folder>/ReelBrief_<yyyy-MM-dd_HH-mm-ss>.mp4` |
+
+* `events.json` (next to the recording, removed after a successful brief) holds the flags the app recorded, in the
+  schema `RecordingEventLog` reads: `{"version":1,"events":[{"timeSec":12.5,"kind":"flag","flagSource":"hotkey|button"}]}`,
+  times counted from the first video frame.
+* Folders are settings in the same ini: `saveFolder` (default `~/Documents/ReelBrief`) and `videosFolder` (default
+  `~/Videos/ReelBrief`), the XDG directories of the user. There is no UI to change them yet.
+* `reelbrief-cli` is looked for next to the app binary, then on `PATH`; `REELBRIEF_CLI=<file>` is the only candidate when set.
+* Nothing is deleted unless the brief succeeded. If the CLI is missing or fails, the recording stays, the app goes back to
+  idle and says where the video is (tray notification, the panel note, and `--last`). After a failed remux (the `.mkv`
+  is kept) no brief is made at all: without track titles nobody can tell which audio track is the microphone.
+* `--last` prints the `FEEDBACK.md` of the last brief, the `.mp4` in the videos folder after a Video recording, or the
+  recording itself when the brief could not be made.
+
 ### Tests (ctest, all offscreen with the software scene graph)
 
 | ctest name | Binary | What it checks |
 |---|---|---|
 | `ui` | `test_ui` | The real QML windows load with the real `Theme`, `App` and `Desktop` singletons in light/dark, idle/recording, and **any Qt/QML warning fails the test**. Theme tokens equal the Mac ones. **No jumping:** the pill's window, capsule, timer box, key caps, FLAG key, badge and Stop key keep their exact geometry (and the Stop key its exact pixels) for every elapsed text from `00:00` to `99:59:59` and every flag count from 0 to 999, with key caps lit and while the key bounces; same for the panel in idle/recording and every mode. Hotkey flags light the key caps, clicks do not. The sound switches default to on, are remembered, flip by click and are locked (setting and panel) while recording; a computer that cannot record says so plainly. |
 | `control` | `test_control` | Starts the real binary, round-trips `--toggle`, `--flag`, `--status`, `--panel`, `--copy`, `--quit`, error replies and exit codes, stale-socket cleanup, and that stderr is exactly `pill-surface: window` (offscreen has no layer-shell). |
+| `brief` | `test_brief` | The brief runner's pure parts: the `reelbrief-cli` arguments (`--project`, `--start-epoch`, `--events`, `--keep-video`), the `events.json` schema, the Mac video file name, the CLI's `Report:`/`Video:` lines, where the CLI is looked for. `control` and `ui` also drive a fake CLI (the test binary itself, `tests/fake_cli.h`): Brief deletes the recording only after the CLI exited with 0, a failing or missing CLI keeps it, Brief + Video passes `--keep-video`, Video moves it into the videos folder, `--status` says `ok processing` meanwhile. |
 | `screenshot` | `test_screenshot` | `--screenshot` writes the six PNGs, same pill size with and without flags, orange key caps only in the flagged one, **byte-identical output on a second run**. |
 | `recorder` | `test_recorder` | The recorder's pure parts: the gpu-screen-recorder command line for all four switch combinations and for monitor mode, the ffmpeg remux arguments (track titles, handler names, default track), the first-frame file, monitor picking. No process is started. |
 | `qmllint` | `qmllint` | Zero qmllint warnings on the QML module. |
@@ -135,6 +163,7 @@ CMakeLists.txt         static library reelbrief-ui (C++ + QML module "ReelBrief"
 src/main.cpp           command line, single instance, screenshot mode
 src/controller.*       App singleton: recording state, flags, mode, sound switches, windows, control commands
 src/recorder.*         Recorder interface, the pure command-line builders, the fake recorder (tests)
+src/briefrunner.*      after Stop: reelbrief-cli arguments, events.json, video file name, finding the CLI, the process that runs it
 src/gsrrecorder.*      Linux backend: gpu-screen-recorder + ffmpeg remux + ScreenSaver inhibit
 src/platform.*         Desktop singleton: light/dark, reduced motion, UI font, layer-shell/fallback placement, capture hiding
 src/control.*          the one-line socket protocol (QLocalServer: Unix socket or Windows named pipe)
@@ -143,7 +172,7 @@ src/screenshot.*       offscreen rendering for --screenshot and the look hook
 src/qml/Theme.qml      singleton with the Mac tokens: meaning colours, graphite, fonts, tracking
 src/qml/*.qml          PillWindow, PanelWindow, TimerReadout (fixed-width digits), Keycap, ModeCard, SoundSwitch, ...
 assets/fonts/          Barlow Condensed + JetBrains Mono (OFL texts next to them), compiled into the binary
-tests/                 ui_tests.cpp, control_tests.cpp, screenshot_tests.cpp, recorder_tests.cpp, run_qmllint.cmake
+tests/                 ui_tests.cpp, control_tests.cpp, screenshot_tests.cpp, recorder_tests.cpp, brief_tests.cpp, fake_cli.h, run_qmllint.cmake
 ```
 
 Design rules that the code keeps: display numbers are Barlow Condensed ExtraBold in per-digit cells as wide as the
@@ -187,7 +216,7 @@ version.
 
 | Job | Where | What |
 |---|---|---|
-| `linux` | `archlinux:latest` container, current Qt 6 + LayerShellQt | `bin/test` (build + all five ctest tests, offscreen), then `--screenshot`; PNGs uploaded as `screenshots-linux` |
+| `linux` | `archlinux:latest` container, current Qt 6 + LayerShellQt | `bin/test` (build + all six ctest tests, offscreen), then `--screenshot`; PNGs uploaded as `screenshots-linux` |
 | `linux-qt64` | Ubuntu 24.04, Qt 6.4.2 from apt | `bin/test`; guards the Ubuntu 24.04 / Linux Mint 22 floor |
 | `windows` | `windows-latest`, MSVC + Qt 6.8 (install-qt-action), Ninja | build, ctest offscreen, `--screenshot` (`screenshots-windows`), then `windeployqt --qmldir` into a staging folder that is smoke-tested without the Qt environment and uploaded as `reelbrief-desktop-windows-x64` (the input for MSIX packaging) |
 

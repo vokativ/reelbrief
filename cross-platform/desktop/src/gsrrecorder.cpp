@@ -62,13 +62,14 @@ GsrRecorder::GsrRecorder(QObject *parent) : Recorder(parent)
         result.startEpochMs = m_startEpochMs;
         result.microphone = m_options.microphone;
         result.computerSound = m_options.computerSound;
-        if (status == QProcess::NormalExit && code == 0 && QFileInfo(m_mp4).size() > 0) {
+        // The .mp4 appears only now, complete. The rename never replaces a file that is already there.
+        if (status == QProcess::NormalExit && code == 0 && QFileInfo(m_part).size() > 0 && QFile::rename(m_part, m_mp4)) {
             removeTemporaries();
             result.ok = true;
             result.filePath = m_mp4;
         } else {
             qWarning().noquote() << "ffmpeg:" << lastLine(m_ffmpegErr);
-            QFile::remove(m_mp4);
+            QFile::remove(m_part);
             result.error = u"The recording was made but could not be finished. The raw file is kept."_s;
             result.filePath = m_mkv;
         }
@@ -114,8 +115,10 @@ GsrRecorder::~GsrRecorder()
     if (m_ffmpeg.state() != QProcess::NotRunning) {
         m_ffmpeg.kill();
         m_ffmpeg.waitForFinished(2000);
+        QFile::remove(m_part); // never leave a half-written .mp4 behind
     }
     uninhibit();
+    releaseStem();
 }
 
 QString GsrRecorder::unavailableReason() const
@@ -133,18 +136,26 @@ void GsrRecorder::start(const RecordingOptions &options)
         emit failed(u"Recording is already running."_s);
         return;
     }
+    const QString dir = dataDir() + u"/recordings"_s;
+    QDir().mkpath(dir);
+    // The name is claimed on disk: another instance (or a second start in the same second) gets a different one.
+    const QString stem = recorder::reserveRecordingStem(
+        dir, u"reelbrief-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s));
+    if (stem.isEmpty()) {
+        emit failed(u"Recording couldn't save a file on this computer."_s);
+        return;
+    }
     m_options = options;
-    m_monitorMode = qEnvironmentVariable("REELBRIEF_GSR_CAPTURE") == u"monitor";
+    m_mode = recorder::captureMode(qEnvironmentVariable("REELBRIEF_GSR_CAPTURE"), qEnvironmentVariable("XDG_SESSION_TYPE"),
+                                   !qEnvironmentVariable("WAYLAND_DISPLAY").isEmpty(), !qEnvironmentVariable("DISPLAY").isEmpty());
     m_attempts = 0;
     m_startedEmitted = false;
     m_startEpochMs = 0;
     m_gsrErr.clear();
     m_ffmpegErr.clear();
-
-    const QString dir = dataDir() + u"/recordings"_s;
-    QDir().mkpath(dir);
-    const QString stem = dir + u"/reelbrief-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s);
+    m_stem = stem;
     m_mkv = stem + u".mkv"_s;
+    m_part = stem + u".partial.mp4"_s;
     m_mp4 = stem + u".mp4"_s;
 
     m_state = State::Launching;
@@ -166,15 +177,21 @@ void GsrRecorder::launch()
     recorder::GsrCapture capture;
     capture.options = m_options;
     capture.output = m_mkv;
-    if (m_monitorMode) {
+    switch (m_mode) {
+    case recorder::CaptureMode::Portal:
+        QDir().mkpath(dataDir());
+        capture.tokenFile = dataDir() + u"/gsr_restore_token"_s;
+        break;
+    case recorder::CaptureMode::Monitor:
         capture.monitor = resolveMonitor(gsr);
         if (capture.monitor.isEmpty()) {
             fail(u"Recording couldn't find a screen."_s);
             return;
         }
-    } else {
-        QDir().mkpath(dataDir());
-        capture.tokenFile = dataDir() + u"/gsr_restore_token"_s;
+        break;
+    case recorder::CaptureMode::Screen:
+        capture.monitor = u"screen"_s; // X11: the portal is not available there
+        break;
     }
     QFile::remove(m_mkv);
     QFile::remove(m_mkv + u".ts"_s);
@@ -207,10 +224,7 @@ void GsrRecorder::pollFirstFrame()
 {
     if (m_state != State::Starting)
         return;
-    QFile file(m_mkv + u".ts"_s);
-    if (!file.open(QIODevice::ReadOnly))
-        return;
-    const std::optional<qint64> epochMs = recorder::parseFirstFrameTs(file.readAll());
+    const std::optional<qint64> epochMs = readFirstFrame();
     if (!epochMs)
         return;
     m_poll.stop();
@@ -227,6 +241,7 @@ void GsrRecorder::stop()
         // Nothing runs yet (or a retry is pending).
         m_state = State::Idle;
         uninhibit();
+        releaseStem();
         emit finished({});
         break;
     case State::Starting:
@@ -249,7 +264,7 @@ void GsrRecorder::onGsrFinished()
     m_escalate.stop();
     switch (m_state) {
     case State::Starting:
-        if (m_monitorMode && m_attempts < kMaxAttempts) {
+        if (m_mode == recorder::CaptureMode::Monitor && m_attempts < kMaxAttempts) {
             m_state = State::Launching;
             QTimer::singleShot(1000, this, [this] {
                 if (m_state == State::Launching)
@@ -275,7 +290,7 @@ QString GsrRecorder::startError() const
 {
     qWarning().noquote() << "gpu-screen-recorder:" << lastLine(m_gsrErr);
     QString message = u"Recording couldn't start."_s;
-    if (!m_monitorMode)
+    if (m_mode == recorder::CaptureMode::Portal)
         message += u" If a window asked which screen to share, pick your screen and try again."_s;
     return message;
 }
@@ -283,10 +298,16 @@ QString GsrRecorder::startError() const
 void GsrRecorder::afterStop()
 {
     if (!m_startedEmitted) {
-        // Stopped before the first frame: nothing worth keeping.
-        removeTemporaries();
-        finish({});
-        return;
+        // The first-frame poll may just not have run yet, so what the child wrote decides, not the poll:
+        // a first-frame time means frames were captured and the footage is kept.
+        const std::optional<qint64> epochMs = readFirstFrame();
+        if (!epochMs) {
+            // Stopped before the first frame: nothing worth keeping.
+            removeTemporaries();
+            finish({});
+            return;
+        }
+        m_startEpochMs = *epochMs;
     }
     if (QFileInfo(m_mkv).size() <= 0) {
         RecordingResult result;
@@ -295,6 +316,14 @@ void GsrRecorder::afterStop()
         return;
     }
     remux();
+}
+
+std::optional<qint64> GsrRecorder::readFirstFrame() const
+{
+    QFile file(m_mkv + u".ts"_s);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    return recorder::parseFirstFrameTs(file.readAll());
 }
 
 void GsrRecorder::remux()
@@ -310,18 +339,29 @@ void GsrRecorder::remux()
     }
     m_state = State::Remuxing;
     m_ffmpegErr.clear();
-    m_ffmpeg.start(ffmpeg, recorder::remuxArguments(m_mkv, m_mp4, m_options));
+    QFile::remove(m_part);
+    m_ffmpeg.start(ffmpeg, recorder::remuxArguments(m_mkv, m_part, m_options));
 }
 
 void GsrRecorder::removeTemporaries()
 {
     QFile::remove(m_mkv);
     QFile::remove(m_mkv + u".ts"_s);
+    QFile::remove(m_part);
+}
+
+void GsrRecorder::releaseStem()
+{
+    if (m_stem.isEmpty())
+        return;
+    QFile::remove(m_stem + recorder::kReservationSuffix);
+    m_stem.clear();
 }
 
 void GsrRecorder::finish(const RecordingResult &result)
 {
     m_state = State::Idle;
+    releaseStem();
     uninhibit();
     emit finished(result);
 }
@@ -337,6 +377,7 @@ void GsrRecorder::fail(const QString &message)
         removeTemporaries();
     m_state = State::Idle;
     uninhibit();
+    releaseStem();
     emit failed(message);
 }
 

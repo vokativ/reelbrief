@@ -79,13 +79,13 @@ Window {
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 8; height: 8; radius: 4
-                        color: App.recording ? Theme.rec : Theme.ready
+                        color: App.recording ? Theme.rec : App.processing ? Theme.screen : Theme.ready
                     }
                     LabelText {
                         objectName: "status"
                         anchors.verticalCenter: parent.verticalCenter
-                        text: App.recording ? qsTr("Recording") : qsTr("Ready")
-                        color: App.recording ? Theme.rec : Theme.ready
+                        text: App.recording ? qsTr("Recording") : App.processing ? qsTr("Working") : qsTr("Ready")
+                        color: App.recording ? Theme.rec : App.processing ? Theme.screen : Theme.ready
                         font.pixelSize: 10
                         font.weight: Font.Bold
                     }
@@ -137,11 +137,13 @@ Window {
                             maximumLineCount: 3
                             elide: Text.ElideRight
                             // Something went wrong with the last Record: say it here until the next try.
-                            text: App.notice !== "" ? App.notice : win.modes[App.mode].detail
+                            text: App.notice !== "" ? App.notice
+                                  : App.processing ? qsTr("Creating your notes & screenshots…")
+                                  : win.modes[App.mode].detail
                             color: Theme.ink
                             font.family: Theme.bodyFamily
                             font.pixelSize: 11
-                            font.weight: App.notice !== "" ? Font.Medium : Font.Normal
+                            font.weight: App.notice !== "" || App.processing ? Font.Medium : Font.Normal
                         }
                         Row {
                             visible: App.locked

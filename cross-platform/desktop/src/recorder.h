@@ -87,4 +87,20 @@ QString monitorFromHyprctl(const QByteArray &json);
 // `gpu-screen-recorder --list-monitors` ("DP-1|3840x2160" per line): the first monitor; empty when there is none.
 QString firstMonitorFromGsrList(const QString &text);
 
+// What the capture is pointed at.
+enum class CaptureMode {
+    Portal,  // Wayland: the desktop portal (a share picker the first time, then a saved token)
+    Monitor, // a named monitor (REELBRIEF_GSR_CAPTURE=monitor: unattended, no picker)
+    Screen,  // X11: the whole screen; gpu-screen-recorder refuses the portal there
+};
+// `captureOverride` is REELBRIEF_GSR_CAPTURE, `sessionType` XDG_SESSION_TYPE; the booleans say whether WAYLAND_DISPLAY / DISPLAY are set.
+CaptureMode captureMode(const QString &captureOverride, const QString &sessionType, bool waylandDisplay, bool x11Display);
+
+// Suffix of the empty file that claims a recording name while it is in use.
+inline const QString kReservationSuffix = QStringLiteral(".reserved");
+// Claims `<dir>/<baseName>` (or `<baseName>-2`, `-3`, ...) for one recording and returns it without extension. The
+// name is free only when none of the recording's files exist and the claim could be created exclusively.
+// The caller removes `<stem>.reserved` when it is done. Empty when no name could be claimed (unwritable directory).
+QString reserveRecordingStem(const QString &dir, const QString &baseName);
+
 } // namespace recorder

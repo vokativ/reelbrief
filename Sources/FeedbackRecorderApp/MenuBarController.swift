@@ -837,8 +837,12 @@ final class MenuBarController: NSObject {
             }
 
             // Speech tools are only needed when there is microphone audio that live listening didn't already cover
-            let needsSpeechTools = (liveResults?.transcript?.words.isEmpty ?? true)
-                && (await MediaReader.hasSpeechAudio(separateAudioURL ?? videoURL, source: separateAudioURL != nil ? .importedFile : speechTracks))
+            let liveWordsMissing = liveResults?.transcript?.words.isEmpty ?? true
+            let hasMicAudio = await MediaReader.hasSpeechAudio(
+                separateAudioURL ?? videoURL,
+                source: separateAudioURL != nil ? .importedFile : speechTracks
+            )
+            let needsSpeechTools = liveWordsMissing && hasMicAudio
             if needsSpeechTools {
                 let appleCanTranscribe = await SpeechTranscription.appleSupports(languageIdentifier: language)
                 if !appleCanTranscribe && !DependencyChecker.check().hasWhisperCLI {

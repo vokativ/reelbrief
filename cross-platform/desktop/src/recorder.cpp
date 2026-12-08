@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -46,7 +47,8 @@ QStringList gsrArguments(const GsrCapture &capture)
 
 QStringList remuxArguments(const QString &input, const QString &output, const RecordingOptions &options)
 {
-    QStringList args = {u"-y"_s, u"-hide_banner"_s, u"-loglevel"_s, u"error"_s, u"-i"_s, input,
+    // `-n`: never overwrite. The output is a name this run owns, so a file there is a bug, not something to replace.
+    QStringList args = {u"-n"_s, u"-hide_banner"_s, u"-loglevel"_s, u"error"_s, u"-i"_s, input,
                         u"-map"_s, u"0"_s, u"-c"_s, u"copy"_s};
     const QStringList titles = audioTrackTitles(options);
     for (int i = 0; i < titles.size(); ++i) {
@@ -105,6 +107,36 @@ QString firstMonitorFromGsrList(const QString &text)
         const QString name = line.section(u'|', 0, 0).trimmed();
         if (!name.isEmpty())
             return name;
+    }
+    return {};
+}
+
+CaptureMode captureMode(const QString &captureOverride, const QString &sessionType, bool waylandDisplay, bool x11Display)
+{
+    if (captureOverride == u"monitor")
+        return CaptureMode::Monitor;
+    const QString type = sessionType.toLower();
+    // The session type is authoritative; without it (a bare tty, ssh, a minimal launcher) a display decides.
+    const bool x11 = type == u"x11" || (type != u"wayland" && !waylandDisplay && x11Display);
+    return x11 ? CaptureMode::Screen : CaptureMode::Portal;
+}
+
+QString reserveRecordingStem(const QString &dir, const QString &baseName)
+{
+    // Every file a recording can leave behind counts as taken: a kept .mkv or a finished .mp4 keeps its name.
+    static const QStringList kTaken = {u".mkv"_s, u".mkv.ts"_s, u".partial.mp4"_s, u".mp4"_s};
+    for (int n = 1; n <= 1000; ++n) {
+        const QString stem = dir + u'/' + baseName + (n == 1 ? QString() : u"-%1"_s.arg(n));
+        bool taken = false;
+        for (const QString &suffix : kTaken)
+            taken = taken || QFile::exists(stem + suffix);
+        if (taken)
+            continue;
+        // NewOnly: creating the claim fails when anyone else already holds this name, so two instances
+        // starting in the same second cannot both pass.
+        QFile claim(stem + kReservationSuffix);
+        if (claim.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return stem;
     }
     return {};
 }

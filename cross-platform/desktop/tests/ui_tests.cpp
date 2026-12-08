@@ -2,12 +2,15 @@
 // fails on any warning, and checks that nothing in the pill or the panel changes size or position
 // while the numbers change.
 #include "controller.h"
+#include "fake_cli.h"
 #include "fonts.h"
 #include "platform.h"
 
+#include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QMap>
+#include <QRegularExpression>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -75,6 +78,38 @@ private:
     std::unique_ptr<Platform> m_platform;
     std::unique_ptr<Controller> m_controller;
     std::unique_ptr<QTemporaryDir> m_config; // every test starts with the default settings
+    std::unique_ptr<QTemporaryDir> m_work;   // folders and fake-CLI files of one test
+
+    // The file the fake recorder reports as its recording (the test makes it).
+    static QString fakeRecording() { return QDir::temp().filePath(u"reelbrief-fake-recording.mp4"_s); }
+    static void makeFakeRecording()
+    {
+        QFile file(fakeRecording());
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("not really an mp4");
+    }
+    QString cliFile(const QString &name) const { return m_work->filePath(u"cli/"_s + name); }
+    void setCliHold(bool hold) const
+    {
+        QFile file(cliFile(u"hold"_s));
+        if (hold)
+            (void)file.open(QIODevice::WriteOnly);
+        else
+            file.remove();
+    }
+    // Points the controller at the fake reelbrief-cli (this test binary, see fake_cli.h): its exit code, and
+    // whether it waits until setCliHold(false).
+    void useFakeCli(int exitCode, bool hold) const
+    {
+        QDir().mkpath(cliFile({}));
+        QFile exit(cliFile(u"exit"_s));
+        QVERIFY(exit.open(QIODevice::WriteOnly));
+        exit.write(QByteArray::number(exitCode));
+        exit.close();
+        setCliHold(hold);
+        qputenv("REELBRIEF_CLI", QCoreApplication::applicationFilePath().toLocal8Bit());
+        qputenv("REELBRIEF_FAKE_CLI_DIR", cliFile({}).toLocal8Bit());
+    }
 
     // Renders the window (which also runs polish, so the positioners have laid everything out).
     static QImage render(QQuickWindow *window)
@@ -90,16 +125,25 @@ private slots:
     {
         g_warnings.clear();
         m_config = std::make_unique<QTemporaryDir>();
+        m_work = std::make_unique<QTemporaryDir>();
         qputenv("REELBRIEF_CONFIG_DIR", m_config->path().toLocal8Bit());
         m_platform = std::make_unique<Platform>(false);
         m_platform->forceReducedMotion(true); // no running animation: renders are deterministic
         m_controller = std::make_unique<Controller>(m_platform.get());
+        // Nothing a test makes lands in the user's own Documents or Videos.
+        m_controller->setSaveFolder(m_work->filePath(u"Documents/ReelBrief"_s));
+        m_controller->setVideosFolder(m_work->filePath(u"Videos/ReelBrief"_s));
     }
 
     void cleanup()
     {
         m_controller.reset();
         m_platform.reset();
+        QFile::remove(fakeRecording());
+        QFile::remove(QFileInfo(fakeRecording()).dir().filePath(u"reelbrief-fake-recording.events.json"_s));
+        qunsetenv("REELBRIEF_CLI");
+        qunsetenv("REELBRIEF_FAKE_CLI_DIR");
+        m_work.reset();
         m_config.reset();
         QVERIFY2(g_warnings.isEmpty(), qPrintable(u"QML/Qt warnings:\n"_s + g_warnings.join(u'\n')));
     }
@@ -405,12 +449,112 @@ private slots:
 
     void lastRecordingIsReported()
     {
+        // Video mode: the recording moves into the videos folder under its Mac name.
+        m_controller->setMode(2);
         QCOMPARE(m_controller->handleCommand(u"last"_s), u"error: no recording yet"_s);
         m_controller->toggle();
         QVERIFY(m_controller->lastRecording().isEmpty());
+        makeFakeRecording();
         m_controller->toggle();
-        QVERIFY(m_controller->lastRecording().endsWith(u".mp4"));
-        QCOMPARE(m_controller->handleCommand(u"last"_s), u"ok "_s + m_controller->lastRecording());
+        const QString last = m_controller->lastRecording();
+        QVERIFY2(QRegularExpression(uR"(/ReelBrief_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$)"_s).match(last).hasMatch(), qPrintable(last));
+        QCOMPARE(QFileInfo(last).absolutePath(), m_controller->videosFolder());
+        QVERIFY(QFileInfo::exists(last));
+        QVERIFY(!QFileInfo::exists(fakeRecording()));
+        QVERIFY(m_controller->notice().isEmpty());
+        QCOMPARE(m_controller->handleCommand(u"last"_s), u"ok "_s + last);
+    }
+
+    void theModeIsRememberedAndTheFoldersHaveDefaults()
+    {
+        QCOMPARE(m_controller->mode(), 0); // Brief
+        m_controller->setMode(1);
+        Controller second(m_platform.get());
+        QCOMPARE(second.mode(), 1);
+        // A fresh settings file: Documents/ReelBrief and Videos/ReelBrief of this user.
+        QTemporaryDir fresh;
+        qputenv("REELBRIEF_CONFIG_DIR", fresh.path().toLocal8Bit());
+        Controller defaults(m_platform.get());
+        qputenv("REELBRIEF_CONFIG_DIR", m_config->path().toLocal8Bit());
+        QCOMPARE(defaults.mode(), 0);
+        QVERIFY(defaults.saveFolder().endsWith(u"/ReelBrief"));
+        QVERIFY(defaults.videosFolder().endsWith(u"/ReelBrief"));
+        QVERIFY(defaults.saveFolder() != defaults.videosFolder());
+    }
+
+    void aModeChangedWhileTheNotesAreMadeAppliesToTheNextRecording()
+    {
+        useFakeCli(0, /*hold*/ true);
+        m_controller->setMode(1); // Brief + Video
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QVERIFY(m_controller->processing());
+        m_controller->setMode(0);
+        QCOMPARE(m_controller->mode(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(cliFile(u"args.txt"_s)), 10000);
+        setCliHold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        QFile args(cliFile(u"args.txt"_s));
+        QVERIFY(args.open(QIODevice::ReadOnly));
+        QVERIFY(args.readAll().contains("--keep-video"));
+        QVERIFY(!QFileInfo::exists(fakeRecording())); // and the original is gone once the kept copy exists
+    }
+
+    void aBriefShowsProgressThenDeletesTheRecording()
+    {
+        useFakeCli(0, /*hold*/ true);
+        QQuickWindow *panel = m_controller->panelWindow();
+        QQuickItem *note = findItem(panel->contentItem(), u"modeNote"_s);
+        QQuickItem *status = findItem(panel->contentItem(), u"status"_s);
+        QVERIFY(note && status);
+        QVERIFY(note->property("text").toString().startsWith(u"You get notes"));
+
+        m_controller->toggle();
+        makeFakeRecording();
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok stopped"_s);
+        QVERIFY(m_controller->processing());
+        QVERIFY(!m_controller->locked());
+        QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok processing"_s);
+        QCOMPARE(note->property("text").toString(), u"Creating your notes & screenshots…"_s);
+        QCOMPARE(status->property("text").toString(), u"Working"_s);
+        // A new recording has to wait; nothing is deleted yet.
+        QVERIFY(m_controller->handleCommand(u"toggle"_s).startsWith(u"error: "));
+        QVERIFY(QFileInfo::exists(fakeRecording()));
+
+        setCliHold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok idle"_s);
+        QVERIFY(!QFileInfo::exists(fakeRecording()));
+        QVERIFY(m_controller->notice().isEmpty());
+        QCOMPARE(m_controller->lastRecording(), m_controller->saveFolder() + u"/feedback/fake/FEEDBACK.md"_s);
+        QVERIFY(note->property("text").toString().startsWith(u"You get notes"));
+        QCOMPARE(status->property("text").toString(), u"Ready"_s);
+    }
+
+    void aBriefThatFailsKeepsTheRecordingAndSaysWhereItIs()
+    {
+        useFakeCli(1, /*hold*/ false);
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        QVERIFY(QFileInfo::exists(fakeRecording()));
+        QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
+        QCOMPARE(m_controller->lastRecording(), fakeRecording());
+        QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok idle"_s);
+    }
+
+    void aMissingNotesToolKeepsTheRecordingAndSaysWhereItIs()
+    {
+        qputenv("REELBRIEF_CLI", m_work->filePath(u"no-such-cli"_s).toLocal8Bit());
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QVERIFY(!m_controller->processing());
+        QVERIFY(QFileInfo::exists(fakeRecording()));
+        QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
+        QCOMPARE(m_controller->lastRecording(), fakeRecording());
     }
 
     void hotkeyFlagLightsTheKeysButAClickDoesNot()
@@ -458,6 +602,9 @@ private slots:
 
 int main(int argc, char *argv[])
 {
+    // The controller runs this very binary as its reelbrief-cli in the brief tests (see fake_cli.h).
+    if (fakecli::active())
+        return fakecli::run(argc, argv);
     // Same on every machine: software scene graph, offscreen, no scale factor.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
