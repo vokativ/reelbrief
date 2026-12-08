@@ -174,14 +174,18 @@ private final class RecordingDelegate: NSObject, SCRecordingOutputDelegate, SCSt
         return finished || outputFailure != nil
     }
 
+    /// The failure and finished flag, read together under the lock (synchronous: NSLock is unavailable in async code).
+    private var finishState: (error: (any Error)?, done: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (outputFailure ?? streamFailure, finished)
+    }
+
     /// Waits until ScreenCaptureKit has finished the video file; fails on an error and after `timeout` seconds.
     func waitForFinish(timeout: TimeInterval) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
-            lock.lock()
-            let error = outputFailure ?? streamFailure
-            let done = finished
-            lock.unlock()
+            let (error, done) = finishState
             if let error { throw error }
             if done { return }
             guard Date() < deadline else {
