@@ -18,7 +18,7 @@ reelbrief-core = { path = "../reelbrief-core" }
 [package.metadata.deb]
 name = "reelbrief"
 maintainer = "Vokativ <maintainers@vokativ.dev>"
-copyright = "2026, Vokativ"
+copyright = "2026, Vulcanus Holdings Inc."
 license-file = ["../../../LICENSE", "0"]
 depends = "$auto, ffmpeg"
 recommends = "scrcpy, adb"
