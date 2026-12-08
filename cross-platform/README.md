@@ -61,7 +61,7 @@ Your binary is ready at `target/release/reelbrief-cli` (`reelbrief-cli.exe` on W
 reelbrief-cli doctor
 ```
 
-Shows which local tools are installed, which are missing, the exact command for your OS, and a ready-to-paste AI agent prompt.
+Shows which local tools are installed, which are missing, the exact command for your OS, and a ready-to-paste AI agent prompt. The default voice model (`ggml-base.en.bin`) is checked by size, file type and its published SHA-256 (a damaged file of the right size is reported missing); a custom `--model` is checked by file type and size only.
 
 ### Desktop Recording
 
@@ -114,7 +114,9 @@ reelbrief-cli phone.mp4 \
 | `--log-format android\|ios` | Override automatic log format detection. |
 | `--start-epoch <sec>` | Recording start time (Unix epoch seconds) for exact log alignment. |
 | `--sensitivity low\|medium\|high` | How small a screen change counts (default: `medium`). |
-| `--keep-video` | Move the video into `feedback/<session>/ReelBrief_<session>.<ext>` (same stem as the session folder; `.mov` when combined with `--audio`). A move across drives is a copy, and the original stays. With `--audio` the two files are combined into the `.mov` (the microphone track first, then the sound already in the video; sound the `.mov` cannot hold, such as Opus from a `.mkv`, is converted to AAC) and the input video is deleted once the combined file has been checked; the `--audio` file stays. If the microphone cannot be told from computer sound, or the two cannot be combined and checked, the command fails and both files are left where they are (the brief itself is still written). Without `--keep-video`, your input file is left untouched. |
+| `--keep-video` | Move the video into `feedback/<session>/ReelBrief_<session>.<ext>` (same stem as the session folder; `.mov` when combined with `--audio`). A move across drives is a copy, and the original stays. With `--audio` the two files are combined into the `.mov` (the microphone track first, then the sound already in the video; sound the `.mov` cannot hold, such as Opus from a `.mkv`, is converted to AAC; text subtitles are kept as `mov_text`) and the input video is deleted only once the combined file has been checked against it: every video frame is there (counted in the video stream itself, not from the file's total length), the audio tracks are exactly `Microphone` then the original ones in order, and all subtitles are carried. A recording with a stream a `.mov` cannot hold (picture subtitles, data tracks, attached fonts) is not combined. The `--audio` file stays. If the microphone cannot be told from computer sound, or the two cannot be combined and checked, the command fails and both files are left where they are (the brief itself is still written, but `feedback/latest` is not moved). Without `--keep-video`, your input file is left untouched. |
+| `--keep-copy` | With `--keep-video`: copy the recording into the session folder instead of moving it. The input video is never moved or deleted (with `--audio`, the combined `.mov` is a new file and both inputs stay). |
+| `--receipt <path>` | Only when the whole run succeeded (brief written and, if requested, the video kept), write a JSON handoff file to `<path>` (written to `<path>.tmp`, then renamed): `{"version":1,"input":…,"session":…,"report":…,"video":… or null,"prompt":…}` with absolute paths (`input` is the video as given, resolved; `report` is `<session>/FEEDBACK.md`). On failure nothing is written, so a missing file means the run did not finish. |
 | `--model <path>` | Use a custom `whisper.cpp` GGML model file. |
 | `--whisper-bin <path>` | Use a specific `whisper-cli` binary. |
 | `--source-label <text>` (alias `--source`) | Label shown in `FEEDBACK.md` (default `Desktop`). |
@@ -153,9 +155,9 @@ How notes and pictures are chosen:
 4. **Shot plan per note.** Flags first (the nearest change just before the flag, else a still), then up to 2 more screen changes around the note (changes right after a click rank highest), else one still. Max 3 per note and 40 per session.
 5. **Rendering.** Changes smaller than 35% of the visible area are zoomed (crops ≤1600 px) plus a `-context` image; full screens are downscaled to ≤1920 px. Single-app recordings (black around the app) are cropped to the app.
 
-Differences from the macOS app: speech is always whisper.cpp (no Apple speech engine); thumbnails are decoded by ffmpeg as RGB and converted to luma + chroma (`|Cb| + |Cr|`, counted double) like the app's YCbCr scan; label bars use a small built-in bitmap font (uppercase) instead of Menlo; and the `--audio` and `--logs` files are never deleted. The input video is only touched with `--keep-video` (moved, or deleted after being combined with `--audio`, see above). The app deletes its own temporary recordings.
+Differences from the macOS app: speech is always whisper.cpp (no Apple speech engine); thumbnails are decoded by ffmpeg as RGB and converted to luma + chroma (`|Cb| + |Cr|`, counted double) like the app's YCbCr scan; label bars use a small built-in bitmap font (uppercase) instead of Menlo; and the `--audio` and `--logs` files are never deleted. The input video is only touched with `--keep-video` (moved, or deleted after being combined with `--audio`, see above; never with `--keep-copy`). The app deletes its own temporary recordings.
 
-The CLI prints a ready-to-paste prompt that asks your AI assistant to turn the notes into a numbered issue list and check it with you **before** fixing anything.
+The CLI prints a ready-to-paste prompt that asks your AI assistant to turn the notes into a numbered issue list and check it with you **before** fixing anything. It names this session's own folder (`feedback/<session>/FEEDBACK.md`), not `feedback/latest`, so it keeps working after the next recording. `feedback/latest` is moved only after the whole run, including keeping the video, has succeeded.
 
 ---
 

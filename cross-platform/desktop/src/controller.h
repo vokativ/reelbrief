@@ -1,14 +1,19 @@
 #pragma once
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QObject>
 #include <QSettings>
 #include <QList>
 #include <QStringList>
+#include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
 #include "briefrunner.h"
+
+#include <memory>
 
 class Platform;
 class Recorder;
@@ -140,7 +145,10 @@ private:
     void onFinished(const RecordingResult &result);
     void onFailed(const QString &message);
     void startBrief(const RecordingResult &result);
-    void onBriefFinished(bool ok, const brief::Output &output);
+    void onBriefFinished(bool ok);
+    void onVerified(const brief::Verdict &verdict);
+    // The notes were not made (or not known to be): the recording stays, and the notice says where it is.
+    void keepRecording(const QString &what);
     void saveVideo(const QString &recording);
     void finishRecording();
     void tick();
@@ -186,7 +194,13 @@ private:
         QString projectDir;
         QStringList sessionsBefore;
         QDateTime started;
+        bool keepVideo = false;  // Brief + Video: a verified copy must be kept with the notes
+        // The CLI's receipt goes into a folder of its own that only this user can enter, fresh for this run; it is
+        // removed with the job.
+        std::shared_ptr<QTemporaryDir> receiptDir;
+        QString receiptFile;
     } m_job;
+    QPointer<QThread> m_verifier; // checks the receipt (and compares the kept video) off the UI thread
     QString m_aiPrompt;           // of the last finished brief; empty until there is one
     static inline Controller *s_instance = nullptr;
 };

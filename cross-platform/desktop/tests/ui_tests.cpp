@@ -624,6 +624,34 @@ private slots:
         QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok stopped"_s);
     }
 
+    // Brief + Video: the CLI has copied the recording into the notes folder and is still busy when the user stops it.
+    // The CLI never moves the recording, so it is exactly where it was, and that is what the user is told.
+    void cancelingAfterTheCliCopiedTheVideoLeavesTheRecordingIntactAndSaysWhere()
+    {
+        useFakeCli(0, /*hold*/ false);
+        QFile mode(cliFile(u"mode"_s));
+        QVERIFY(mode.open(QIODevice::WriteOnly));
+        mode.write("keephang");
+        mode.close();
+        m_controller->setMode(1);
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QVERIFY(m_controller->processing());
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(cliFile(u"keep-reached"_s)), 10000);
+        QVERIFY(QFileInfo::exists(m_controller->saveFolder() + u"/feedback/fake/reelbrief-fake-recording.mp4"_s)); // the copy
+        m_controller->cancelNotes();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 15000);
+        QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok idle"_s);
+        QFile recording(fakeRecording());
+        QVERIFY(recording.open(QIODevice::ReadOnly));
+        QCOMPARE(recording.readAll(), QByteArray("not really an mp4"));
+        QVERIFY(QFileInfo::exists(QFileInfo(fakeRecording()).dir().filePath(u"reelbrief-fake-recording.events.json"_s)));
+        QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
+        QCOMPARE(m_controller->lastRecording(), fakeRecording());
+        QCOMPARE(m_controller->handleCommand(u"last"_s), u"ok "_s + fakeRecording());
+    }
+
     void aMissingNotesToolKeepsTheRecordingAndSaysWhereItIs()
     {
         qputenv("REELBRIEF_CLI", m_work->filePath(u"no-such-cli"_s).toLocal8Bit());

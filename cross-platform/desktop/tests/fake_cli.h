@@ -6,15 +6,29 @@
 // Files in <dir>:
 //   args.txt     written: the arguments, one per line
 //   events.json  written: a copy of the --events file (the app deletes its own after a brief)
+//   receipt-existed   written when the --receipt path was there before the CLI wrote anything
+//   receipt-dir-perms written: the permission bits (octal) of the folder the receipt goes into
+//   keep-reached written (mode keephang) once the kept copy is in the session folder
 //   hold         read: while it exists the fake waits (the app shows "processing")
 //   exit         read: the exit code (default 0)
-//   mode         read: one word, what an exit code 0 means: "" the real thing; "noreport" exits 0 and prints no
-//                report; "stale" prints the report path in the file `stale-report` and makes nothing;
-//                "keptsame" reports the recording itself as the kept video; "hang" ignores SIGTERM, starts a
-//                child that ignores it too (its pid in child.pid, its own in cli.pid) and never finishes
-// On success it prints the lines the real CLI prints: `Report: <project>/feedback/fake[-N]/FEEDBACK.md` (a new
-// session folder every time), with --keep-video `Video:  <dir>/kept.mp4` (a copy: like the real CLI across
-// drives, the original stays), and `AI Prompt:` with a prompt that names the session.
+//   mode         read: one word, what an exit code 0 means:
+//                ""            the real thing: a new session folder fake[-N] under <project>/feedback with a FEEDBACK.md,
+//                              with --keep-video a copy of the recording inside it, then the receipt (the contract:
+//                              version 1, atomically, last). The recording itself is never moved or deleted.
+//                "noreceipt"   everything the real thing makes and prints (Report:/Video:/AI Prompt: lines), but no receipt
+//                "badjson"     the receipt is not JSON
+//                "badversion"  the receipt says version 2
+//                "stale"       the receipt names the report in the file `stale-report` (an old session) and makes nothing
+//                "emptyreport" the FEEDBACK.md is empty
+//                "otherinput"  the receipt is about another recording
+//                "keptsame"    the receipt names the recording itself as the kept video
+//                "keptshort"   the kept video has the recording's length but other bytes
+//                "keptoutside" the kept video is a copy next to the fake's files, outside the session folder
+//                "keptempty"   the kept video is empty
+//                "keephang"    reaches the keep step (the copy is made), then waits for ever without a receipt
+//                "hang"        ignores SIGTERM, starts a child that ignores it too (its pid in child.pid, its own in
+//                              cli.pid) and never finishes
+// The stdout carries a prompt that is NOT the receipt's: the app must take the receipt's.
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -30,6 +44,20 @@
 #endif
 
 namespace fakecli {
+
+inline std::string jsonString(const std::string &text)
+{
+    std::string out = "\"";
+    for (const char c : text) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        default: out += c;
+        }
+    }
+    return out + "\"";
+}
 
 inline bool active()
 {
@@ -58,6 +86,10 @@ inline int run(int argc, char **argv)
         for (const std::string &a : args)
             out << a << '\n';
     }
+    std::error_code ec;
+    const std::string receiptPath = valueOf("--receipt");
+    if (!receiptPath.empty() && fs::exists(receiptPath, ec))
+        std::ofstream(dir / "receipt-existed") << "yes\n";
     if (const std::string events = valueOf("--events"); !events.empty()) {
         std::ifstream in(events, std::ios::binary);
         std::ofstream out(dir / "events.json", std::ios::binary | std::ios::trunc);
@@ -65,6 +97,10 @@ inline int run(int argc, char **argv)
     }
     for (int i = 0; i < 1000 && fs::exists(dir / "hold"); ++i) // at most 20 s
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (!receiptPath.empty()) {
+        const auto perms = fs::status(fs::path(receiptPath).parent_path(), ec).permissions();
+        std::ofstream(dir / "receipt-dir-perms") << std::oct << static_cast<unsigned>(perms) << "\n";
+    }
 
     std::string mode;
     if (std::ifstream in(dir / "mode"); in)
@@ -93,35 +129,92 @@ inline int run(int argc, char **argv)
         std::cerr << "reelbrief-cli error: fake failure\n";
         return code;
     }
-    std::error_code ec;
-    fs::path report;
+
+    const fs::path source = args.empty() ? fs::path() : fs::path(args[0]);
+    const auto absolute = [&](const fs::path &p) { return fs::weakly_canonical(fs::absolute(p), ec).string(); };
+    const auto writeFile = [](const fs::path &path, const std::string &text) {
+        std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    };
+    const auto readFile = [](const fs::path &path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    // The receipt, the contract's last step: written beside its final name, then renamed over it.
+    const auto writeReceipt = [&](int version, const std::string &input, const std::string &session,
+                                  const std::string &report, const std::string &video, const std::string &prompt) {
+        if (receiptPath.empty())
+            return;
+        const std::string body = "{\"version\":" + std::to_string(version) + ",\"input\":" + jsonString(input)
+                                 + ",\"session\":" + jsonString(session) + ",\"report\":" + jsonString(report)
+                                 + ",\"video\":" + (video.empty() ? std::string("null") : jsonString(video))
+                                 + ",\"prompt\":" + jsonString(prompt) + "}";
+        writeFile(receiptPath + ".tmp", body);
+        fs::rename(receiptPath + ".tmp", receiptPath, ec);
+    };
+
     if (mode == "stale") {
         std::ifstream in(dir / "stale-report");
         std::string path;
         std::getline(in, path);
+        writeReceipt(1, absolute(source), absolute(fs::path(path).parent_path()), path, {}, "Prompt for the old session.");
         std::cout << "Session ID: stale\nReport: " << path << "\n";
         return 0;
     }
-    if (mode == "noreport") {
-        std::cout << "Session ID: none\n";
+
+    const fs::path feedback = fs::path(valueOf("--project")) / "feedback";
+    std::string name = "fake";
+    for (int n = 2; fs::exists(feedback / name, ec); ++n)
+        name = "fake-" + std::to_string(n);
+    const fs::path sessionDir = feedback / name;
+    fs::create_directories(sessionDir, ec);
+    const fs::path report = sessionDir / "FEEDBACK.md";
+    writeFile(report, mode == "emptyreport" ? "" : "# fake brief\n");
+
+    std::string kept; // the kept video the receipt will name
+    if (has("--keep-video")) {
+        fs::path copy = sessionDir / source.filename();
+        if (mode == "keptoutside")
+            copy = dir / "kept.mp4";
+        if (mode == "keptsame") {
+            copy = source;
+        } else if (mode == "keptshort") {
+            writeFile(copy, std::string(readFile(source).size(), 'X'));
+        } else if (mode == "keptempty") {
+            writeFile(copy, "");
+        } else {
+            // Like the real CLI with --keep-copy: copy, never replace, never touch the recording.
+            fs::copy_file(source, copy, fs::copy_options::none, ec);
+        }
+        kept = absolute(copy);
+    }
+    if (mode == "keephang") {
+        std::ofstream(dir / "keep-reached") << "yes\n" << std::flush;
+        for (int i = 0; i < 1200; ++i) // 60 s: the test cancels long before
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         return 0;
     }
-    const fs::path feedback = fs::path(valueOf("--project")) / "feedback";
-    std::string session = "fake";
-    for (int n = 2; fs::exists(feedback / session, ec); ++n)
-        session = "fake-" + std::to_string(n);
-    report = feedback / session / "FEEDBACK.md";
-    fs::create_directories(report.parent_path(), ec);
-    std::ofstream(report) << "# fake brief\n";
-    std::cout << "Session ID: " << session << "\nReport: " << report.string() << "\n";
-    if (has("--keep-video")) {
-        const fs::path source = args.empty() ? fs::path() : fs::path(args[0]);
-        const fs::path kept = mode == "keptsame" ? source : dir / "kept.mp4";
-        if (mode != "keptsame")
-            fs::copy_file(source, kept, fs::copy_options::overwrite_existing, ec);
-        std::cout << "Video:  " << kept.string() << "\n";
+
+    const std::string sessionPath = absolute(sessionDir);
+    const std::string reportPath = absolute(report);
+    const std::string prompt = "Prompt for session " + name + ".\nSecond line.";
+    std::string input = absolute(source);
+    if (mode == "otherinput") {
+        const fs::path other = dir / "other.mp4";
+        writeFile(other, "another recording");
+        input = absolute(other);
     }
-    std::cout << "\nAI Prompt:\nPrompt for session " << session << ".\nSecond line.\n";
+    if (mode == "noreceipt") {
+        // nothing
+    } else if (mode == "badjson") {
+        writeFile(receiptPath, "this is not json");
+    } else {
+        writeReceipt(mode == "badversion" ? 2 : 1, input, sessionPath, reportPath, kept, prompt);
+    }
+    // What the older CLI printed; the app does not read it.
+    std::cout << "Session ID: " << name << "\nReport: " << reportPath << "\n";
+    if (!kept.empty())
+        std::cout << "Video:  " << kept << "\n";
+    std::cout << "\nAI Prompt:\nThis prompt is from stdout and must not be used.\n";
     return 0;
 }
 

@@ -357,7 +357,7 @@ void GsrRecorder::removeTemporaries()
     QFile::remove(m_part);
 }
 
-// Whether the .mkv holds a capture worth keeping: not empty, and not known to be without picture.
+// Whether the .mkv holds a capture worth keeping: not empty, and not proven to be without picture (Unknown is kept).
 bool GsrRecorder::keepsCapture() const
 {
     return QFileInfo(m_mkv).size() > 0 && recorder::probeVideo(m_mkv) != recorder::VideoProbe::NoVideo;

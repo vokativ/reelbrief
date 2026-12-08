@@ -27,7 +27,6 @@ pub struct ReportPaths {
     pub feedback_md: PathBuf,
     pub transcript_md: PathBuf,
     pub session_json: PathBuf,
-    pub latest_link: PathBuf,
 }
 
 // MARK: - FEEDBACK.md
@@ -373,7 +372,8 @@ pub fn render_transcript_markdown(metadata: &SessionMetadata) -> String {
 
 // MARK: - Writing
 
-/// Writes the session files, `feedback/.gitignore`, and points `feedback/latest` at the session.
+/// Writes the session files and `feedback/.gitignore`. It does NOT move `feedback/latest`: that is
+/// [`update_latest_link`], called once the whole run (including keeping the recording) has succeeded.
 pub fn write_reports(
     metadata: &SessionMetadata,
     session_dir: &Path,
@@ -381,16 +381,10 @@ pub fn write_reports(
 ) -> Result<ReportPaths, ReportError> {
     let (feedback_md, transcript_md, session_json) = write_session_files(metadata, session_dir)?;
     ensure_gitignore(feedback_root)?;
-    let session_name = session_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| metadata.session_id.clone());
-    let latest_link = update_latest_link(feedback_root, &session_name)?;
     Ok(ReportPaths {
         feedback_md,
         transcript_md,
         session_json,
-        latest_link,
     })
 }
 
@@ -742,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_session_files_gitignore_and_latest_link() {
+    fn writes_session_files_and_gitignore_and_latest_moves_only_when_asked() {
         let project = temp_project("write");
         let root = project.join("feedback");
         let meta = sample_metadata();
@@ -762,12 +756,24 @@ mod tests {
 
         let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
         assert!(gitignore.lines().any(|l| l == "*"));
+        assert!(
+            fs::symlink_metadata(root.join("latest")).is_err(),
+            "writing the reports alone does not touch `latest`"
+        );
+        update_latest_link(&root, &meta.session_id).unwrap();
         assert!(root.join("latest").join("FEEDBACK.md").is_file());
 
-        // A second session moves the link
+        // A second session leaves the link alone until it is moved
         let mut second = meta.clone();
         second.session_id = "2026-12-05_15-00-00".into();
         write_reports(&second, &root.join(&second.session_id), &root).unwrap();
+        assert!(root.join("latest").join("FEEDBACK.md").is_file());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(root.join("latest")).unwrap(),
+            PathBuf::from(&meta.session_id)
+        );
+        update_latest_link(&root, &second.session_id).unwrap();
         #[cfg(unix)]
         assert_eq!(
             fs::read_link(root.join("latest")).unwrap(),

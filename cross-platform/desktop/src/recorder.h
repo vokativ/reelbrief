@@ -110,8 +110,9 @@ inline const QString kReservationSuffix = QStringLiteral(".reserved");
 QString reserveRecordingStem(const QString &dir, const QString &baseName,
                              const std::function<void(const QString &stem)> &beforeClaim = {});
 
-// Whether a captured .mkv has picture. Unknown when that could not be found out (no ffprobe, it hung): such a
-// file is kept rather than deleted.
+// Whether a captured .mkv has picture. NoVideo only when ffprobe ran, exited 0 and listed streams without a
+// video one. Unknown for everything else (no ffprobe, it hung, crashed, failed or said something unreadable):
+// such a file is kept, never deleted.
 enum class VideoProbe { Video, NoVideo, Unknown };
 VideoProbe probeVideo(const QString &mkv);
 

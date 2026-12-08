@@ -20,19 +20,24 @@ struct Flag {
 };
 
 struct Job {
-    QString cli;        // the reelbrief-cli program
-    QString video;      // the finished recording
-    QString projectDir; // the save folder: FEEDBACK.md lands in <projectDir>/feedback/<session>/
-    QString eventsFile; // events.json; empty = none
+    QString cli;         // the reelbrief-cli program
+    QString video;       // the finished recording
+    QString projectDir;  // the save folder: FEEDBACK.md lands in <projectDir>/feedback/<session>/
+    QString eventsFile;  // events.json; empty = none
+    QString receiptFile; // where the CLI writes its receipt when, and only when, it succeeded (--receipt); empty = none
     qint64 startEpochMs = 0; // wall clock of the first video frame; 0 = unknown
+    // Brief + Video: the CLI copies the recording into the session folder (--keep-video --keep-copy). It never moves
+    // or deletes the recording itself: that is the app's decision, once the copy is verified.
     bool keepVideo = false;
 };
 
-// What reelbrief-cli printed on success.
-struct Output {
-    QString reportPath; // the FEEDBACK.md
-    QString videoPath;  // the kept recording (--keep-video only)
-    QString prompt;     // the AI prompt: where the AI finds the notes and screenshots
+// What the CLI's receipt (version 1) says. Paths are absolute, with forward slashes.
+struct Receipt {
+    QString input;   // the recording it worked from
+    QString session; // <projectDir>/feedback/<session>
+    QString report;  // <session>/FEEDBACK.md
+    QString video;   // the copy kept inside the session (Brief + Video); empty = none
+    QString prompt;  // the AI prompt: where the AI finds the notes and screenshots
 };
 
 // reelbrief-cli's arguments (without the program name).
@@ -44,9 +49,9 @@ QByteArray eventsJson(const QList<Flag> &flags, int videoWidth = 0, int videoHei
 QString videoFileName(const QDateTime &time);
 // `name` in `dir`; when that exists already `name_2.ext`, `name_3.ext`, ...
 QString uniqueFilePath(const QString &dir, const QString &name);
-// Parses the "Report: <path>" and "Video:  <path>" lines of the CLI's stdout, and the AI prompt, which is
-// everything after the "AI Prompt:" line (free text: nothing in it counts as a path).
-Output parseCliOutput(const QString &stdoutText);
+// A path as the CLI writes it, in the form the app uses: forward slashes, cleaned, and without the `\\?\` prefix
+// that Windows gives canonical paths.
+QString cliPath(const QString &path);
 // The names inside <projectDir>/feedback right now: taken before a job, they tell which session folder is new.
 QStringList sessionFolders(const QString &projectDir);
 // True only when `reportPath` is the FEEDBACK.md of a session folder this job created: a regular file inside a
@@ -54,9 +59,28 @@ QStringList sessionFolders(const QString &projectDir);
 // (`sessionsBefore`), and written at or after `jobStart` (2 s of clock slack for file systems).
 bool reportIsFromThisJob(const QString &projectDir, const QString &reportPath, const QStringList &sessionsBefore,
                          const QDateTime &jobStart);
-// True when `keptPath` is a non-empty regular file that is not the `source` recording itself (not the same
-// path, not a link or hard link to it), and, while the source still exists, as large as it.
-bool keptVideoIsValid(const QString &keptPath, const QString &source);
+// What the app checks before it believes a CLI run (all of it must hold, otherwise the recording stays).
+struct ReceiptCheck {
+    QString receiptFile;       // what the CLI was told to write (--receipt)
+    QString source;            // the recording the CLI was given
+    QString projectDir;        // the save folder
+    QStringList sessionsBefore; // sessionFolders(projectDir) from before the job
+    QDateTime jobStart;
+    bool wantVideo = false;    // Brief + Video: the receipt must name a kept copy
+};
+struct Verdict {
+    Receipt receipt;
+    // The receipt is version 1, names this recording, and its report is the non-empty FEEDBACK.md of a session
+    // folder directly under <projectDir>/feedback that this job created.
+    bool notes = false;
+    // (wantVideo) the kept video is a regular file inside that session folder, not the recording itself, and holds
+    // exactly the recording's bytes.
+    bool video = false;
+    bool complete = false; // notes && (video || !wantVideo): only then may the recording and its events go
+    QString why;           // the first thing that was wrong; for logs and tests
+};
+// Reads and checks the receipt. Reads the whole kept video once (streamed), so call it off the UI thread.
+Verdict verifyReceipt(const ReceiptCheck &check);
 // REELBRIEF_CLI (when set it is the only candidate), else next to the app binary, else PATH. Empty when absent.
 QString findCli(const QString &appDir);
 // ~/Documents/ReelBrief and ~/Videos/ReelBrief (the XDG directories of this user).
@@ -65,7 +89,8 @@ QString defaultVideosFolder();
 
 } // namespace brief
 
-// Runs one reelbrief-cli job at a time. finished() arrives once: ok = the CLI exited with 0.
+// Runs one reelbrief-cli job at a time. finished() arrives once: ok = the CLI exited with 0. That alone proves
+// nothing: what it made is known only from its receipt (brief::verifyReceipt).
 // On Unix the CLI runs in its own process group, so cancel() reaches whatever it started too.
 class BriefRunner : public QObject {
     Q_OBJECT
@@ -76,14 +101,14 @@ public:
     void start(const brief::Job &job);
     bool running() const { return m_process.state() != QProcess::NotRunning; }
     // Stops the CLI and its children: SIGTERM to the group, SIGKILL after kGraceMs (Windows: the CLI is killed
-    // at once). finished(false, {}) follows when it is gone; wasCancelled() is true while that is delivered.
+    // at once). finished(false) follows when it is gone; wasCancelled() is true while that is delivered.
     void cancel();
     bool wasCancelled() const { return m_cancelled; }
 
     static constexpr int kGraceMs = 3000;
 
 signals:
-    void finished(bool ok, const brief::Output &output);
+    void finished(bool ok);
 
 private:
     void done(bool ok);

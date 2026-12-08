@@ -127,7 +127,7 @@ QString reserveRecordingStem(const QString &dir, const QString &baseName, const 
 {
     // Every file a recording can leave behind counts as taken: a kept .mkv or a finished .mp4 keeps its name.
     static const QStringList kTaken = {u".mkv"_s, u".mkv.ts"_s, u".partial.mp4"_s, u".mp4"_s};
-    const auto taken = [&kTaken](const QString &stem) {
+    const auto taken = [](const QString &stem) {
         for (const QString &suffix : kTaken)
             if (QFile::exists(stem + suffix))
                 return true;
@@ -161,17 +161,24 @@ VideoProbe probeVideo(const QString &mkv)
         return VideoProbe::Unknown;
     QProcess process;
     process.setStandardInputFile(QProcess::nullDevice());
-    process.start(ffprobe, {u"-v"_s, u"error"_s, u"-select_streams"_s, u"v:0"_s, u"-show_entries"_s,
-                            u"stream=codec_type"_s, u"-of"_s, u"csv=p=0"_s, mkv});
+    process.start(ffprobe, {u"-v"_s, u"error"_s, u"-show_entries"_s, u"stream=codec_type"_s, u"-of"_s, u"json"_s, mkv});
     if (!process.waitForFinished(3000)) {
         process.kill();
         process.waitForFinished(1000);
         return VideoProbe::Unknown;
     }
-    if (process.exitStatus() != QProcess::NormalExit)
+    // NoVideo needs ffprobe's own word for it: it ran and exited 0, and its answer lists the file's streams, none
+    // of them video. A crash, a failure exit (also what an unreadable or half-written file gives) or an answer
+    // that cannot be read tells nothing about the picture.
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
         return VideoProbe::Unknown;
-    // A file ffprobe cannot read has no picture to save.
-    return process.exitCode() == 0 && process.readAllStandardOutput().contains("video") ? VideoProbe::Video : VideoProbe::NoVideo;
+    const QJsonDocument answer = QJsonDocument::fromJson(process.readAllStandardOutput());
+    if (!answer.isObject() || !answer.object().value(u"streams"_s).isArray())
+        return VideoProbe::Unknown;
+    for (const QJsonValue &stream : answer.object().value(u"streams"_s).toArray())
+        if (stream.toObject().value(u"codec_type"_s).toString() == u"video")
+            return VideoProbe::Video;
+    return VideoProbe::NoVideo;
 }
 
 } // namespace recorder

@@ -49,6 +49,12 @@ pub enum CoreError {
     AudioNotFound(PathBuf),
     #[error("could not save the video with your microphone: {0}. Your recording and the microphone file were left where they are")]
     KeepVideo(String),
+    #[error("the feedback brief was saved in {session}, but the handoff file {path} could not be written: {reason}")]
+    Receipt {
+        path: PathBuf,
+        session: PathBuf,
+        reason: String,
+    },
     #[error(transparent)]
     Media(#[from] MediaError),
     #[error(transparent)]
@@ -73,8 +79,12 @@ pub struct ProcessConfig {
     pub recording_start_epoch: Option<f64>,
     pub source_label: String,
     pub sensitivity: Sensitivity,
-    /// Move the recording into `feedback/<session>/ReelBrief_<session>.<ext>`.
+    /// Save the recording as `feedback/<session>/ReelBrief_<session>.<ext>`: moved, or (with
+    /// `keep_copy`) copied.
     pub keep_video: bool,
+    /// With `keep_video`: copy the recording into the session folder and never move or delete the
+    /// original (or, with a separate microphone file, combine into a new file and leave both inputs).
+    pub keep_copy: bool,
     /// With `keep_video`: save `ReelBrief_<session>.srt` next to it (default on, like macOS).
     pub write_subtitles: bool,
     pub whisper: WhisperConfig,
@@ -96,6 +106,7 @@ impl ProcessConfig {
             source_label: "Desktop".to_string(),
             sensitivity: Sensitivity::Medium,
             keep_video: false,
+            keep_copy: false,
             write_subtitles: true,
             whisper: WhisperConfig::default(),
             event_log: None,
@@ -121,7 +132,9 @@ pub struct ProcessResult {
     pub feedback_md_path: PathBuf,
     pub transcript_md_path: PathBuf,
     pub session_json_path: PathBuf,
-    pub latest_link: PathBuf,
+    /// `feedback/latest`, moved only after the whole run (including keeping the recording) succeeded;
+    /// `None` when it could not be moved (the session folder is complete and is the real location).
+    pub latest_link: Option<PathBuf>,
     pub screenshots_dir: PathBuf,
     /// Where the recording was kept (only with `keep_video`).
     pub kept_video_path: Option<PathBuf>,
@@ -133,6 +146,83 @@ pub struct ProcessResult {
 /// Run the full local ReelBrief post-processing pipeline on a recording.
 pub fn process_session(config: &ProcessConfig) -> Result<ProcessResult, CoreError> {
     process_session_with_progress(config, |_| {})
+}
+
+/// Same as [`process_session_with_progress`], then (only if everything succeeded) writes the handoff
+/// receipt for the desktop app to `receipt`, see [`write_receipt`]. Nothing is written on failure.
+pub fn process_session_with_receipt(
+    config: &ProcessConfig,
+    receipt: Option<&Path>,
+    on_progress: impl FnMut(ProcessingStage),
+) -> Result<ProcessResult, CoreError> {
+    // Resolved before the run: `keep_video` may move the input away
+    let input = absolute_path(&config.video_path);
+    let result = process_session_with_progress(config, on_progress)?;
+    if let Some(receipt) = receipt {
+        write_receipt(receipt, &input, &result).map_err(|err| CoreError::Receipt {
+            path: receipt.to_path_buf(),
+            session: absolute_path(&result.session_dir),
+            reason: err.to_string(),
+        })?;
+    }
+    Ok(result)
+}
+
+/// Writes the handoff file the desktop app reads once a run has fully succeeded (JSON, written to
+/// `<receipt>.tmp` next to it and renamed, so it is never seen half written): `version`, the absolute
+/// `input` video as given, the absolute `session` folder, the `report` (`FEEDBACK.md` in it), the kept
+/// `video` (or null) and the AI `prompt`.
+pub fn write_receipt(receipt: &Path, input: &Path, result: &ProcessResult) -> std::io::Result<()> {
+    let text = |path: &Path| -> std::io::Result<String> {
+        path.to_str().map(str::to_string).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("the path {} is not valid text", path.display()),
+            )
+        })
+    };
+    let session = absolute_path(&result.session_dir);
+    let video = match &result.kept_video_path {
+        Some(kept) => serde_json::Value::String(text(&absolute_path(kept))?),
+        None => serde_json::Value::Null,
+    };
+    let body = serde_json::json!({
+        "version": 1,
+        "input": text(input)?,
+        "session": text(&session)?,
+        "report": text(&session.join("FEEDBACK.md"))?,
+        "video": video,
+        "prompt": result.prompt,
+    });
+    let mut tmp_name = receipt.as_os_str().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = PathBuf::from(tmp_name);
+    let written = fs::write(&tmp, serde_json::to_vec(&body)?).and_then(|()| fs::rename(&tmp, receipt));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The absolute path of something that exists, with links resolved; otherwise the path made absolute.
+fn absolute_path(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    without_verbatim_prefix(resolved)
+}
+
+/// Windows `canonicalize` gives `\\?\C:\dir` (or `\\?\UNC\server\share`); the plain form is what other
+/// programs expect.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 /// Same as [`process_session`], reporting each stage to `on_progress`.
@@ -391,7 +481,7 @@ fn run_pipeline(
     };
     let paths = report::write_reports(&metadata, session_dir, feedback_root)?;
 
-    // 7. Keep the raw recording (moved into the session folder)
+    // 7. Keep the raw recording (moved or copied into the session folder)
     on_progress(ProcessingStage::CleaningUp);
     let kept_video_path = if config.keep_video {
         let kept = keep_recording(config, session_dir, voice_stream)?;
@@ -404,13 +494,25 @@ fn run_pipeline(
         None
     };
 
-    let prompt = agent_prompt(&config.project_dir, metadata.image_count());
+    // 8. `feedback/latest` moves only now that the whole run has succeeded. The recording may already
+    // have been moved, so a link that cannot be updated is a warning, not a failure: the session folder
+    // (named in the prompt) is the real location.
+    let latest_link = session_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| std::io::Error::other("the session folder has no name"))
+        .map_err(ReportError::from)
+        .and_then(|name| report::update_latest_link(feedback_root, &name))
+        .inspect_err(|err| eprintln!("[reelbrief] Could not update feedback/latest: {err}"))
+        .ok();
+
+    let prompt = agent_prompt(&absolute_path(session_dir), metadata.image_count());
     Ok(ProcessResult {
         session_dir: session_dir.to_path_buf(),
         feedback_md_path: paths.feedback_md,
         transcript_md_path: paths.transcript_md,
         session_json_path: paths.session_json,
-        latest_link: paths.latest_link,
+        latest_link,
         screenshots_dir,
         kept_video_path,
         metadata,
@@ -419,12 +521,14 @@ fn run_pipeline(
     })
 }
 
-/// Moves the recording into the session folder as `ReelBrief_<session>.<ext>` (same stem as the folder,
-/// so a copied video still says when it was made). With a separate microphone track, the two are combined
+/// Saves the recording into the session folder as `ReelBrief_<session>.<ext>` (same stem as the folder,
+/// so a copied video still says when it was made): moved, or copied with `keep_copy`, in which case the
+/// input is never moved or deleted. With a separate microphone track, the two are combined
 /// into `.mov` (video not re-encoded): `Microphone` first, then the sound the video already had. The
-/// original is deleted only after the combined file has been checked. If the microphone cannot be told
-/// from computer sound, or the two cannot be combined and checked, this is an error and both files stay
-/// where they are: the video is never saved without the microphone as if it were complete.
+/// original is deleted (unless `keep_copy`) only after the combined file has been checked against it.
+/// If the microphone cannot be told from computer sound, or the two cannot be combined and checked,
+/// this is an error and both files stay where they are: the video is never saved without the
+/// microphone as if it were complete.
 ///
 /// The session folder belongs to this run (see [`claim_session_dir`]); files are written under a name
 /// only this run uses and then published without replacing anything, and only files this run made are
@@ -448,7 +552,9 @@ fn keep_recording(
             .and_then(|()| publish_no_replace(&temp, &muxed).map_err(CoreError::Io));
         return match combined {
             Ok(()) => {
-                let _ = fs::remove_file(&config.video_path);
+                if !config.keep_copy {
+                    let _ = fs::remove_file(&config.video_path);
+                }
                 Ok(muxed)
             }
             Err(err) => {
@@ -464,6 +570,18 @@ fn keep_recording(
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "mp4".to_string());
     let kept = session_dir.join(video_file_name(session_dir, &ext));
+    if config.keep_copy {
+        let temp = session_dir.join(format!(".{}.part", unique_suffix()));
+        let copied = copy_checked(&config.video_path, &temp)
+            .and_then(|()| publish_no_replace(&temp, &kept));
+        return match copied {
+            Ok(()) => Ok(kept),
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                Err(CoreError::Io(err))
+            }
+        };
+    }
     claim_file(&kept)?;
     if fs::rename(&config.video_path, &kept).is_err() {
         // Different volume: copy instead (the original stays where it was)
@@ -476,6 +594,15 @@ fn keep_recording(
         }
     }
     Ok(kept)
+}
+
+/// Copies `from` to `to` and checks that the copy is as long as the original.
+fn copy_checked(from: &Path, to: &Path) -> std::io::Result<()> {
+    let copied = fs::copy(from, to)?;
+    if copied != fs::metadata(from)?.len() || copied != fs::metadata(to)?.len() {
+        return Err(std::io::Error::other("the copy is not as long as the recording"));
+    }
+    Ok(())
 }
 
 /// Creates `path` as an empty file, failing if anything is already there.
@@ -495,13 +622,14 @@ fn publish_no_replace(temp: &Path, dest: &Path) -> std::io::Result<()> {
     })
 }
 
-/// The prompt the user pastes into their AI coding assistant (triage first, then fix).
-pub fn agent_prompt(project_dir: &Path, image_count: usize) -> String {
-    let latest_dir = project_dir.join("feedback").join("latest");
-    let feedback_md = latest_dir.join("FEEDBACK.md");
+/// The prompt the user pastes into their AI coding assistant (triage first, then fix). It names the
+/// session folder itself (`session_dir`, absolute), which never changes, not `feedback/latest`, which
+/// moves when the next session is made.
+pub fn agent_prompt(session_dir: &Path, image_count: usize) -> String {
+    let feedback_md = session_dir.join("FEEDBACK.md");
     let screenshots = format!(
         "{}{}",
-        latest_dir.join("screenshots").display(),
+        session_dir.join("screenshots").display(),
         std::path::MAIN_SEPARATOR
     );
     let read_line = if image_count > report::MANY_PICTURES {
@@ -632,16 +760,19 @@ mod tests {
 
     #[test]
     fn agent_prompt_is_triage_first() {
-        let prompt = agent_prompt(Path::new("/work/app"), 3);
-        let long = agent_prompt(Path::new("/work/app"), 31);
+        let session = Path::new("/work/app/feedback/2026-12-08_10-00-00");
+        let prompt = agent_prompt(session, 3);
+        let long = agent_prompt(session, 31);
         assert!(long.contains("It has 31 pictures"));
         assert!(!long.contains("open every image"));
         let sep = std::path::MAIN_SEPARATOR;
         assert!(prompt.starts_with(&format!(
             "Read my app feedback in `{}` and open every image it links",
             // built like the code does, so the separators match on Windows (`\`) too
-            Path::new("/work/app").join("feedback").join("latest").join("FEEDBACK.md").display()
+            session.join("FEEDBACK.md").display()
         )));
+        assert!(prompt.contains(&format!("{}{sep}`).", session.join("screenshots").display())));
+        assert!(!prompt.contains("latest"), "the prompt names the session, not `feedback/latest`");
         assert!(prompt.contains(&format!("screenshots{sep}`).")));
         assert!(prompt
             .contains("Before changing any code:\n1. Turn the notes into a numbered issue list"));
@@ -835,6 +966,180 @@ mod tests {
         config.separate_audio_path = Some(base.join("nope.wav"));
         let result = process_session(&config);
         assert!(matches!(result, Err(CoreError::AudioNotFound(_))), "{result:?}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn windows_verbatim_prefixes_are_removed() {
+        let plain = |s: &str| without_verbatim_prefix(PathBuf::from(s)).to_string_lossy().into_owned();
+        assert_eq!(plain(r"\\?\C:\Users\me\video.mp4"), r"C:\Users\me\video.mp4");
+        assert_eq!(plain(r"\\?\UNC\server\share\v.mp4"), r"\\server\share\v.mp4");
+        assert_eq!(plain("/home/me/v.mp4"), "/home/me/v.mp4");
+        assert_eq!(plain(r"\\?\Volume{1234}\v.mp4"), r"\\?\Volume{1234}\v.mp4");
+    }
+
+    fn tiny_silent_video(path: &Path) {
+        assert!(ffmpeg_ok(&[
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
+            "-c:v", "mpeg4", path.to_str().unwrap(),
+        ]));
+    }
+
+    #[test]
+    fn receipt_is_written_with_the_exact_fields_and_keep_copy_leaves_the_input_alone() {
+        let base = env::temp_dir().join(format!("reelbrief-receipt-{}", unique_suffix()));
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let video = base.join("screen.mp4");
+        tiny_silent_video(&video);
+        let receipt = base.join("receipt.json");
+
+        let mut config = ProcessConfig::new(video.clone(), project.clone());
+        config.keep_video = true;
+        config.keep_copy = true;
+        config.recording_start_epoch = Some(1_765_000_000.0);
+        let result = process_session_with_receipt(&config, Some(&receipt), |_| {}).unwrap();
+
+        assert!(video.is_file(), "keep-copy never moves or deletes the input");
+        let kept = result.kept_video_path.clone().unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), fs::read(&video).unwrap(), "byte-identical copy");
+        assert!(!base.join("receipt.json.tmp").exists());
+
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        let object = json.as_object().unwrap();
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["input", "prompt", "report", "session", "version", "video"]);
+        let session = absolute_path(&result.session_dir);
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["input"], absolute_path(&video).to_str().unwrap());
+        assert_eq!(json["session"], session.to_str().unwrap());
+        assert_eq!(json["report"], session.join("FEEDBACK.md").to_str().unwrap());
+        assert_eq!(json["video"], absolute_path(&kept).to_str().unwrap());
+        assert!(kept.starts_with(&result.session_dir));
+        assert_eq!(json["prompt"], result.prompt.as_str());
+        let prompt = json["prompt"].as_str().unwrap();
+        assert!(prompt.contains(session.to_str().unwrap()), "{prompt}");
+        assert!(!prompt.contains("latest"), "{prompt}");
+        assert!(session.join("FEEDBACK.md").is_file());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(project.join("feedback").join("latest")).unwrap(),
+            PathBuf::from(result.session_dir.file_name().unwrap())
+        );
+
+        // Without keeping the video the receipt says so
+        config.keep_video = false;
+        config.recording_start_epoch = Some(1_765_000_100.0);
+        let receipt2 = base.join("receipt2.json");
+        process_session_with_receipt(&config, Some(&receipt2), |_| {}).unwrap();
+        let json2: serde_json::Value = serde_json::from_slice(&fs::read(&receipt2).unwrap()).unwrap();
+        assert!(json2["video"].is_null());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_failed_keep_writes_no_receipt_and_leaves_latest_where_it_was() {
+        let base = env::temp_dir().join(format!("reelbrief-keepfail-{}", unique_suffix()));
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let video = base.join("screen.mp4");
+        tiny_silent_video(&video);
+
+        // An earlier session that completed: `latest` points at it
+        let mut config = ProcessConfig::new(video.clone(), project.clone());
+        config.recording_start_epoch = Some(1_765_000_000.0);
+        let earlier = process_session(&config).unwrap();
+        let latest = project.join("feedback").join("latest");
+        #[cfg(unix)]
+        let before = fs::read_link(&latest).unwrap();
+        assert!(latest.join("FEEDBACK.md").is_file());
+
+        // A microphone file that only has computer sound: the video cannot be kept as complete
+        let audio = base.join("computer.mka");
+        assert!(ffmpeg_ok(&[
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-metadata:s:a:0", "title=Computer sound", audio.to_str().unwrap(),
+        ]));
+        config.recording_start_epoch = Some(1_765_000_100.0);
+        config.separate_audio_path = Some(audio.clone());
+        config.keep_video = true;
+        let receipt = base.join("receipt.json");
+        let err = process_session_with_receipt(&config, Some(&receipt), |_| {}).unwrap_err();
+        assert!(matches!(err, CoreError::KeepVideo(_)), "{err:?}");
+
+        assert!(!receipt.exists() && !base.join("receipt.json.tmp").exists());
+        assert!(video.is_file() && audio.is_file());
+        #[cfg(unix)]
+        assert_eq!(fs::read_link(&latest).unwrap(), before, "`latest` still points at the earlier session");
+        assert!(latest.join("FEEDBACK.md").is_file());
+        assert_eq!(
+            fs::canonicalize(&latest).unwrap(),
+            fs::canonicalize(&earlier.session_dir).unwrap()
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keep_copy_with_a_separate_microphone_leaves_both_inputs() {
+        let base = env::temp_dir().join(format!("reelbrief-copymux-{}", unique_suffix()));
+        let session = base.join("2026-12-08_10-00-00");
+        fs::create_dir_all(&session).unwrap();
+        let video = base.join("screen.mp4");
+        let mic = base.join("mic.wav");
+        assert!(ffmpeg_ok(&[
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
+            "-map", "0:v", "-map", "1:a", "-metadata:s:a:0", "handler_name=Computer sound",
+            "-c:v", "mpeg4", "-c:a", "aac", video.to_str().unwrap(),
+        ]));
+        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        let original = fs::read(&video).unwrap();
+        let mut config = ProcessConfig::new(video.clone(), base.clone());
+        config.separate_audio_path = Some(mic.clone());
+        config.keep_copy = true;
+        let kept = keep_recording(&config, &session, Some(0)).unwrap();
+        assert_eq!(kept.extension().unwrap(), "mov");
+        assert_eq!(fs::read(&video).unwrap(), original, "the input video is not touched");
+        assert!(mic.is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mkv_with_opus_and_a_subtitle_keeps_the_subtitle_or_stays_where_it_is() {
+        let base = env::temp_dir().join(format!("reelbrief-keepsub-{}", unique_suffix()));
+        let session = base.join("2026-12-08_10-00-00");
+        fs::create_dir_all(&session).unwrap();
+        let srt = base.join("subs.srt");
+        fs::write(&srt, "1\n00:00:00,500 --> 00:00:01,500\nHello there\n").unwrap();
+        let video = base.join("screen.mkv");
+        let mic = base.join("mic.wav");
+        assert!(ffmpeg_ok(&[
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
+            "-i", srt.to_str().unwrap(),
+            "-map", "0:v", "-map", "1:a", "-map", "2:s", "-metadata:s:a:0", "title=Computer sound",
+            "-c:v", "mpeg4", "-c:a", "libopus", "-c:s", "srt", video.to_str().unwrap(),
+        ]));
+        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        let mut config = ProcessConfig::new(video.clone(), base.clone());
+        config.separate_audio_path = Some(mic.clone());
+        match keep_recording(&config, &session, Some(0)) {
+            Ok(kept) => {
+                let streams = std::process::Command::new("ffprobe")
+                    .args(["-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
+                    .arg(&kept)
+                    .output()
+                    .unwrap();
+                assert_eq!(String::from_utf8_lossy(&streams.stdout).trim(), "subtitle", "the subtitle was dropped");
+                assert!(!video.exists());
+            }
+            Err(err) => {
+                assert!(matches!(err, CoreError::KeepVideo(_)), "{err:?}");
+                assert!(video.is_file() && mic.is_file());
+                assert_eq!(fs::read_dir(&session).unwrap().count(), 0);
+            }
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }

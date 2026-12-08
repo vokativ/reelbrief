@@ -125,21 +125,6 @@ fn parse_audio_streams(json: &[u8]) -> Result<Vec<AudioStream>, MediaError> {
         .collect())
 }
 
-/// How many streams of one kind (`v` video, `a` audio) the file has.
-fn stream_count(path: &Path, kind: &str) -> Result<usize, MediaError> {
-    let output = run(
-        "ffprobe",
-        Command::new(tool_path("ffprobe"))
-            .args(["-v", "error", "-select_streams", kind])
-            .args(["-show_entries", "stream=index", "-of", "csv=p=0"])
-            .arg(path),
-    )?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count())
-}
-
 fn title_words(title: &str) -> Vec<String> {
     title
         .to_lowercase()
@@ -157,10 +142,13 @@ fn is_microphone(title: &str) -> bool {
         || title_words(title).iter().any(|w| w == "mic")
 }
 
-/// `Computer sound`, or what gpu-screen-recorder calls the default output device.
+/// Sound that is not the person's voice alone: `Computer sound`, `Mixed sound` (a recovered recording's
+/// single track, where voice and computer sound cannot be separated), or what gpu-screen-recorder calls
+/// the default output device. Never transcribed and never labelled `Microphone`.
 fn is_computer_sound(title: &str) -> bool {
     let lower = title.to_lowercase();
     lower.contains("computer sound")
+        || lower.contains("mixed sound")
         || lower.contains("system audio")
         || title_words(title)
             .iter()
@@ -168,8 +156,8 @@ fn is_computer_sound(title: &str) -> bool {
 }
 
 /// Which audio stream holds the person's voice: the one titled `Microphone`; otherwise the first stream
-/// that is not titled as computer sound (so a single untitled stream, e.g. a phone recording, is
-/// used). `None` when there is no audio, or all of it is computer sound (never transcribed).
+/// that is not titled as computer or mixed sound (so a single untitled stream, e.g. a phone recording,
+/// is used). `None` when there is no audio, or all of it is computer or mixed sound (never transcribed).
 pub fn transcription_stream(streams: &[AudioStream]) -> Option<usize> {
     let title_matches =
         |s: &&AudioStream, test: fn(&str) -> bool| s.title.as_deref().is_some_and(test);
@@ -367,10 +355,11 @@ pub fn mux(
         .ok_or_else(|| fail("the microphone track is not in the audio file".to_string()))?;
     if microphone.title.as_deref().is_some_and(is_computer_sound) {
         return Err(fail(
-            "the chosen track is computer sound, not the microphone".to_string(),
+            "the chosen track is computer sound or a mix, not the microphone".to_string(),
         ));
     }
     let source_duration = duration(video)?;
+    let source_subtitles = carried_subtitles(video)?;
 
     let mut tracks = vec![Track {
         source: format!("1:a:{microphone_stream}"),
@@ -403,7 +392,11 @@ pub fn mux(
         for track in &tracks {
             cmd.args(["-map", &track.source]);
         }
-        cmd.args(["-map", "0:v", "-c", "copy"]);
+        cmd.args(["-map", "0:v", "-map", "0:s?", "-c", "copy"]);
+        if source_subtitles > 0 {
+            // The MOV keeps text subtitles as `mov_text` (what QuickTime and ffmpeg read back)
+            cmd.args(["-c:s", "mov_text"]);
+        }
         for (i, track) in tracks.iter().enumerate() {
             if to_aac[i] {
                 cmd.arg(format!("-c:a:{i}")).arg("aac");
@@ -443,20 +436,191 @@ pub fn mux(
         return Err(e);
     }
 
+    let expected_titles: Vec<Option<&str>> = tracks.iter().map(|t| t.title.as_deref()).collect();
+    verify_combined(
+        video,
+        output,
+        &expected_titles,
+        source_subtitles,
+        source_duration,
+    )
+}
+
+/// One stream of a file as ffprobe lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamInfo {
+    kind: String,
+    codec: String,
+}
+
+fn probe_streams(path: &Path) -> Result<Vec<StreamInfo>, MediaError> {
+    let unreadable = || MediaError::Failed {
+        tool: "ffprobe",
+        message: "could not read the streams of the recording".to_string(),
+    };
+    let output = run(
+        "ffprobe",
+        Command::new(tool_path("ffprobe"))
+            .args(["-v", "error", "-show_entries"])
+            .args(["stream=codec_type,codec_name", "-of", "json"])
+            .arg(path),
+    )?;
+    let value =
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).map_err(|_| unreadable())?;
+    let streams = value
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .ok_or_else(unreadable)?;
+    Ok(streams
+        .iter()
+        .map(|s| {
+            let text = |key: &str| {
+                s.get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string()
+            };
+            StreamInfo {
+                kind: text("codec_type"),
+                codec: text("codec_name"),
+            }
+        })
+        .collect())
+}
+
+/// Subtitle formats that are text, which a `.mov` keeps as `mov_text`.
+fn is_text_subtitle(codec: &str) -> bool {
+    matches!(
+        codec,
+        "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text"
+    )
+}
+
+/// How many subtitle streams the recording has, all of which the combined `.mov` must carry. Fails when
+/// the recording has a stream the `.mov` cannot hold (picture subtitles, data tracks, attachments such
+/// as fonts): combining would drop it, and the original is deleted afterwards, so the caller must keep
+/// everything as it is instead. Video and audio are always carried.
+fn carried_subtitles(video: &Path) -> Result<usize, MediaError> {
+    let mut subtitles = 0;
+    for stream in probe_streams(video)? {
+        match stream.kind.as_str() {
+            "video" | "audio" => {}
+            "subtitle" if is_text_subtitle(&stream.codec) => subtitles += 1,
+            kind => {
+                return Err(MediaError::Failed {
+                    tool: "ffmpeg",
+                    message: format!(
+                        "the recording has a {kind} stream ({}) that a .mov file cannot hold",
+                        stream.codec
+                    ),
+                })
+            }
+        }
+    }
+    Ok(subtitles)
+}
+
+/// A video stream's packet count and how long its packets cover, read from the packets themselves
+/// (not from the container's overall duration, which the audio can stretch).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VideoStats {
+    packets: usize,
+    /// Seconds from the first packet's time to the end of the last; `None` when the file gives no times.
+    span: Option<f64>,
+}
+
+fn video_stats(path: &Path, video_stream: usize) -> Result<VideoStats, MediaError> {
+    let output = run(
+        "ffprobe",
+        Command::new(tool_path("ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                &format!("v:{video_stream}"),
+            ])
+            .args(["-show_entries", "packet=pts_time,duration_time"])
+            .args(["-of", "csv=p=0"])
+            .arg(path),
+    )?;
+    Ok(parse_video_stats(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_video_stats(csv: &str) -> VideoStats {
+    let mut packets = 0;
+    let (mut first, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
+    for line in csv.lines().filter(|l| !l.trim().is_empty()) {
+        packets += 1;
+        let mut fields = line.split(',').map(|f| f.trim().parse::<f64>().ok());
+        if let Some(Some(pts)) = fields.next() {
+            let length = fields.next().flatten().unwrap_or(0.0);
+            first = first.min(pts);
+            end = end.max(pts + length);
+        }
+    }
+    VideoStats {
+        packets,
+        span: (end >= first).then_some(end - first),
+    }
+}
+
+/// Checks the combined file against the recording it was made from, before the caller deletes anything:
+/// the audio lanes are exactly `expected_titles` in that order (`None`: any name), every video stream
+/// has the same packets over the same time as in the source (independent of how long the audio is), the
+/// subtitle streams are all there, and the file is not shorter overall.
+fn verify_combined(
+    source: &Path,
+    output: &Path,
+    expected_titles: &[Option<&str>],
+    source_subtitles: usize,
+    source_duration: f64,
+) -> Result<(), MediaError> {
+    let fail = |message: String| MediaError::Failed {
+        tool: "ffprobe",
+        message,
+    };
     let combined = audio_streams(output)?;
-    let first_is_microphone = combined
-        .first()
-        .and_then(|s| s.title.as_deref())
-        .is_some_and(is_microphone);
-    if combined.len() != tracks.len() || !first_is_microphone {
+    let lanes_match = combined.len() == expected_titles.len()
+        && combined.iter().zip(expected_titles).all(|(have, want)| {
+            want.is_none_or(|want| have.title.as_deref().map(str::trim) == Some(want))
+        });
+    if !lanes_match {
         return Err(fail(
             "the combined recording does not have the microphone first and the other sound after it"
                 .to_string(),
         ));
     }
-    if stream_count(output, "v")? == 0 {
-        return Err(fail("the combined recording has no video".to_string()));
+
+    let source_streams = probe_streams(source)?;
+    let combined_streams = probe_streams(output)?;
+    let count =
+        |streams: &[StreamInfo], kind: &str| streams.iter().filter(|s| s.kind == kind).count();
+    let videos = count(&source_streams, "video");
+    if videos == 0 || count(&combined_streams, "video") != videos {
+        return Err(fail(
+            "the combined recording does not have all of the video".to_string(),
+        ));
     }
+    for stream in 0..videos {
+        let before = video_stats(source, stream)?;
+        let after = video_stats(output, stream)?;
+        let same_span = match (before.span, after.span) {
+            (Some(a), Some(b)) => (a - b).abs() <= 0.5,
+            _ => true,
+        };
+        if before.packets != after.packets || !same_span {
+            return Err(fail(format!(
+                "the video in the combined recording is shorter or incomplete ({} of {} frames)",
+                after.packets, before.packets
+            )));
+        }
+    }
+    if count(&combined_streams, "subtitle") != source_subtitles {
+        return Err(fail(
+            "the combined recording is missing subtitles the video had".to_string(),
+        ));
+    }
+
     let combined_duration = duration(output)?;
     if combined_duration + 0.5 < source_duration {
         return Err(fail(format!(
@@ -521,6 +685,51 @@ mod tests {
             ])),
             None
         );
+    }
+
+    #[test]
+    fn mixed_sound_is_never_transcribed_even_as_the_unlabelled_fallback() {
+        assert_eq!(transcription_stream(&streams(&[Some("Mixed sound")])), None);
+        // A real microphone track still wins; an untitled track is still the fallback after mixed sound
+        assert_eq!(
+            transcription_stream(&streams(&[Some("Mixed sound"), Some("Microphone")])),
+            Some(1)
+        );
+        assert_eq!(
+            transcription_stream(&streams(&[Some("Mixed sound"), None])),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn mixed_sound_is_never_labelled_microphone() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-mixed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("screen.mp4");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-c:v",
+            "mpeg4",
+            video.to_str().unwrap(),
+        ]);
+        let mixed = dir.join("mixed.mka");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-metadata:s:a:0",
+            "title=Mixed sound",
+            mixed.to_str().unwrap(),
+        ]);
+        let out = dir.join("out.mov");
+        let err = mux(&video, &mixed, 0, &out).unwrap_err().to_string();
+        assert!(err.contains("not the microphone"), "{err}");
+        assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -748,7 +957,7 @@ mod tests {
                     duration(&out).unwrap() >= 2.8,
                     "{ext} {label}: video was cut short"
                 );
-                assert!(stream_count(&out, "v").unwrap() >= 1);
+                assert!(video_stats(&out, 0).unwrap().packets >= 1);
 
                 let hz_of = |stream: usize| {
                     let wav = dir.join(format!("{ext}-{label}-{stream}.wav"));
@@ -905,6 +1114,188 @@ mod tests {
             (900.0..1100.0).contains(&tone_hz(&out, 1)),
             "the Opus track was lost"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_stats_count_packets_and_cover_their_time() {
+        let stats = parse_video_stats("0.000000,0.100000\n0.100000,0.100000\n0.200000,N/A\n");
+        assert_eq!(stats.packets, 3);
+        assert!((stats.span.unwrap() - 0.2).abs() < 1e-9);
+        let none = parse_video_stats("N/A,N/A\n");
+        assert_eq!((none.packets, none.span), (1, None));
+        assert_eq!(parse_video_stats("").packets, 0);
+    }
+
+    #[test]
+    fn a_shortened_video_with_long_audio_is_not_accepted() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=3",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            source.to_str().unwrap(),
+        ]);
+        // The counterexample: only 1 s of the video, but 3 s of sound, so the file as a whole is as long
+        // as the source
+        let bad = dir.join("bad.mov");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=3",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-metadata:s:a:0",
+            "handler_name=Microphone",
+            "-metadata:s:a:1",
+            "handler_name=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-f",
+            "mov",
+            bad.to_str().unwrap(),
+        ]);
+        let titles = [Some("Microphone"), Some("Computer sound")];
+        assert!(
+            duration(&bad).unwrap() + 0.5 >= duration(&source).unwrap(),
+            "the container alone would not notice the shortened video"
+        );
+        let err = verify_combined(&source, &bad, &titles, 0, duration(&source).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("video"), "{err}");
+
+        // Wrong lane order or names are rejected as well
+        let swapped = [Some("Computer sound"), Some("Microphone")];
+        let err = verify_combined(&source, &bad, &swapped, 0, 1.0)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("microphone first"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_subtitles_are_carried_and_streams_the_mov_cannot_hold_stop_the_combining() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = dir.join("subs.srt");
+        std::fs::write(&srt, "1\n00:00:00,500 --> 00:00:01,500\nHello there\n").unwrap();
+        let font = dir.join("font.ttf");
+        std::fs::write(&font, b"not really a font").unwrap();
+        let mic = dir.join("mic.wav");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            mic.to_str().unwrap(),
+        ]);
+        let with_subs = dir.join("subs.mkv");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-i",
+            srt.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:s",
+            "-metadata:s:a:0",
+            "title=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "libopus",
+            "-c:s",
+            "srt",
+            with_subs.to_str().unwrap(),
+        ]);
+        assert_eq!(carried_subtitles(&with_subs).unwrap(), 1);
+        let out = dir.join("subs.mov");
+        mux(&with_subs, &mic, 0, &out).unwrap();
+        let kinds: Vec<_> = probe_streams(&out)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.kind)
+            .collect();
+        assert_eq!(
+            kinds.iter().filter(|k| *k == "subtitle").count(),
+            1,
+            "{kinds:?}"
+        );
+        assert_eq!(
+            kinds.iter().filter(|k| *k == "audio").count(),
+            2,
+            "{kinds:?}"
+        );
+
+        // A font attached to the .mkv cannot go into the .mov: nothing is written
+        let with_font = dir.join("font.mkv");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-attach",
+            font.to_str().unwrap(),
+            "-metadata:s:t:0",
+            "mimetype=application/x-truetype-font",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "libopus",
+            with_font.to_str().unwrap(),
+        ]);
+        let refused = dir.join("font.mov");
+        let err = mux(&with_font, &mic, 0, &refused).unwrap_err().to_string();
+        assert!(err.contains("cannot hold"), "{err}");
+        assert!(!refused.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

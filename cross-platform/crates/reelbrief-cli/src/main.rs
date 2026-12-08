@@ -4,7 +4,7 @@ use reelbrief_core::diff::Sensitivity;
 use reelbrief_core::logs::DeviceLogPlatform;
 use reelbrief_core::models::RecordingEventLog;
 use reelbrief_core::whisper::WhisperConfig;
-use reelbrief_core::{process_session_with_progress, ProcessConfig, ProcessingStage};
+use reelbrief_core::{process_session_with_receipt, ProcessConfig, ProcessingStage};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -98,6 +98,14 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     keep_video: bool,
 
+    /// With --keep-video: copy the recording into the session folder; the input video is never moved or deleted.
+    #[arg(long, default_value_t = false)]
+    keep_copy: bool,
+
+    /// Write a JSON receipt (session, report, kept video, AI prompt) to this path when the whole run succeeded; never on failure.
+    #[arg(long)]
+    receipt: Option<PathBuf>,
+
     /// With --keep-video: don't save the `.srt` subtitle file next to the video.
     #[arg(long, default_value_t = false)]
     no_subtitles: bool,
@@ -168,6 +176,7 @@ fn main() -> ExitCode {
     config.recording_start_epoch = cli.start_epoch;
     config.sensitivity = cli.sensitivity.into();
     config.keep_video = cli.keep_video;
+    config.keep_copy = cli.keep_copy;
     config.write_subtitles = !cli.no_subtitles;
     config.source_label = cli.source_label;
     config.whisper = whisper;
@@ -189,7 +198,7 @@ fn main() -> ExitCode {
         eprintln!("[reelbrief-cli] {message}");
     };
 
-    match process_session_with_progress(&config, progress) {
+    match process_session_with_receipt(&config, cli.receipt.as_deref(), progress) {
         Ok(result) => {
             let meta = &result.metadata;
             println!("Session ID: {}", meta.session_id);
@@ -207,7 +216,10 @@ fn main() -> ExitCode {
                 result.whisper_backend
             );
             println!("Report: {}", result.feedback_md_path.display());
-            println!("Latest: {}", result.latest_link.display());
+            match &result.latest_link {
+                Some(latest) => println!("Latest: {}", latest.display()),
+                None => println!("Latest: not updated (the report above is complete)"),
+            }
             if let Some(video) = &result.kept_video_path {
                 println!("Video:  {}", video.display());
             }
@@ -239,6 +251,9 @@ mod tests {
             "--sensitivity",
             "high",
             "--keep-video",
+            "--keep-copy",
+            "--receipt",
+            "/tmp/receipt.json",
             "--events",
             "events.json",
             "--language",
@@ -255,6 +270,8 @@ mod tests {
         assert_eq!(parsed.logs, Some(PathBuf::from("logcat.txt")));
         assert!(matches!(parsed.sensitivity, CliSensitivity::High));
         assert!(parsed.keep_video);
+        assert!(parsed.keep_copy);
+        assert_eq!(parsed.receipt, Some(PathBuf::from("/tmp/receipt.json")));
         assert_eq!(parsed.events, Some(PathBuf::from("events.json")));
         assert_eq!(parsed.language.as_deref(), Some("de-DE"));
         assert_eq!(parsed.source_label, "Android · Pixel 8");

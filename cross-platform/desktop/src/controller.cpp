@@ -76,6 +76,10 @@ Controller::Controller(Platform *platform, QObject *parent)
 
 Controller::~Controller()
 {
+    if (m_verifier) { // it calls back into this object
+        m_verifier->wait();
+        delete m_verifier.data();
+    }
     // Windows first, then the engine: bindings must not outlive the singletons they read.
     delete m_pill;
     delete m_panel;
@@ -382,39 +386,86 @@ void Controller::startBrief(const RecordingResult &result)
     job.eventsFile = events;
     job.startEpochMs = result.startEpochMs > 0 ? result.startEpochMs : m_startEpochMs;
     job.keepVideo = m_recordedMode == kModeBriefAndVideo;
-    m_job = {video, events, folder, brief::sessionFolders(folder), QDateTime::currentDateTime()};
+
+    // The CLI answers with a receipt in a folder of its own, fresh for this run. What it prints is not looked at.
+    auto receiptDir = std::make_shared<QTemporaryDir>();
+    if (!receiptDir->isValid())
+        return fail(u"ReelBrief couldn't make a private folder for its notes tool."_s);
+    job.receiptFile = receiptDir->filePath(u"receipt.json"_s);
+
+    m_job = {};
+    m_job.video = video;
+    m_job.events = events;
+    m_job.projectDir = folder;
+    m_job.sessionsBefore = brief::sessionFolders(folder);
+    m_job.started = QDateTime::currentDateTime();
+    m_job.keepVideo = job.keepVideo;
+    m_job.receiptDir = std::move(receiptDir);
+    m_job.receiptFile = job.receiptFile;
     setPhase(Phase::Processing);
     m_brief->start(job);
 }
 
-void Controller::onBriefFinished(bool ok, const brief::Output &output)
+void Controller::keepRecording(const QString &what)
+{
+    const BriefJob job = std::exchange(m_job, {});
+    const QString where = QDir::toNativeSeparators(job.video);
+    // reelbrief-cli never moves or deletes the recording, so it should be there; the notice says so only if it is.
+    if (QFileInfo::exists(job.video)) {
+        setNotice(u"%1 Your video is at %2."_s.arg(what, where));
+        setLastRecording(job.video);
+    } else {
+        setNotice(u"%1 ReelBrief can't find your video at %2 any more."_s.arg(what, where));
+    }
+    finishRecording();
+}
+
+void Controller::onBriefFinished(bool ok)
 {
     if (m_phase != Phase::Processing)
         return;
+    setNotice({}); // "still being created" from a toggle meanwhile is no longer true
+    if (m_brief->wasCancelled())
+        return keepRecording(u"Making your notes was stopped."_s);
+    if (!ok)
+        return keepRecording(u"ReelBrief couldn't make your notes."_s);
+    // The CLI exiting with 0 is not enough: the recording goes only once its receipt checks out (see
+    // brief::verifyReceipt). That reads the whole kept video, so it happens on a thread of its own.
+    brief::ReceiptCheck check;
+    check.receiptFile = m_job.receiptFile;
+    check.source = m_job.video;
+    check.projectDir = m_job.projectDir;
+    check.sessionsBefore = m_job.sessionsBefore;
+    check.jobStart = m_job.started;
+    check.wantVideo = m_job.keepVideo;
+    m_verifier = QThread::create([this, check] {
+        const brief::Verdict verdict = brief::verifyReceipt(check);
+        QMetaObject::invokeMethod(this, [this, verdict] { onVerified(verdict); }, Qt::QueuedConnection);
+    });
+    m_verifier->start();
+}
+
+void Controller::onVerified(const brief::Verdict &verdict)
+{
+    if (m_verifier) {
+        m_verifier->wait(); // the thread is on its way out: it has made its call
+        delete m_verifier.data();
+    }
+    if (m_phase != Phase::Processing || m_job.video.isEmpty())
+        return;
+    if (!verdict.complete)
+        qWarning().noquote() << "reelbrief-cli:" << verdict.why;
+    if (!verdict.notes)
+        return keepRecording(u"ReelBrief couldn't make your notes."_s);
     const BriefJob job = std::exchange(m_job, {});
     const QString where = QDir::toNativeSeparators(job.video);
-    setNotice({}); // "still being created" from a toggle meanwhile is no longer true
-    if (m_brief->wasCancelled()) {
-        setNotice(u"Making your notes was stopped. Your video is at %1."_s.arg(where));
-        setLastRecording(job.video);
-        finishRecording();
-        return;
-    }
-    // The CLI exiting with 0 is not enough: the recording goes only once the report it names is really the one
-    // this job made. Whatever else came out, the recording and its events stay and the notice says where.
-    if (!ok || !brief::reportIsFromThisJob(job.projectDir, output.reportPath, job.sessionsBefore, job.started)) {
-        setNotice(u"ReelBrief couldn't make your notes. Your video is at %1."_s.arg(where));
-        setLastRecording(job.video);
-        finishRecording();
-        return;
-    }
-    m_aiPrompt = output.prompt;
+    m_aiPrompt = verdict.receipt.prompt;
     m_settings.setValue(u"lastPrompt"_s, m_aiPrompt);
-    m_settings.setValue(u"lastPromptReport"_s, output.reportPath);
-    setLastRecording(output.reportPath);
-    // With "Brief + Video" reelbrief-cli moved the recording into the notes folder (copied it when that is another
-    // drive): the original goes only once that kept file is confirmed to be another, complete file.
-    if (m_recordedMode == kModeBriefAndVideo && !brief::keptVideoIsValid(output.videoPath, job.video)) {
+    m_settings.setValue(u"lastPromptReport"_s, verdict.receipt.report);
+    setLastRecording(verdict.receipt.report);
+    // Brief + Video: the recording goes only once the copy kept with the notes is confirmed to be a complete,
+    // identical, other file.
+    if (!verdict.complete) {
         setNotice(QFileInfo::exists(job.video)
                       ? u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1."_s.arg(where)
                       : u"Your notes are ready, but ReelBrief couldn't find the video that should be kept with them."_s);

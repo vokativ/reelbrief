@@ -26,8 +26,10 @@ QStringList cliArguments(const Job &job)
         args << u"--start-epoch"_s << QString::number(double(job.startEpochMs) / 1000.0, 'f', 3);
     if (!job.eventsFile.isEmpty())
         args << u"--events"_s << job.eventsFile;
+    if (!job.receiptFile.isEmpty())
+        args << u"--receipt"_s << job.receiptFile;
     if (job.keepVideo)
-        args << u"--keep-video"_s;
+        args << u"--keep-video"_s << u"--keep-copy"_s;
     return args;
 }
 
@@ -69,25 +71,14 @@ QString uniqueFilePath(const QString &dir, const QString &name)
     }
 }
 
-Output parseCliOutput(const QString &stdoutText)
+QString cliPath(const QString &path)
 {
-    Output out;
-    const QStringList lines = stdoutText.split(u'\n');
-    for (qsizetype i = 0; i < lines.size(); ++i) {
-        const QString line = lines.at(i).trimmed();
-        // The prompt is free text: it ends the lines that count, and nothing in it is a path.
-        if (line == u"AI Prompt:") {
-            out.prompt = lines.mid(i + 1).join(u'\n').trimmed();
-            break;
-        }
-        // The first of each counts.
-        // Paths come back the way the app writes them: forward slashes (the CLI prints native ones on Windows).
-        if (line.startsWith(u"Report:") && out.reportPath.isEmpty())
-            out.reportPath = QDir::cleanPath(QDir::fromNativeSeparators(line.mid(7).trimmed()));
-        else if (line.startsWith(u"Video:") && out.videoPath.isEmpty())
-            out.videoPath = QDir::cleanPath(QDir::fromNativeSeparators(line.mid(6).trimmed()));
-    }
-    return out;
+    QString p = QDir::fromNativeSeparators(path);
+    if (p.startsWith(u"//?/UNC/"))
+        p = u"//"_s + p.mid(8);
+    else if (p.startsWith(u"//?/"))
+        p = p.mid(4);
+    return QDir::cleanPath(p);
 }
 
 QStringList sessionFolders(const QString &projectDir)
@@ -128,17 +119,116 @@ bool sameFile(const QString &a, const QString &b)
 }
 } // namespace
 
-bool keptVideoIsValid(const QString &keptPath, const QString &source)
+namespace {
+// Both files hold the same bytes. Reads them in chunks, so a long recording is never in memory at once.
+bool sameContents(const QString &a, const QString &b)
 {
-    if (keptPath.isEmpty())
+    QFile fa(a), fb(b);
+    if (!fa.open(QIODevice::ReadOnly) || !fb.open(QIODevice::ReadOnly) || fa.size() != fb.size())
         return false;
-    const QFileInfo kept(keptPath);
-    if (!kept.isFile() || kept.size() <= 0)
-        return false;
-    const QFileInfo original(source);
-    if (!original.exists())
-        return true; // moved away by the CLI: the kept file is all there is
-    return !sameFile(keptPath, source) && kept.size() == original.size();
+    constexpr qint64 kChunk = 1 << 20;
+    QByteArray bufA(kChunk, Qt::Uninitialized), bufB(kChunk, Qt::Uninitialized);
+    const auto fill = [](QFile &file, QByteArray &buf) -> qint64 {
+        qint64 got = 0;
+        while (got < buf.size()) {
+            const qint64 n = file.read(buf.data() + got, buf.size() - got);
+            if (n < 0)
+                return -1;
+            if (n == 0)
+                break;
+            got += n;
+        }
+        return got;
+    };
+    for (;;) {
+        const qint64 na = fill(fa, bufA), nb = fill(fb, bufB);
+        if (na < 0 || na != nb || QByteArrayView(bufA.constData(), na) != QByteArrayView(bufB.constData(), nb))
+            return false;
+        if (na < kChunk)
+            return true;
+    }
+}
+
+constexpr qint64 kMaxReceiptBytes = 4 << 20; // a receipt is a few lines and the prompt
+} // namespace
+
+Verdict verifyReceipt(const ReceiptCheck &check)
+{
+    Verdict v;
+    const auto reject = [&v](const QString &why) {
+        v.why = why;
+        return v;
+    };
+
+    // The receipt itself: a regular file the CLI wrote, in version 1.
+    const QFileInfo receiptInfo(check.receiptFile);
+    if (check.receiptFile.isEmpty() || !receiptInfo.isFile() || receiptInfo.isSymLink() || receiptInfo.size() <= 0
+        || receiptInfo.size() > kMaxReceiptBytes)
+        return reject(u"there is no receipt"_s);
+    QFile receiptFile(check.receiptFile);
+    if (!receiptFile.open(QIODevice::ReadOnly))
+        return reject(u"the receipt cannot be read"_s);
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(receiptFile.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+        return reject(u"the receipt is not JSON"_s);
+    const QJsonObject obj = doc.object();
+    const QJsonValue version = obj.value(u"version"_s);
+    if (!version.isDouble() || version.toInt(-1) != 1)
+        return reject(u"the receipt is not version 1"_s);
+    for (const QString &key : {u"input"_s, u"session"_s, u"report"_s, u"prompt"_s})
+        if (!obj.value(key).isString())
+            return reject(u"the receipt has no %1"_s.arg(key));
+    const QJsonValue videoValue = obj.value(u"video"_s); // a path, or null; anything else names no video
+
+    Receipt &r = v.receipt;
+    r.input = cliPath(obj.value(u"input"_s).toString());
+    r.session = cliPath(obj.value(u"session"_s).toString());
+    r.report = cliPath(obj.value(u"report"_s).toString());
+    r.video = videoValue.isString() ? cliPath(videoValue.toString()) : QString();
+    r.prompt = obj.value(u"prompt"_s).toString().trimmed();
+    if (r.prompt.isEmpty())
+        return reject(u"the receipt has no prompt"_s);
+
+    // It is about this recording ...
+    if (!QDir::isAbsolutePath(r.input))
+        return reject(u"the receipt's recording is not an absolute path"_s);
+    const QString inputCanonical = QFileInfo(r.input).canonicalFilePath();
+    if (inputCanonical.isEmpty() || inputCanonical != QFileInfo(check.source).canonicalFilePath())
+        return reject(u"the receipt is about another recording"_s);
+
+    // ... and its report is the FEEDBACK.md of a session folder this job made.
+    if (!QDir::isAbsolutePath(r.session) || !QDir::isAbsolutePath(r.report) || r.report != r.session + u"/FEEDBACK.md"_s)
+        return reject(u"the receipt's report is not the FEEDBACK.md of its session"_s);
+    if (!reportIsFromThisJob(check.projectDir, r.report, check.sessionsBefore, check.jobStart))
+        return reject(u"the report is not a new session's FEEDBACK.md"_s);
+    QFile report(r.report);
+    if (QFileInfo(r.report).size() <= 0 || !report.open(QIODevice::ReadOnly) || report.read(1).isEmpty())
+        return reject(u"the report is empty or cannot be read"_s);
+    v.notes = true;
+
+    if (!check.wantVideo) {
+        v.complete = true;
+        return v;
+    }
+
+    // Brief + Video: a copy of the recording inside the session, that holds the same bytes.
+    if (r.video.isEmpty() || !QDir::isAbsolutePath(r.video))
+        return reject(u"the receipt names no kept video"_s);
+    const QFileInfo kept(r.video);
+    const QString sessionCanonical = QFileInfo(r.session).canonicalFilePath();
+    if (kept.isSymLink() || !kept.isFile() || kept.size() <= 0)
+        return reject(u"the kept video is not a file"_s);
+    if (sessionCanonical.isEmpty() || !kept.canonicalFilePath().startsWith(sessionCanonical + u'/'))
+        return reject(u"the kept video is not inside the session folder"_s);
+    const QFileInfo original(check.source);
+    if (!original.isFile() || sameFile(r.video, check.source))
+        return reject(u"the kept video is the recording itself"_s);
+    if (kept.size() != original.size() || !sameContents(r.video, check.source))
+        return reject(u"the kept video differs from the recording"_s);
+    v.video = true;
+    v.complete = true;
+    return v;
 }
 
 QString findCli(const QString &appDir)
@@ -176,6 +266,7 @@ QString defaultVideosFolder()
 BriefRunner::BriefRunner(QObject *parent) : QObject(parent)
 {
     m_process.setStandardInputFile(QProcess::nullDevice());
+    m_process.setStandardOutputFile(QProcess::nullDevice()); // the receipt is the answer: nobody reads (or buffers) stdout
 #ifndef Q_OS_WIN
     // Its own process group: cancel() can then stop the CLI together with everything it started.
     m_process.setChildProcessModifier([] { ::setpgid(0, 0); });
@@ -246,5 +337,5 @@ void BriefRunner::killGroup()
 
 void BriefRunner::done(bool ok)
 {
-    emit finished(ok, ok ? brief::parseCliOutput(QString::fromUtf8(m_process.readAllStandardOutput())) : brief::Output{});
+    emit finished(ok);
 }

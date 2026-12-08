@@ -533,35 +533,90 @@ const MIN_MODEL_BYTES: u64 = 1_000_000;
 /// https://huggingface.co/ggerganov/whisper.cpp/raw/main/ggml-base.en.bin. The download command checks it.
 const VOICE_MODEL_SHA256: &str = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002";
 
-/// Exact sizes of the published whisper.cpp models by file name (same source as above). A file with one
-/// of these names must have exactly that size: a cut-off download is never accepted.
-const KNOWN_MODEL_BYTES: [(&str, u64); 4] = [
-    ("ggml-base.en.bin", 147_964_211),
-    ("ggml-base.bin", 147_951_465),
-    ("ggml-small.en.bin", 487_614_201),
-    ("ggml-tiny.en.bin", 77_704_715),
+/// A published whisper.cpp model: the exact size of the file with this name and, where we pin it, its
+/// SHA-256.
+struct KnownModel {
+    name: &'static str,
+    bytes: u64,
+    sha256: Option<&'static str>,
+}
+
+/// Published whisper.cpp models by file name (same source as above). A file with one of these names
+/// must have exactly that size (a cut-off download is never accepted), and the default model's content
+/// must match its pinned SHA-256 too (a damaged or swapped file of the right size is never accepted).
+const KNOWN_MODELS: [KnownModel; 4] = [
+    KnownModel {
+        name: "ggml-base.en.bin",
+        bytes: 147_964_211,
+        sha256: Some(VOICE_MODEL_SHA256),
+    },
+    KnownModel {
+        name: "ggml-base.bin",
+        bytes: 147_951_465,
+        sha256: None,
+    },
+    KnownModel {
+        name: "ggml-small.en.bin",
+        bytes: 487_614_201,
+        sha256: None,
+    },
+    KnownModel {
+        name: "ggml-tiny.en.bin",
+        bytes: 77_704_715,
+        sha256: None,
+    },
 ];
+
+/// What the size and magic checks say about a model file.
+#[derive(Debug, PartialEq, Eq)]
+enum ModelShape {
+    /// Not a model, or cut off.
+    Rejected,
+    /// Looks right and nothing more is pinned for it (a custom model, or a known one we have no hash for).
+    Accepted,
+    /// Looks right; its content must hash to this SHA-256.
+    NeedsHash(&'static str),
+}
 
 /// Whether a file of this name, size and first four bytes can be a whisper.cpp model: starts with the
 /// ggml (`ggml` written little-endian, so `lmgg` on disk) or GGUF magic, has exactly the published size
 /// when the name is a known model, and is otherwise at least [`MIN_MODEL_BYTES`] long (a custom model).
-fn model_looks_complete(file_name: &str, len: u64, magic: &[u8; 4]) -> bool {
+fn model_shape(models: &[KnownModel], file_name: &str, len: u64, magic: &[u8; 4]) -> ModelShape {
     if magic != b"lmgg" && magic != b"GGUF" {
-        return false;
+        return ModelShape::Rejected;
     }
-    match KNOWN_MODEL_BYTES
-        .iter()
-        .find(|(name, _)| *name == file_name)
-    {
-        Some((_, bytes)) => len == *bytes,
-        None => len > MIN_MODEL_BYTES,
+    match models.iter().find(|m| m.name == file_name) {
+        Some(m) if len == m.bytes => m.sha256.map_or(ModelShape::Accepted, ModelShape::NeedsHash),
+        Some(_) => ModelShape::Rejected,
+        None if len > MIN_MODEL_BYTES => ModelShape::Accepted,
+        None => ModelShape::Rejected,
     }
 }
 
-/// A whisper.cpp model file that is complete: see [`model_looks_complete`]. An HTML error page or a
-/// partial download fails this.
-pub fn is_valid_model_file(path: &Path) -> bool {
-    use std::io::Read;
+/// SHA-256 of everything `reader` yields, streamed (the model is ~150 MB, never held in memory).
+fn sha256_hex(mut reader: impl std::io::Read) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Checks a model file against `models`: the size and magic checks of [`model_shape`], then the pinned
+/// SHA-256 (streamed) for a known model that has one. A custom model keeps the magic and size checks only.
+fn check_model_file(path: &Path, models: &[KnownModel]) -> bool {
+    use std::io::{Read, Seek};
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
@@ -576,7 +631,44 @@ pub fn is_valid_model_file(path: &Path) -> bool {
         return false;
     }
     let name = path.file_name().map(|n| n.to_string_lossy());
-    model_looks_complete(name.as_deref().unwrap_or(""), meta.len(), &magic)
+    match model_shape(models, name.as_deref().unwrap_or(""), meta.len(), &magic) {
+        ModelShape::Rejected => false,
+        ModelShape::Accepted => true,
+        ModelShape::NeedsHash(expected) => {
+            file.rewind().is_ok()
+                && sha256_hex(std::io::BufReader::new(file)).is_ok_and(|actual| actual == expected)
+        }
+    }
+}
+
+/// A whisper.cpp model file that is complete and, for the default model, has the published content: see
+/// [`check_model_file`]. An HTML error page, a partial download or a damaged file of the right size fails
+/// this. Hashing ~150 MB takes a moment, so a file that passed is remembered while its path, size and
+/// modification time stay the same.
+pub fn is_valid_model_file(path: &Path) -> bool {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    static PASSED: Mutex<Option<(PathBuf, u64, Option<SystemTime>)>> = Mutex::new(None);
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
+    if let Some((len, modified)) = stamp {
+        let remembered = PASSED.lock().ok().is_some_and(|passed| {
+            passed
+                .as_ref()
+                .is_some_and(|(p, l, m)| p == path && *l == len && *m == modified)
+        });
+        if remembered {
+            return true;
+        }
+    }
+    let ok = check_model_file(path, &KNOWN_MODELS);
+    if let (true, Some((len, modified))) = (ok, stamp) {
+        if let Ok(mut passed) = PASSED.lock() {
+            *passed = Some((path.to_path_buf(), len, modified));
+        }
+    }
+    ok
 }
 
 /// Whether `ffmpeg -decoders` lists H.265 (HEVC) and H.264 video decoders.
@@ -961,20 +1053,68 @@ mod tests {
     #[test]
     fn known_models_must_have_exactly_the_published_size() {
         let name = "ggml-base.en.bin";
-        assert!(model_looks_complete(name, 147_964_211, b"lmgg"));
+        let shape =
+            |name: &str, len: u64, magic: &[u8; 4]| model_shape(&KNOWN_MODELS, name, len, magic);
+        assert_eq!(
+            shape(name, 147_964_211, b"lmgg"),
+            ModelShape::NeedsHash(VOICE_MODEL_SHA256)
+        );
         // A 2 MB prefix of the real file, or one byte short or long, is not the model
-        assert!(!model_looks_complete(name, 2_000_000, b"lmgg"));
-        assert!(!model_looks_complete(name, 147_964_210, b"lmgg"));
-        assert!(!model_looks_complete(name, 147_964_212, b"lmgg"));
-        assert!(!model_looks_complete(name, 147_964_211, b"<!DO"));
-        // A custom model is accepted by magic and a minimum size
-        assert!(model_looks_complete("my-model.bin", 2_000_000, b"GGUF"));
-        assert!(!model_looks_complete(
-            "my-model.bin",
-            2_000_000,
-            b"\0\0\0\0"
-        ));
-        assert!(!model_looks_complete("my-model.bin", 1_000, b"GGUF"));
+        assert_eq!(shape(name, 2_000_000, b"lmgg"), ModelShape::Rejected);
+        assert_eq!(shape(name, 147_964_210, b"lmgg"), ModelShape::Rejected);
+        assert_eq!(shape(name, 147_964_212, b"lmgg"), ModelShape::Rejected);
+        assert_eq!(shape(name, 147_964_211, b"<!DO"), ModelShape::Rejected);
+        // A custom model is accepted by magic and a minimum size, with no hash
+        assert_eq!(
+            shape("my-model.bin", 2_000_000, b"GGUF"),
+            ModelShape::Accepted
+        );
+        assert_eq!(
+            shape("my-model.bin", 2_000_000, b"\0\0\0\0"),
+            ModelShape::Rejected
+        );
+        assert_eq!(shape("my-model.bin", 1_000, b"GGUF"), ModelShape::Rejected);
+    }
+
+    #[test]
+    fn a_known_model_of_the_right_size_but_the_wrong_content_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-model-hash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let content = |fill: u8| {
+            let mut bytes = b"lmgg".to_vec();
+            bytes.resize(5_000, fill);
+            bytes
+        };
+        let good = content(7);
+        // SHA-256 of `lmgg` followed by 4996 bytes of 0x07 (computed with another implementation)
+        let sha = "bb53f1254fffde8ee0fd03cec47fc1dc7d2166104d3e5536284c4f2362a287ea";
+        assert_eq!(sha256_hex(&good[..]).unwrap(), sha);
+        let models = [
+            KnownModel {
+                name: "pinned.bin",
+                bytes: 5_000,
+                sha256: Some(sha),
+            },
+            KnownModel {
+                name: "unpinned.bin",
+                bytes: 5_000,
+                sha256: None,
+            },
+        ];
+        std::fs::write(dir.join("pinned.bin"), &good).unwrap();
+        assert!(check_model_file(&dir.join("pinned.bin"), &models));
+        // Same size, same magic, one byte different: not the model
+        let mut damaged = good.clone();
+        damaged[2_500] ^= 1;
+        std::fs::write(dir.join("pinned.bin"), &damaged).unwrap();
+        assert!(!check_model_file(&dir.join("pinned.bin"), &models));
+        // A known name we pin no hash for keeps the size and magic checks only
+        std::fs::write(dir.join("unpinned.bin"), &damaged).unwrap();
+        assert!(check_model_file(&dir.join("unpinned.bin"), &models));
+        // A custom model is never hashed
+        std::fs::write(dir.join("custom.bin"), content(9).repeat(1_000)).unwrap();
+        assert!(check_model_file(&dir.join("custom.bin"), &models));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

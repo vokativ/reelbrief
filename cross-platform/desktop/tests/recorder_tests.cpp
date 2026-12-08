@@ -30,9 +30,10 @@ class RecorderTests : public QObject {
     Q_OBJECT
 
     // A stand-in `gpu-screen-recorder` first on PATH: writes a small real .mkv, then the first-frame file, and
-    // finishes on SIGINT like the real one. FAKE_GSR_GARBAGE=1 writes something ffmpeg cannot read instead;
+    // finishes on SIGINT like the real one. FAKE_GSR_GARBAGE=1 writes sound only (a readable file without picture)
+    // and FAKE_GSR_UNREADABLE=1 something no tool can read instead;
     // FAKE_GSR_TS=none / bad writes no first-frame file / a broken one; FAKE_GSR_DIE=1 exits at once with 1;
-    // FAKE_GSR_MARK=<file> is created when the capture is written.
+    // FAKE_GSR_MARK=<file> is created when the capture is written; FAKE_GSR_COUNT=<file> gets a line per run.
     QTemporaryDir m_fake;
     QByteArray m_oldPath;
     QString m_recordings;
@@ -47,14 +48,18 @@ class RecorderTests : public QObject {
         if (!script.open(QIODevice::WriteOnly))
             return false;
         script.write(R"(#!/bin/sh
+if [ "$1" = "--list-monitors" ]; then echo "DP-1|64x48"; exit 0; fi
+if [ -n "$FAKE_GSR_COUNT" ]; then echo "run $@" >> "$FAKE_GSR_COUNT"; fi
 if [ -n "$FAKE_GSR_ARGS" ]; then echo "$@" > "$FAKE_GSR_ARGS"; fi
 out=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "-o" ]; then out="$2"; fi
   shift
 done
-if [ -n "$FAKE_GSR_GARBAGE" ]; then
+if [ -n "$FAKE_GSR_UNREADABLE" ]; then
   echo "not a video" > "$out"
+elif [ -n "$FAKE_GSR_GARBAGE" ]; then
+  ffmpeg -y -loglevel error -f lavfi -i sine=frequency=440 -t 0.3 -c:a aac "$out" </dev/null || exit 1
 else
   ffmpeg -y -loglevel error -f lavfi -i testsrc=size=64x48:rate=30 -f lavfi -i sine=frequency=440 -t 0.3 \
     -c:v mpeg4 -c:a aac "$out" </dev/null || exit 1
@@ -80,6 +85,8 @@ while :; do sleep 0.05; done
         qunsetenv("REELBRIEF_FAKE_RECORDER");
         qunsetenv("REELBRIEF_GSR_CAPTURE");
         qunsetenv("FAKE_GSR_GARBAGE");
+        qunsetenv("FAKE_GSR_UNREADABLE");
+        qunsetenv("FAKE_GSR_COUNT");
         qunsetenv("FAKE_GSR_ARGS");
         qunsetenv("FAKE_GSR_TS");
         qunsetenv("FAKE_GSR_DIE");
@@ -104,12 +111,34 @@ while :; do sleep 0.05; done
 
     QStringList filesInRecordings() const { return QDir(m_recordings).entryList(QDir::Files, QDir::Name); }
 
+    // A stand-in `ffprobe` first on PATH that runs `body` (shell); cleanup() restores PATH. Call it after setUpFakeGsr().
+    bool putFakeFfprobe(const QString &body)
+    {
+        if (QStandardPaths::findExecutable(u"sh"_s).isEmpty() || !m_fake.isValid() || !QDir(m_fake.path()).mkpath(u"probe"_s))
+            return false;
+        QFile script(m_fake.path() + u"/probe/ffprobe"_s);
+        if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        script.write("#!/bin/sh\n" + body.toUtf8() + "\n");
+        script.close();
+        if (!QFile::setPermissions(script.fileName(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+            return false;
+        const QByteArray prefix = (m_fake.path() + u"/probe:"_s).toLocal8Bit();
+        if (m_oldPath.isNull())
+            m_oldPath = qgetenv("PATH");
+        if (!qgetenv("PATH").startsWith(prefix))
+            qputenv("PATH", prefix + qgetenv("PATH"));
+        return true;
+    }
+
 private slots:
     void cleanup()
     {
         if (!m_oldPath.isNull())
             qputenv("PATH", m_oldPath);
         qunsetenv("FAKE_GSR_GARBAGE");
+        qunsetenv("FAKE_GSR_UNREADABLE");
+        qunsetenv("FAKE_GSR_COUNT");
         qunsetenv("FAKE_GSR_ARGS");
         qunsetenv("FAKE_GSR_TS");
         qunsetenv("FAKE_GSR_DIE");
@@ -380,7 +409,7 @@ private slots:
 #endif
         if (!setUpFakeGsr())
             QSKIP("needs ffmpeg and sh");
-        qputenv("FAKE_GSR_GARBAGE", "1");
+        qputenv("FAKE_GSR_UNREADABLE", "1");
         std::unique_ptr<Recorder> rec(createRecorder(nullptr));
         bool done = false;
         RecordingResult result;
@@ -561,12 +590,137 @@ private slots:
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write("not a video");
         file.close();
-        QCOMPARE(recorder::probeVideo(noise), recorder::VideoProbe::NoVideo);
+        // Something ffprobe cannot read tells nothing about the picture: it is not "no video".
+        QCOMPARE(recorder::probeVideo(noise), recorder::VideoProbe::Unknown);
         // Sound only is no picture either.
         const QString sound = dir.filePath(u"c.mkv"_s);
         QCOMPARE(QProcess::execute(u"ffmpeg"_s, {u"-y"_s, u"-loglevel"_s, u"error"_s, u"-f"_s, u"lavfi"_s, u"-i"_s,
                                                   u"sine=frequency=440"_s, u"-t"_s, u"0.2"_s, u"-c:a"_s, u"aac"_s, sound}), 0);
         QCOMPARE(recorder::probeVideo(sound), recorder::VideoProbe::NoVideo);
+    }
+
+    void probeVideoOnlySaysNoVideoWhenFfprobeSaidSo_data()
+    {
+        QTest::addColumn<QString>("script");
+        QTest::addColumn<recorder::VideoProbe>("expected");
+        using recorder::VideoProbe;
+        QTest::newRow("fails") << u"exit 1"_s << VideoProbe::Unknown;
+        QTest::newRow("fails after an answer") << u"echo '{\"streams\":[]}'; exit 1"_s << VideoProbe::Unknown;
+        QTest::newRow("crashes") << u"kill -9 $$"_s << VideoProbe::Unknown;
+        QTest::newRow("says nothing") << u"exit 0"_s << VideoProbe::Unknown;
+        QTest::newRow("says something unreadable") << u"echo 'not json'; exit 0"_s << VideoProbe::Unknown;
+        QTest::newRow("lists no streams at all") << u"echo '{}'; exit 0"_s << VideoProbe::Unknown;
+        QTest::newRow("hangs") << u"exec sleep 30"_s << VideoProbe::Unknown;
+        QTest::newRow("sound only") << u"echo '{\"streams\":[{\"codec_type\":\"audio\"}]}'"_s << VideoProbe::NoVideo;
+        QTest::newRow("picture and sound") << u"echo '{\"streams\":[{\"codec_type\":\"audio\"},{\"codec_type\":\"video\"}]}'"_s
+                                           << VideoProbe::Video;
+    }
+
+    void probeVideoOnlySaysNoVideoWhenFfprobeSaidSo()
+    {
+        QFETCH(QString, script);
+        QFETCH(recorder::VideoProbe, expected);
+        if (!putFakeFfprobe(script))
+            QSKIP("needs sh");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(u"a.mkv"_s);
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+        f.close();
+        QCOMPARE(recorder::probeVideo(file), expected);
+    }
+
+    // A probe that fails is no proof of "no picture": what was filmed is kept on every path that could delete it.
+    void aProbeThatFailsNeverDeletesTheCaptureOnStop()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr() || !putFakeFfprobe(u"exit 1"_s))
+            QSKIP("needs ffmpeg and sh");
+        qputenv("FAKE_GSR_TS", "none"); // stopped before the first frame was noticed: the probe decides
+        QFile::remove(m_fake.path() + u"/mark"_s);
+        qputenv("FAKE_GSR_MARK", (m_fake.path() + u"/mark"_s).toLocal8Bit());
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        RecordingResult result;
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { result = r; done = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_fake.path() + u"/mark"_s), 15000);
+        rec->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QVERIFY(!result.filePath.isEmpty() && QFileInfo(result.filePath).size() > 0);
+        rec->releaseRecording();
+        QCOMPARE(filesInRecordings(), QStringList{QFileInfo(result.filePath).fileName()});
+    }
+
+    void aProbeThatFailsNeverDeletesTheCaptureOfAFailedStart_data()
+    {
+        QTest::addColumn<bool>("monitor");
+        QTest::newRow("portal or screen") << false;
+        QTest::newRow("monitor, which retries") << true;
+    }
+
+    void aProbeThatFailsNeverDeletesTheCaptureOfAFailedStart()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        QFETCH(bool, monitor);
+        if (!setUpFakeGsr() || !putFakeFfprobe(u"exit 1"_s))
+            QSKIP("needs ffmpeg and sh");
+        qputenv("FAKE_GSR_TS", "none");
+        qputenv("FAKE_GSR_DIE", "1");
+        QFile::remove(m_fake.path() + u"/runs"_s);
+        qputenv("FAKE_GSR_COUNT", (m_fake.path() + u"/runs"_s).toLocal8Bit());
+        if (monitor)
+            qputenv("REELBRIEF_GSR_CAPTURE", "monitor");
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        QString message;
+        connect(rec.get(), &Recorder::failed, this, [&](const QString &m) { message = m; done = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        rec->releaseRecording();
+        const QStringList mkvs = filesInRecordings().filter(QRegularExpression(uR"(\.mkv$)"_s));
+        QCOMPARE(mkvs.size(), 1);
+        QVERIFY2(message.contains(m_recordings + u"/"_s + mkvs.constFirst()), qPrintable(message));
+        // Nothing was retried over the file: it might hold the whole capture.
+        QFile runs(m_fake.path() + u"/runs"_s);
+        QVERIFY(runs.open(QIODevice::ReadOnly));
+        const QByteArray ran = runs.readAll();
+        QVERIFY2(ran.count('\n') == 1, ran.constData());
+    }
+
+    void aCaptureWithoutPictureIsStillRemovedAndRetried()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr() || QStandardPaths::findExecutable(u"ffprobe"_s).isEmpty())
+            QSKIP("needs ffmpeg, ffprobe and sh");
+        qputenv("FAKE_GSR_TS", "none");
+        qputenv("FAKE_GSR_DIE", "1");
+        qputenv("FAKE_GSR_GARBAGE", "1"); // sound only: ffprobe says so itself
+        QFile::remove(m_fake.path() + u"/runs"_s);
+        qputenv("FAKE_GSR_COUNT", (m_fake.path() + u"/runs"_s).toLocal8Bit());
+        qputenv("REELBRIEF_GSR_CAPTURE", "monitor");
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        QString message;
+        connect(rec.get(), &Recorder::failed, this, [&](const QString &m) { message = m; done = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(done, 30000);
+        rec->releaseRecording();
+        QCOMPARE(filesInRecordings(), QStringList());
+        QVERIFY2(message.startsWith(u"Recording couldn't start."), qPrintable(message));
+        QFile runs(m_fake.path() + u"/runs"_s);
+        QVERIFY(runs.open(QIODevice::ReadOnly));
+        const QByteArray ran = runs.readAll();
+        QVERIFY2(ran.count('\n') == 3, ran.constData());
     }
 
     void fakeRecorderIsOnlyUsedWhenAsked()

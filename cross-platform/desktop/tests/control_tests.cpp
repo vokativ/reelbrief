@@ -582,7 +582,19 @@ private slots:
         QCOMPARE(args.value(3), u"--start-epoch"_s);
         QVERIFY(qAbs(args.value(4).toDouble() - QDateTime::currentSecsSinceEpoch()) < 120);
         QCOMPARE(args.value(5), u"--events"_s);
+        // The answer goes into a private folder of the app's own, fresh for this run, and gone with it.
+        QCOMPARE(args.value(7), u"--receipt"_s);
+        const QString receipt = args.value(8);
+        QVERIFY2(QFileInfo(receipt).absolutePath().startsWith(app.tmp + u"/"_s), qPrintable(receipt));
+        QVERIFY(!QFileInfo::exists(app.cliDir + u"/receipt-existed"_s));
+        QVERIFY(!QFileInfo::exists(QFileInfo(receipt).absolutePath()));
+#ifndef Q_OS_WIN
+        QFile perms(app.cliDir + u"/receipt-dir-perms"_s);
+        QVERIFY(perms.open(QIODevice::ReadOnly));
+        QCOMPARE(perms.readAll().trimmed().toUInt(nullptr, 8) & 077, 0u); // nobody else can enter it
+#endif
         QVERIFY(!args.contains(u"--keep-video"));
+        QVERIFY(!args.contains(u"--keep-copy"));
 
         // The flag the app recorded, in the schema the CLI reads.
         const QJsonObject log = app.cliEvents();
@@ -598,7 +610,7 @@ private slots:
         QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.docs + u"/feedback/fake/FEEDBACK.md"_s);
     }
 
-    void briefPlusVideoAsksTheCliToKeepTheVideo()
+    void briefPlusVideoKeepsAVerifiedCopyWithTheNotesAndOnlyThenDeletesTheRecording()
     {
         BriefApp app;
         QVERIFY(app.start(1));
@@ -607,9 +619,17 @@ private slots:
         QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
         app.run({u"--toggle"_s});
         QTRY_COMPARE_WITH_TIMEOUT(app.status(), u"ok idle"_s, 10000);
-        QVERIFY(app.cliArgs().contains(u"--keep-video"));
-        QVERIFY(QFileInfo::exists(app.cliDir + u"/kept.mp4"_s)); // the CLI's copy
-        QVERIFY(!QFileInfo::exists(app.recording()));            // the original is not left behind
+        const QStringList args = app.cliArgs();
+        QVERIFY(args.contains(u"--keep-video"));
+        QVERIFY(args.contains(u"--keep-copy")); // the CLI copies; the app deletes
+        // The copy is in the notes folder of this run and holds the recording's bytes ...
+        QFile kept(app.docs + u"/feedback/fake/reelbrief-fake-recording.mp4"_s);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("not really an mp4"));
+        // ... so the original is not left behind, nor its flags.
+        QVERIFY(!QFileInfo::exists(app.recording()));
+        QVERIFY(!QFileInfo::exists(app.events()));
+        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.docs + u"/feedback/fake/FEEDBACK.md"_s);
     }
 
     void aFailedBriefKeepsTheRecording()
@@ -643,19 +663,46 @@ private slots:
         QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording());
     }
 
-    void aZeroExitWithoutAReportKeepsTheRecording()
+    void aReceiptThatDoesNotCheckOutKeepsTheRecording_data()
     {
+        QTest::addColumn<int>("appMode");
+        QTest::addColumn<QString>("cliMode");
+        QTest::addColumn<bool>("notesAreTrusted");
+        // Nothing about the notes can be trusted ...
+        QTest::newRow("exit 0 and no receipt") << 0 << u"noreceipt"_s << false;
+        QTest::newRow("exit 0 and no receipt, with video") << 1 << u"noreceipt"_s << false;
+        QTest::newRow("a receipt that is not JSON") << 0 << u"badjson"_s << false;
+        QTest::newRow("a receipt of another version") << 0 << u"badversion"_s << false;
+        QTest::newRow("an empty FEEDBACK.md") << 0 << u"emptyreport"_s << false;
+        QTest::newRow("a receipt for another recording") << 0 << u"otherinput"_s << false;
+        QTest::newRow("a receipt for another recording, with video") << 1 << u"otherinput"_s << false;
+        // ... or only the kept video cannot.
+        QTest::newRow("a kept video of the same length but other bytes") << 1 << u"keptshort"_s << true;
+        QTest::newRow("a kept video outside the session folder") << 1 << u"keptoutside"_s << true;
+        QTest::newRow("an empty kept video") << 1 << u"keptempty"_s << true;
+        QTest::newRow("the recording itself as the kept video") << 1 << u"keptsame"_s << true;
+    }
+
+    void aReceiptThatDoesNotCheckOutKeepsTheRecording()
+    {
+        QFETCH(int, appMode);
+        QFETCH(QString, cliMode);
+        QFETCH(bool, notesAreTrusted);
         BriefApp app;
-        QVERIFY(app.start(0));
+        QVERIFY(app.start(appMode));
         app.makeRecording();
         app.setCliBehaviour(0, false);
-        app.setCliMode(u"noreport"_s);
+        app.setCliMode(cliMode);
         app.recordAndWaitUntilIdle();
-        // The CLI said nothing was made: the recording and its flags stay, and the app says where.
+        // The CLI said all is well, but the recording and its flags stay, untouched ...
         QVERIFY(QFileInfo::exists(app.recording()));
         QVERIFY(QFileInfo::exists(app.events()));
-        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording());
-        QVERIFY(!QFileInfo::exists(app.docs + u"/feedback"_s) || QDir(app.docs + u"/feedback"_s).isEmpty());
+        QFile recording(app.recording());
+        QVERIFY(recording.open(QIODevice::ReadOnly));
+        QCOMPARE(recording.readAll(), QByteArray("not really an mp4"));
+        // ... and --last says where the thing the user should open is.
+        QCOMPARE(app.run({u"--last"_s}).out.trimmed(),
+                 u"ok "_s + (notesAreTrusted ? app.docs + u"/feedback/fake/FEEDBACK.md"_s : app.recording()));
     }
 
     void anOldReportIsNotTakenForTheNewOne_data()
@@ -692,21 +739,6 @@ private slots:
         QVERIFY(QFileInfo::exists(app.recording()));
         QVERIFY(QFileInfo::exists(app.events()));
         QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording()); // not the old brief
-    }
-
-    void aKeptVideoThatIsTheRecordingItselfKeepsTheRecording()
-    {
-        BriefApp app;
-        QVERIFY(app.start(1));
-        app.makeRecording();
-        app.setCliBehaviour(0, false);
-        app.setCliMode(u"keptsame"_s);
-        app.recordAndWaitUntilIdle();
-        // The notes exist, but nothing was kept apart from the recording: it is not deleted.
-        QVERIFY(QFileInfo::exists(app.recording()));
-        QVERIFY(QFileInfo::exists(app.events()));
-        QVERIFY(QFileInfo::exists(app.docs + u"/feedback/fake/FEEDBACK.md"_s));
-        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.docs + u"/feedback/fake/FEEDBACK.md"_s);
     }
 
     void quitWhileTheNotesAreBeingMadeStopsTheNotesTool()
