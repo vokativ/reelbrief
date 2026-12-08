@@ -7,8 +7,8 @@ License:        MIT
 URL:            https://github.com/vokativ/reelbrief
 Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 
-BuildRequires:  cargo
-BuildRequires:  rust >= 1.78
+BuildRequires:  cargo >= 1.88
+BuildRequires:  rust >= 1.88
 # `%check` runs tests that build and read small videos with ffmpeg / ffprobe
 BuildRequires:  /usr/bin/ffmpeg
 BuildRequires:  /usr/bin/ffprobe
@@ -27,11 +27,11 @@ Everything runs locally with zero cloud uploads.
 
 %build
 cd cross-platform
-cargo build --release -p reelbrief-cli
+cargo build --release --locked -p reelbrief-cli
 
 %check
 cd cross-platform
-cargo test --workspace
+cargo test --workspace --locked
 
 %install
 install -Dm0755 cross-platform/target/release/reelbrief-cli %{buildroot}%{_bindir}/reelbrief-cli

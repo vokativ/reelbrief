@@ -34,4 +34,34 @@ final class WhisperArgumentsTests: XCTestCase {
         XCTAssertEqual(Array(with.suffix(3)), ["--vad", "-vm", vad.path])
         XCTAssertEqual(Array(with.dropLast(3)), without)
     }
+
+    func testRetryArgumentsNeverContainSilenceDetector() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vad = dir.appendingPathComponent(ModelDownloader.vadModelName)
+        try Data([1, 2, 3]).write(to: vad)
+
+        let plain = WhisperRunner.transcriptionArgumentsWithoutVAD(
+            wavURL: URL(fileURLWithPath: "/tmp/in.wav"),
+            modelURL: URL(fileURLWithPath: "/tmp/ggml-base.en.bin"),
+            outPrefix: URL(fileURLWithPath: "/tmp/whisper_out"),
+            languageCode: nil,
+            prompt: "Swift, Xcode"
+        )
+        XCTAssertFalse(plain.contains("--vad"))
+        XCTAssertFalse(plain.contains("-vm"))
+        XCTAssertEqual(plain.suffix(2), ["--prompt", "Swift, Xcode"])
+
+        // The retry list is exactly the normal list minus the silence detector flags.
+        let full = WhisperRunner.transcriptionArguments(
+            wavURL: URL(fileURLWithPath: "/tmp/in.wav"),
+            modelURL: URL(fileURLWithPath: "/tmp/ggml-base.en.bin"),
+            outPrefix: URL(fileURLWithPath: "/tmp/whisper_out"),
+            languageCode: nil,
+            prompt: "Swift, Xcode",
+            vadModelURL: vad
+        )
+        XCTAssertEqual(Array(full.dropLast(3)), plain)
+    }
 }

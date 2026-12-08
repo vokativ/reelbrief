@@ -28,6 +28,13 @@ final class SubtitleTests: XCTestCase {
         }
     }
 
+    func testOneVeryLongWordMakesNoBlankLine() {
+        let word = String(repeating: "a", count: 50)
+        let srt = SubtitleWriter.srt(words: [TranscriptWord(startSec: 0, endSec: 1, text: word)])
+        XCTAssertFalse(srt.contains("\n\n\n"))
+        XCTAssertEqual(srt, "1\n00:00:00,000 --> 00:00:01,000\n\(word)\n\n")
+    }
+
     func testCuesNeverOverlapAndHourTimestamps() {
         XCTAssertEqual(SubtitleWriter.timestamp(3725.5), "01:02:05,500")
         let w = [TranscriptWord(startSec: 0, endSec: 2.0, text: "Hello."),

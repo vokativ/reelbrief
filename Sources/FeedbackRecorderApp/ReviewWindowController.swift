@@ -534,7 +534,8 @@ final class ReviewWindowController {
                 object: window,
                 queue: .main
             ) { _ in
-                Task { @MainActor in DockPresence.closed(id) }
+                // Synchronously (the observer runs on the main queue), so a quick reopen can't be undone by it
+                MainActor.assumeIsolated { DockPresence.closed(id) }
             }
         }
         self.window = window

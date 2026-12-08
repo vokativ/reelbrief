@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/vokativ/reelbrief"
 license=('MIT')
 depends=('ffmpeg' 'gcc-libs')
-makedepends=('cargo')
+makedepends=('cargo>=1.88')
 optdepends=(
   'whisper-cpp: speech-to-text (whisper-cli)'
   'scrcpy: USB screen recording for Android devices'
@@ -26,14 +26,14 @@ build() {
   cd "${srcdir}/${pkgname}-${pkgver}/cross-platform"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --release -p reelbrief-cli
+  cargo build --release --locked -p reelbrief-cli
 }
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}/cross-platform"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo test --workspace
+  cargo test --workspace --locked
 }
 
 package() {

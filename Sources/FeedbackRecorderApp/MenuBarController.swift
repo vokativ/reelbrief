@@ -697,12 +697,15 @@ final class MenuBarController: NSObject {
                 self.recordingHUD.hide()
                 _ = self.eventRecorder.stop()
                 self.hotKeys.setFlagShortcutEnabled(false)
-                self.state = .idle
+                // Still "starting" until the listening has stopped and the alert is answered, so the shortcut
+                // can't begin a second recording in between
                 _ = await abandoned?.finish(durationSec: 0)
                 let name = self.settings.onlyAppBundleID == bundleID ? (self.settings.onlyAppName ?? "The app you picked") : "The app you picked"
                 self.lastSummary = "\(name) isn't open"
                 if self.confirmRecordWholeScreen(appName: name) {
                     self.beginRecording(mode: mode, source: source, wholeScreenThisTime: true)
+                } else {
+                    self.state = .idle
                 }
             } catch {
                 let abandoned = self.liveAnalyzer
@@ -710,8 +713,8 @@ final class MenuBarController: NSObject {
                 self.recordingHUD.hide()
                 _ = self.eventRecorder.stop()
                 self.hotKeys.setFlagShortcutEnabled(false)
-                self.state = .idle
                 _ = await abandoned?.finish(durationSec: 0)
+                self.state = .idle
                 self.lastSummary = "Start failed: \(error.localizedDescription)"
                 self.notifications.notify(
                     title: "Could Not Start Recording",
@@ -839,17 +842,15 @@ final class MenuBarController: NSObject {
                         subtitleOutcome = .failed("the recording could not be read (\(reason))")
                     }
                 }
-                let saved = self.saveVideoOnly(
-                    videoURL: videoURL, outputDir: videoOnlyDir, startedAt: startedAt,
+                let saved = await self.saveVideoOnly(
+                    videoURL: videoURL, audioURL: separateAudioURL, outputDir: videoOnlyDir, startedAt: startedAt,
                     subtitleWords: subtitleWords, subtitles: subtitleOutcome
                 )
                 if let audioNotice {
                     self.notifications.notify(title: "Some Sound Is Missing", body: audioNotice)
                 }
-                if saved {
-                    if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
-                    if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
-                }
+                // The microphone file is dealt with inside saveVideoOnly: it is only deleted once it is in the video or beside it
+                if saved, let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
                 return
             }
 
@@ -876,9 +877,13 @@ final class MenuBarController: NSObject {
                 if !appleCanTranscribe && !DependencyChecker.check().hasWhisperCLI {
                     self.state = .idle
                     self.lastSummary = "Needs speech-to-text"
+                    let kept = self.keepUnprocessedRecording(
+                        videoURL: videoURL, extraFiles: [separateAudioURL, deviceLogURL].compactMap { $0 }
+                    )
+                    SoundPlayer.shared.play(.problem)
                     self.notifications.notify(
                         title: "Speech Recognition Missing",
-                        body: "This Mac has no built-in speech recognition for this language. Install Whisper (see ReelBrief › Setup), then record again."
+                        body: "This Mac has no built-in speech recognition for this language, so the recording was not processed. Install Whisper (ReelBrief › Setup), then run the recording through reelbrief-process. \(kept)"
                     )
                     return
                 }
@@ -893,9 +898,13 @@ final class MenuBarController: NSObject {
                     } catch {
                         self.state = .idle
                         self.lastSummary = "Download failed: \(error.localizedDescription)"
+                        let kept = self.keepUnprocessedRecording(
+                            videoURL: videoURL, extraFiles: [separateAudioURL, deviceLogURL].compactMap { $0 }
+                        )
+                        SoundPlayer.shared.play(.problem)
                         self.notifications.notify(
                             title: "Voice Model Download Failed",
-                            body: error.localizedDescription
+                            body: "\(error.localizedDescription) The recording was not processed. \(kept)"
                         )
                         return
                     }
@@ -987,10 +996,13 @@ final class MenuBarController: NSObject {
             } catch {
                 self.lastSummary = "Failed: \(error.localizedDescription)"
                 self.state = .idle
+                let kept = self.keepUnprocessedRecording(
+                    videoURL: videoURL, extraFiles: [separateAudioURL, deviceLogURL].compactMap { $0 }
+                )
                 SoundPlayer.shared.play(.problem)
                 self.notifications.notify(
                     title: "Processing Failed",
-                    body: error.localizedDescription
+                    body: "\(error.localizedDescription) \(kept)"
                 )
             }
         }
@@ -1068,25 +1080,114 @@ final class MenuBarController: NSObject {
         }
     }
 
-    /// Saves a Video Only recording and its subtitles, and says what really happened. Returns whether the video was saved.
-    /// When it can't be saved where the user chose, it is kept in the recovery folder instead and shown.
-    private func saveVideoOnly(
-        videoURL: URL, outputDir: URL, startedAt: Date?, subtitleWords: [TranscriptWord], subtitles: SubtitleOutcome
-    ) -> Bool {
-        do {
-            try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
-            // Same pattern as brief videos: ReelBrief_<when Record was pressed>.mp4
-            let filename = SessionProcessor.videoFileName(
-                sessionId: SessionProcessor.makeSessionId(date: startedAt ?? Date()), ext: "mp4"
-            )
-            let destinationURL = outputDir.appendingPathComponent(filename)
-            try? FileManager.default.removeItem(at: destinationURL)
-            do {
-                try FileManager.default.moveItem(at: videoURL, to: destinationURL)
-            } catch {
-                try FileManager.default.copyItem(at: videoURL, to: destinationURL)
-                try? FileManager.default.removeItem(at: videoURL)
+    /// Keeps a recording that could not be processed, shows it in Finder, and returns a sentence saying where it is
+    /// (or that it could not be kept). The video goes to the recovery folder; a phone recording's separate sound and
+    /// log files (`extraFiles`) are moved next to it with their own names. Nothing is deleted.
+    private func keepUnprocessedRecording(videoURL: URL, extraFiles: [URL]) -> String {
+        let fm = FileManager.default
+        let extras = extraFiles.filter { fm.fileExists(atPath: $0.path) }
+        var keptVideo: URL?
+        var shown: [URL] = []
+        var stranded = false
+        if extras.isEmpty {
+            // A computer recording: its sound is already inside the video
+            let kept = RecordingRecovery.preserve(video: videoURL, audioFiles: [], in: RecordingRecovery.defaultFolder)
+            keptVideo = kept.video
+            shown = kept.locations
+        } else {
+            // A phone recording keeps its sound and log as separate files; they go into one folder with the video
+            let root = RecordingRecovery.defaultFolder
+            let stem = videoURL.deletingPathExtension().lastPathComponent
+            var folder = root.appendingPathComponent(stem, isDirectory: true)
+            var attempt = 2
+            while fm.fileExists(atPath: folder.path) {
+                folder = root.appendingPathComponent("\(stem) \(attempt)", isDirectory: true)
+                attempt += 1
             }
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for file in [videoURL] + extras where fm.fileExists(atPath: file.path) {
+                let target = folder.appendingPathComponent(file.lastPathComponent)
+                try? fm.moveItem(at: file, to: target)
+                if fm.fileExists(atPath: target.path) {
+                    shown.append(target)
+                    if file == videoURL { keptVideo = target }
+                } else {
+                    // The move failed: the file is still where it was
+                    shown.append(file)
+                    stranded = true
+                    if file == videoURL { keptVideo = file }
+                }
+            }
+        }
+        guard let keptVideo else {
+            if !shown.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(shown) }
+            return shown.isEmpty ? "The recording could not be kept." : "Only the sound files could be kept."
+        }
+        NSWorkspace.shared.activateFileViewerSelecting(shown)
+        var sentence = "The recording is kept at \(abbreviateHome(keptVideo.path))."
+        if stranded { sentence += " Some of its files could not be moved there and are still in their first place." }
+        return sentence
+    }
+
+    /// Saves a Video Only recording and its subtitles, and says what really happened. Returns whether the video was saved.
+    /// A phone recording's microphone file (`audioURL`) is mixed into the saved video; if that fails, the video is saved
+    /// without sound and the microphone file is kept beside it. It is deleted only once it is inside the video or beside it.
+    /// When the video can't be saved where the user chose, it is kept in the recovery folder instead and shown.
+    private func saveVideoOnly(
+        videoURL: URL, audioURL: URL?, outputDir: URL, startedAt: Date?, subtitleWords: [TranscriptWord], subtitles: SubtitleOutcome
+    ) async -> Bool {
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
+            // Same pattern as brief videos: ReelBrief_<when Record was pressed>.mp4
+            let sessionId = SessionProcessor.makeSessionId(date: startedAt ?? Date())
+            let audioURL = audioURL.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
+
+            var destinationURL: URL?
+            var micSentence: String?
+            if let audioURL {
+                let movURL = SessionProcessor.uniqueFileURL(
+                    outputDir.appendingPathComponent(SessionProcessor.videoFileName(sessionId: sessionId, ext: "mov"))
+                )
+                do {
+                    try await SessionProcessor.mux(videoURL: videoURL, audioURL: audioURL, to: movURL)
+                    destinationURL = movURL
+                    try? fm.removeItem(at: videoURL)
+                    try? fm.removeItem(at: audioURL)
+                } catch {
+                    try? fm.removeItem(at: movURL)   // never leave a half-written file behind
+                    micSentence = "The microphone sound could not be added to the video (\(error.localizedDescription))."
+                }
+            }
+
+            if destinationURL == nil {
+                let mp4URL = SessionProcessor.uniqueFileURL(
+                    outputDir.appendingPathComponent(SessionProcessor.videoFileName(sessionId: sessionId, ext: "mp4"))
+                )
+                do {
+                    try fm.moveItem(at: videoURL, to: mp4URL)
+                } catch {
+                    try fm.copyItem(at: videoURL, to: mp4URL)
+                    try? fm.removeItem(at: videoURL)
+                }
+                destinationURL = mp4URL
+                if let audioURL {
+                    // Keep the microphone recording next to the silent video
+                    let stem = mp4URL.deletingPathExtension().lastPathComponent
+                    let ext = audioURL.pathExtension.isEmpty ? "wav" : audioURL.pathExtension
+                    let beside = SessionProcessor.uniqueFileURL(
+                        outputDir.appendingPathComponent("\(stem)-microphone.\(ext)")
+                    )
+                    do {
+                        try fm.moveItem(at: audioURL, to: beside)
+                        micSentence = (micSentence ?? "") + " The video has no sound; the microphone recording is kept beside it as \(beside.lastPathComponent)."
+                    } catch {
+                        micSentence = (micSentence ?? "") + " The video has no sound; the microphone recording could not be moved and is still at \(abbreviateHome(audioURL.path))."
+                    }
+                }
+            }
+            guard let destinationURL else { throw FeedbackError.mediaFailed("The video was not written") }
+            let filename = destinationURL.lastPathComponent
 
             var outcome = subtitles
             if settings.saveSubtitles, !subtitleWords.isEmpty {
@@ -1100,23 +1201,26 @@ final class MenuBarController: NSObject {
             lastSummary = "Saved: \(filename)"
             state = .idle
             var body = "Saved \(filename) to \(abbreviateHome(outputDir.path))."
+            if let micSentence { body += " " + micSentence.trimmingCharacters(in: .whitespaces) }
             if let sentence = outcome.sentence { body += " " + sentence }
-            notifications.notify(title: outcome.isProblem ? "Video Saved, Subtitles Missing" : "Video Saved", body: body)
+            let title: String
+            if micSentence != nil {
+                title = "Video Saved Without Sound"
+            } else {
+                title = outcome.isProblem ? "Video Saved, Subtitles Missing" : "Video Saved"
+            }
+            notifications.notify(title: title, body: body)
             return true
         } catch {
-            // The recording is not lost: keep it where it can be found
-            let kept = RecordingRecovery.preserve(video: videoURL, audioFiles: [], in: RecordingRecovery.defaultFolder)
+            // The recording is not lost: keep it (and its microphone file) where it can be found
             lastSummary = "Save failed: \(error.localizedDescription)"
             state = .idle
             SoundPlayer.shared.play(.problem)
-            var body = "The video was not saved: \(error.localizedDescription)."
-            if let video = kept.video {
-                body += " It is kept at \(abbreviateHome(video.path))."
-                NSWorkspace.shared.activateFileViewerSelecting([video])
-            } else {
-                body += " The recording could not be kept."
-            }
-            notifications.notify(title: "Could Not Save Video", body: body)
+            let kept = keepUnprocessedRecording(videoURL: videoURL, extraFiles: [audioURL].compactMap { $0 })
+            notifications.notify(
+                title: "Could Not Save Video",
+                body: "The video was not saved: \(error.localizedDescription). \(kept)"
+            )
             return false
         }
     }

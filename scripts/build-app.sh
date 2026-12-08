@@ -11,6 +11,7 @@ MODELS_DIR="$HOME/Library/Application Support/ReelBrief/models"
 MODEL_FILE="$MODELS_DIR/ggml-base.en.bin"
 LEGACY_MODEL_FILE="$HOME/Library/Application Support/FeedbackRecorder/models/ggml-base.en.bin"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
+MODEL_SHA256="a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
 VAD_MODEL_FILE="$MODELS_DIR/ggml-silero-v5.1.2.bin"
 VAD_MODEL_URL="https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"
 VAD_MODEL_SHA256="29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
@@ -124,6 +125,12 @@ else
             TMP_MODEL="${MODEL_FILE}.download"
             rm -f "$TMP_MODEL"
             curl -fL --retry 3 --retry-delay 2 -o "$TMP_MODEL" "$MODEL_URL"
+            if [[ "$(shasum -a 256 "$TMP_MODEL" | cut -d' ' -f1)" != "$MODEL_SHA256" ]]; then
+                rm -f "$TMP_MODEL"
+                echo "error: the downloaded ggml-base.en.bin did not match its expected SHA-256; it was discarded." >&2
+                echo "       Run this script again to retry the download." >&2
+                exit 1
+            fi
             mv "$TMP_MODEL" "$MODEL_FILE"
             echo "    Model downloaded to $MODEL_FILE"
         fi

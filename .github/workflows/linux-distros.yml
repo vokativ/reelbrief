@@ -123,7 +123,9 @@ jobs:
           mkdir -p dist
           cargo deb -p reelbrief-cli --no-build --output dist/
           cargo generate-rpm -p crates/reelbrief-cli -o dist/
-          (cd .. && git archive --format=tar.gz --prefix=reelbrief-0.1.0/ -o cross-platform/dist/reelbrief-0.1.0.tar.gz HEAD)
+          # Arch tarball is named after the version in the PKGBUILD, so the two cannot drift apart
+          VERSION=$(sed -n 's/^pkgver=//p' packaging/linux/PKGBUILD)
+          (cd .. && git archive --format=tar.gz --prefix="reelbrief-${VERSION}/" -o "cross-platform/dist/reelbrief-${VERSION}.tar.gz" HEAD)
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -169,12 +171,15 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg
           useradd -m builder
           mkdir -p /home/builder/pkg
-          cp "$GITHUB_WORKSPACE"/dist/reelbrief-0.1.0.tar.gz /home/builder/pkg/
+          # The tarball name carries the version; its top directory is the same name
+          tarball=$(basename "$(ls "$GITHUB_WORKSPACE"/dist/reelbrief-*.tar.gz | head -n 1)")
+          top="${tarball%.tar.gz}"
+          cp "$GITHUB_WORKSPACE/dist/$tarball" /home/builder/pkg/
           # Extract the PKGBUILD from the tarball and point it at the local source
-          tar -xzf /home/builder/pkg/reelbrief-0.1.0.tar.gz -C /tmp reelbrief-0.1.0/cross-platform/packaging/linux/PKGBUILD
-          sed -e 's|^source=.*|source=("reelbrief-0.1.0.tar.gz")|' \
+          tar -xzf "/home/builder/pkg/$tarball" -C /tmp "$top/cross-platform/packaging/linux/PKGBUILD"
+          sed -e "s|^source=.*|source=(\"$tarball\")|" \
               -e 's|RUSTUP_TOOLCHAIN=stable|RUSTUP_TOOLCHAIN=1.100.1|' \
-              /tmp/reelbrief-0.1.0/cross-platform/packaging/linux/PKGBUILD > /home/builder/pkg/PKGBUILD
+              "/tmp/$top/cross-platform/packaging/linux/PKGBUILD" > /home/builder/pkg/PKGBUILD
           chown -R builder /home/builder
           su builder -c "rustup toolchain install 1.100.1 --profile minimal && cd ~/pkg && makepkg --noconfirm --nocheck"
           pacman -U --noconfirm /home/builder/pkg/reelbrief-*.pkg.tar.zst
@@ -214,8 +219,8 @@ jobs:
 
   record:
     name: Remember results
-    needs: [plan, install]
-    if: always() && needs.plan.outputs.any == 'true'
+    needs: [plan, build, install]
+    if: ${{ !cancelled() && needs.plan.outputs.any == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -245,7 +250,15 @@ jobs:
 
       - name: Record passes and failures
         id: record
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
         run: |
+          # No package means no install ran: that is a build/test failure, not a distro failure,
+          # so remember nothing and let the issue say so.
+          if [ "$BUILD_RESULT" != success ]; then
+            echo "build_failed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           mkdir -p .ci-state results
           planned=$(python3 -I -c "import json;print(' '.join(p['id'] for p in json.load(open('plan.json'))['include']))")
           passed=""; failed=""
@@ -257,19 +270,25 @@ jobs:
           echo "failed=${failed#,}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache/save@v4
+        if: steps.record.outputs.build_failed != 'true'
         with:
           path: .ci-state
           key: distro-state-${{ github.run_id }}
 
       - name: Open or update an issue on failure
-        if: steps.record.outputs.failed != '' && github.event_name != 'pull_request'
+        if: (steps.record.outputs.failed != '' || steps.record.outputs.build_failed == 'true') && github.event_name != 'pull_request'
         uses: actions/github-script@v7
         env:
           FAILED: ${{ steps.record.outputs.failed }}
+          BUILD_FAILED: ${{ steps.record.outputs.build_failed }}
         with:
           script: |
             const title = 'Linux distro install check failed';
-            const body = `Failed: ${process.env.FAILED}\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const run = `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const what = process.env.BUILD_FAILED === 'true'
+              ? 'The package build or its tests failed, so no distro was installed.'
+              : `Failed: ${process.env.FAILED}`;
+            const body = `${what}\n${run}`;
             const open = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: 'linux-ci' });
             const existing = open.data.find(i => i.title === title);
             if (existing) {

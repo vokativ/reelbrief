@@ -106,6 +106,9 @@ fn wrap(text: &str) -> String {
         return text.to_string();
     }
     let words: Vec<&str> = text.split(' ').collect();
+    if words.len() < 2 {
+        return text.to_string();
+    }
     let mut best = (1, usize::MAX);
     for i in 1..words.len() {
         let a = words[..i].join(" ").chars().count();
@@ -152,6 +155,12 @@ mod tests {
             assert!(text_lines.len() <= 2, "{block}");
             assert!(text_lines.iter().all(|l| l.chars().count() <= MAX_LINE), "{block}");
         }
+    }
+
+    #[test]
+    fn one_long_word_makes_no_blank_line() {
+        let srt = srt(&words(&"a".repeat(50), 0.0, 0.2));
+        assert!(!srt.contains("\n\n\n"), "{srt}");
     }
 
     #[test]

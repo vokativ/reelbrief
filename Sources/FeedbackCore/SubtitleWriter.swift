@@ -64,6 +64,8 @@ public enum SubtitleWriter {
     static func wrap(_ text: String) -> String {
         guard text.count > 42 else { return text }
         let words = text.split(separator: " ")
+        // one long word can't be split: leave it on one line
+        guard words.count > 1 else { return text }
         var best = (index: 1, diff: Int.max)
         for i in 1..<words.count {
             let a = words[..<i].joined(separator: " ").count, b = words[i...].joined(separator: " ").count

@@ -1085,4 +1085,104 @@ final class MediaTests: XCTestCase {
         XCTAssertFalse(lifecycle.beginRecovery(id), "the stop handles it, recovery must not start as well")
         XCTAssertEqual(lifecycle.phase, .stopping(id))
     }
+
+    // MARK: - Keeping the user's files
+
+    func testKeptVideoKeepsMicrophoneFileWhenTheyCannotBeCombined() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-keep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let video = dir.appendingPathComponent("screen.mp4")
+        try await makeVideo(at: video)
+        // Not real audio: combining must fail, and the file must still survive
+        let audio = dir.appendingPathComponent("mic.m4a")
+        try Data("not really audio".utf8).write(to: audio)
+        let log = dir.appendingPathComponent("device.log")
+        try Data("log line".utf8).write(to: log)
+
+        var config = ProcessingConfig(videoURL: video, projectDirectory: dir, keepRawVideo: true,
+                                      separateAudioURL: audio, deviceLogURL: log)
+        config.recordingStartedAt = Date()
+        let result = try await SessionProcessor().process(config: config)
+
+        let kept = try XCTUnwrap(SessionProcessor.keptVideo(in: result.sessionDirectory))
+        XCTAssertEqual(kept.pathExtension, "mp4")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: video.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: result.sessionDirectory.appendingPathComponent("ReelBrief_\(result.sessionDirectory.lastPathComponent).mov").path),
+                       "no half-written combined video is left behind")
+
+        let folderFiles = try FileManager.default.contentsOfDirectory(at: result.sessionDirectory, includingPropertiesForKeys: nil)
+        let audioCopies = ([audio] + folderFiles).filter { $0.lastPathComponent.hasSuffix(".m4a") && FileManager.default.fileExists(atPath: $0.path) }
+        XCTAssertEqual(audioCopies.count, 1)
+        XCTAssertEqual(try String(contentsOf: try XCTUnwrap(audioCopies.first), encoding: .utf8), "not really audio")
+
+        // The device log is the user's too: kept recordings leave it alone
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "log line")
+    }
+
+    func testWithoutKeepingTheInputsAreDeleted() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-nokeep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let video = dir.appendingPathComponent("screen.mp4")
+        try await makeVideo(at: video)
+        let audio = dir.appendingPathComponent("mic.m4a")
+        try Data("x".utf8).write(to: audio)
+        let log = dir.appendingPathComponent("device.log")
+        try Data("x".utf8).write(to: log)
+
+        var config = ProcessingConfig(videoURL: video, projectDirectory: dir, keepRawVideo: false,
+                                      separateAudioURL: audio, deviceLogURL: log)
+        config.recordingStartedAt = Date()
+        let result = try await SessionProcessor().process(config: config)
+
+        XCTAssertNil(SessionProcessor.keptVideo(in: result.sessionDirectory))
+        for url in [video, audio, log] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
+        }
+    }
+
+    func testKeptVideoKeepsItsFileType() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-keepext-\(UUID().uuidString)")
+        let session = dir.appendingPathComponent("2026-12-07_16-12-05")
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let video = dir.appendingPathComponent("capture.webm")
+        try Data("video".utf8).write(to: video)
+        let config = ProcessingConfig(videoURL: video, projectDirectory: dir, keepRawVideo: true)
+        try await SessionProcessor.keepRecording(config: config, sessionDirectory: session, words: [])
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: session.appendingPathComponent("ReelBrief_2026-12-07_16-12-05.webm").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: video.path))
+    }
+
+    func testKeepingFailsLoudlyWhenTheVideoCannotBeSaved() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-keepfail-\(UUID().uuidString)")
+        let session = dir.appendingPathComponent("2026-12-07_16-12-05")
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // The video is not there: neither moving nor copying can work
+        let config = ProcessingConfig(videoURL: dir.appendingPathComponent("gone.mp4"), projectDirectory: dir, keepRawVideo: true)
+        do {
+            try await SessionProcessor.keepRecording(config: config, sessionDirectory: session, words: [])
+            XCTFail("a lost video must not be reported as kept")
+        } catch {}
+    }
+
+    func testUniqueFileURLCountsUpFromTwo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-unique-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("clip.mp4")
+        XCTAssertEqual(SessionProcessor.uniqueFileURL(url), url)
+        try Data().write(to: url)
+        XCTAssertEqual(SessionProcessor.uniqueFileURL(url).lastPathComponent, "clip-2.mp4")
+        try Data().write(to: dir.appendingPathComponent("clip-2.mp4"))
+        XCTAssertEqual(SessionProcessor.uniqueFileURL(url).lastPathComponent, "clip-3.mp4")
+    }
 }

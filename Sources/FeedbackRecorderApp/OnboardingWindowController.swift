@@ -1051,11 +1051,12 @@ final class OnboardingWindowController {
                 object: newWindow,
                 queue: .main
             ) { [weak self] _ in
+                // Synchronously (the observer runs on the main queue), so a quick reopen can't be undone by it
+                MainActor.assumeIsolated { DockPresence.closed(windowID) }
                 Task { @MainActor [weak self] in
                     self?.settings.wasInSetupBeforeQuit = false
                     UserDefaults.standard.synchronize()
                     self?.stopPolling()
-                    DockPresence.closed(windowID)
                     self?.onDidClose?()
                 }
             }

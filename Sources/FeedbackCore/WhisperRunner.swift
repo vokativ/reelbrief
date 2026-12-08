@@ -31,12 +31,16 @@ public struct WhisperRunner: Sendable {
         let outPrefix = workingDir.appendingPathComponent("whisper_out")
 
         // Silence detector keeps word times right when the recording has pauses. Optional: skipped if
-        // the file is missing or this whisper-cli is too old to know the flag.
+        // the file is missing or this whisper-cli is too old to know the flag. Never downloaded here.
         let supportsVAD = await whisperSupportsVAD(whisperPath: whisperPath)
-        if supportsVAD, !ModelDownloader.isVADModelInstalled(), vadState.claimDownloadAttempt() {
-            await ModelDownloader.ensureVADModelInstalled()
-        }
 
+        let baseArguments = transcriptionArgumentsWithoutVAD(
+            wavURL: wavURL,
+            modelURL: modelURL,
+            outPrefix: outPrefix,
+            languageCode: languageCode,
+            prompt: prompt
+        )
         let arguments = transcriptionArguments(
             wavURL: wavURL,
             modelURL: modelURL,
@@ -45,6 +49,27 @@ public struct WhisperRunner: Sendable {
             prompt: prompt,
             vadModelURL: supportsVAD ? ModelDownloader.defaultVADModelURL : nil
         )
+        let usedVAD = arguments.count > baseArguments.count
+
+        do {
+            return try await runWhisper(whisperPath: whisperPath, arguments: arguments, outPrefix: outPrefix)
+        } catch where usedVAD {
+            // A damaged silence detector file must never break transcription: try once more without it.
+            FileHandle.standardError.write(Data(
+                "[reelbrief] whisper-cli failed with the silence detector; retrying without it.\n".utf8
+            ))
+            return try await runWhisper(whisperPath: whisperPath, arguments: baseArguments, outPrefix: outPrefix)
+        }
+    }
+
+    private static func runWhisper(
+        whisperPath: String,
+        arguments: [String],
+        outPrefix: URL
+    ) async throws -> [TranscriptWord] {
+        let jsonURL = URL(fileURLWithPath: outPrefix.path + ".json")
+        // Drop output from an earlier attempt so a failed run cannot be mistaken for a good one.
+        try? FileManager.default.removeItem(at: jsonURL)
 
         let result = try await ProcessRunner.run(executablePath: whisperPath, arguments: arguments)
         guard result.exitCode == 0 else {
@@ -55,7 +80,6 @@ public struct WhisperRunner: Sendable {
             )
         }
 
-        let jsonURL = URL(fileURLWithPath: outPrefix.path + ".json")
         guard FileManager.default.fileExists(atPath: jsonURL.path) else {
             throw FeedbackError.invalidWhisperOutput("Expected JSON file not found at \(jsonURL.path)")
         }
@@ -73,6 +97,27 @@ public struct WhisperRunner: Sendable {
         languageCode: String?,
         prompt: String?,
         vadModelURL: URL?
+    ) -> [String] {
+        var arguments = transcriptionArgumentsWithoutVAD(
+            wavURL: wavURL,
+            modelURL: modelURL,
+            outPrefix: outPrefix,
+            languageCode: languageCode,
+            prompt: prompt
+        )
+        if let vadModelURL, ModelDownloader.isVADModelInstalled(at: vadModelURL) {
+            arguments += ["--vad", "-vm", vadModelURL.path]
+        }
+        return arguments
+    }
+
+    /// The `whisper-cli` arguments without the silence detector (also used for the retry).
+    static func transcriptionArgumentsWithoutVAD(
+        wavURL: URL,
+        modelURL: URL,
+        outPrefix: URL,
+        languageCode: String?,
+        prompt: String?
     ) -> [String] {
         var arguments = [
             "-m", modelURL.path,
@@ -93,9 +138,6 @@ public struct WhisperRunner: Sendable {
         if let prompt, !prompt.isEmpty {
             arguments += ["--prompt", prompt]
         }
-        if let vadModelURL, ModelDownloader.isVADModelInstalled(at: vadModelURL) {
-            arguments += ["--vad", "-vm", vadModelURL.path]
-        }
         return arguments
     }
 
@@ -115,7 +157,6 @@ public struct WhisperRunner: Sendable {
     private final class VADState: @unchecked Sendable {
         private let lock = NSLock()
         private var support: [String: Bool] = [:]
-        private var downloadAttempted = false
 
         func cachedSupport(for path: String) -> Bool? {
             lock.lock()
@@ -127,15 +168,6 @@ public struct WhisperRunner: Sendable {
             lock.lock()
             support[path] = supported
             lock.unlock()
-        }
-
-        /// True only for the first caller, so a failed download is not retried on every transcription.
-        func claimDownloadAttempt() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if downloadAttempted { return false }
-            downloadAttempted = true
-            return true
         }
     }
 

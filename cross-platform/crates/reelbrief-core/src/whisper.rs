@@ -340,33 +340,60 @@ fn run_whisper(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let out_prefix = env::temp_dir().join(format!("reelbrief-whisper-{nonce}"));
+    // Beside the input, which sits in the caller's private per-run folder, not the shared temp dir.
+    let out_prefix = wav_path.with_file_name(format!("whisper-out-{}-{nonce}", std::process::id()));
     let json_path = PathBuf::from(format!("{}.json", out_prefix.display()));
 
-    let output = Command::new(&binary)
-        .args(whisper_args(
-            wav_path,
-            &out_prefix,
-            config,
-            word_level,
-            vad_model.as_deref(),
-        ))
-        .output()?;
-    if !output.status.success() {
-        let _ = fs::remove_file(&json_path);
-        return Err(WhisperError::ExecutionFailed {
-            code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        });
+    let mut attempt = run_whisper_once(
+        &binary,
+        wav_path,
+        &out_prefix,
+        &json_path,
+        config,
+        word_level,
+        vad_model.as_deref(),
+    );
+    // A damaged silence-detector file must never break transcription: try once without it.
+    if attempt.is_err() && vad_model.is_some() {
+        eprintln!("whisper-cli failed with the silence detector; retrying without it");
+        attempt = run_whisper_once(
+            &binary, wav_path, &out_prefix, &json_path, config, word_level, None,
+        );
     }
-
-    let raw_json = fs::read_to_string(&json_path)?;
-    let _ = fs::remove_file(&json_path);
+    let raw_json = attempt?;
     let language = parse_whisper_language(&raw_json).or_else(|| {
         let requested = config.language_arg();
         (requested != "auto").then_some(requested)
     });
     Ok((parse_whisper_json(&raw_json)?, language))
+}
+
+/// One `whisper-cli` run; returns its JSON text only if it exited cleanly and the JSON is valid.
+fn run_whisper_once(
+    binary: &Path,
+    wav_path: &Path,
+    out_prefix: &Path,
+    json_path: &Path,
+    config: &WhisperConfig,
+    word_level: bool,
+    vad_model: Option<&Path>,
+) -> Result<String, WhisperError> {
+    let _ = fs::remove_file(json_path);
+    let output = Command::new(binary)
+        .args(whisper_args(wav_path, out_prefix, config, word_level, vad_model))
+        .output()?;
+    if !output.status.success() {
+        let _ = fs::remove_file(json_path);
+        return Err(WhisperError::ExecutionFailed {
+            code: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
+    }
+    let raw_json = fs::read_to_string(json_path);
+    let _ = fs::remove_file(json_path);
+    let raw_json = raw_json?;
+    parse_whisper_json(&raw_json)?;
+    Ok(raw_json)
 }
 
 /// The language whisper reports in `-oj` output (`result.language`, e.g. `en`).

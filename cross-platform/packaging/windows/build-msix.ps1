@@ -25,7 +25,7 @@ $OutPath = Join-Path $WorkspaceDir $OutputDir
 Write-Host "==> Building reelbrief-cli (release)..."
 Push-Location $WorkspaceDir
 try {
-    cargo build --release -p reelbrief-cli
+    cargo build --release --locked -p reelbrief-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
     Pop-Location

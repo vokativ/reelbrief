@@ -192,37 +192,15 @@ public final class SessionProcessor: Sendable {
         // 7. Keep or delete the raw recording
         onProgress?(.cleaningUp)
         if config.keepRawVideo {
-            // Named after the moment Record was pressed, so a copied video still says what it is
-            let keptURL = sessionDir.appendingPathComponent(Self.videoFileName(sessionId: sessionDir.lastPathComponent, ext: "mp4"))
-            let muxedURL = keptURL.deletingPathExtension().appendingPathExtension("mov")
-            if let separateAudio = config.separateAudioURL, fm.fileExists(atPath: separateAudio.path) {
-                do {
-                    // .mov holds the uncompressed microphone track without re-encoding the video
-                    try await Self.mux(videoURL: config.videoURL, audioURL: separateAudio, to: muxedURL)
-                    try? fm.removeItem(at: config.videoURL)
-                } catch {
-                    try? fm.moveItem(at: config.videoURL, to: keptURL)
-                }
-            } else {
-                do {
-                    try fm.moveItem(at: config.videoURL, to: keptURL)
-                } catch {
-                    try? fm.copyItem(at: config.videoURL, to: keptURL)
-                }
-            }
-            if config.writeSubtitles {
-                // Subtitles for players, YouTube or an AI summary of the whole video
-                let kept = [muxedURL, keptURL].first { fm.fileExists(atPath: $0.path) } ?? keptURL
-                try? SubtitleWriter.write(words: words, nextTo: kept)
-            }
+            try await Self.keepRecording(config: config, sessionDirectory: sessionDir, words: words)
         } else {
             try? fm.removeItem(at: config.videoURL)
-        }
-        if let separateAudio = config.separateAudioURL {
-            try? fm.removeItem(at: separateAudio)
-        }
-        if let logURL = config.deviceLogURL {
-            try? fm.removeItem(at: logURL)
+            if let separateAudio = config.separateAudioURL {
+                try? fm.removeItem(at: separateAudio)
+            }
+            if let logURL = config.deviceLogURL {
+                try? fm.removeItem(at: logURL)
+            }
         }
 
         return SessionResult(
@@ -279,8 +257,73 @@ public final class SessionProcessor: Sendable {
             .map { $0 }
     }
 
+    /// Puts the recording (and the microphone track, if it was recorded apart) into the brief folder.
+    /// The user's files are never dropped: the audio is only deleted once it is inside the combined video,
+    /// and the video is only reported as kept when it really is in the folder (otherwise this throws).
+    static func keepRecording(config: ProcessingConfig, sessionDirectory: URL, words: [TranscriptWord]) async throws {
+        let fm = FileManager.default
+        let sessionId = sessionDirectory.lastPathComponent
+        // Named after the moment Record was pressed, so a copied video still says what it is
+        let videoExt = config.videoURL.pathExtension.isEmpty ? "mp4" : config.videoURL.pathExtension
+        let keptURL = sessionDirectory.appendingPathComponent(videoFileName(sessionId: sessionId, ext: videoExt))
+        var finalURL = keptURL
+
+        if let separateAudio = config.separateAudioURL, fm.fileExists(atPath: separateAudio.path) {
+            // .mov holds the uncompressed microphone track without re-encoding the video
+            let muxedURL = keptURL.deletingPathExtension().appendingPathExtension("mov")
+            do {
+                try await mux(videoURL: config.videoURL, audioURL: separateAudio, to: muxedURL)
+                finalURL = muxedURL
+                try? fm.removeItem(at: config.videoURL)
+                try? fm.removeItem(at: separateAudio)
+            } catch {
+                // Could not combine them: keep both files as they are, side by side
+                try? fm.removeItem(at: muxedURL)
+                try moveOrCopy(config.videoURL, to: keptURL)
+                let audioExt = separateAudio.pathExtension.isEmpty ? "m4a" : separateAudio.pathExtension
+                let audioKept = uniqueFileURL(sessionDirectory.appendingPathComponent("ReelBrief_\(sessionId)-microphone.\(audioExt)"))
+                // If even this fails, the audio stays where it is
+                try? moveOrCopy(separateAudio, to: audioKept)
+            }
+        } else {
+            try moveOrCopy(config.videoURL, to: keptURL)
+        }
+
+        if config.writeSubtitles {
+            // Subtitles for players, YouTube or an AI summary of the whole video
+            try? SubtitleWriter.write(words: words, nextTo: finalURL)
+        }
+    }
+
+    /// Moves a file; if that fails (another disk, say), copies it and removes the original. Throws if neither works.
+    private static func moveOrCopy(_ source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        do {
+            try fm.moveItem(at: source, to: destination)
+        } catch {
+            try fm.copyItem(at: source, to: destination)
+            try? fm.removeItem(at: source)
+        }
+    }
+
+    /// `url` if nothing is there yet, otherwise `<name>-2.<ext>`, `-3`, ... the first free one.
+    public static func uniqueFileURL(_ url: URL) -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return url }
+        let folder = url.deletingLastPathComponent()
+        let stem = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension
+        var n = 2
+        while true {
+            let name = ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)"
+            let candidate = folder.appendingPathComponent(name)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            n += 1
+        }
+    }
+
     /// Combines a silent screen video with a separately recorded microphone track (phone/simulator mode).
-    static func mux(videoURL: URL, audioURL: URL, to outputURL: URL) async throws {
+    public static func mux(videoURL: URL, audioURL: URL, to outputURL: URL) async throws {
         let composition = AVMutableComposition()
         let videoAsset = AVURLAsset(url: videoURL)
         let audioAsset = AVURLAsset(url: audioURL)

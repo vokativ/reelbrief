@@ -352,7 +352,13 @@ pub fn process_session_with_progress(
     fs::create_dir_all(&screenshots_dir)?;
 
     let work_dir = env::temp_dir().join(format!("reelbrief-work-{}", unique_suffix()));
-    fs::create_dir_all(&work_dir)?;
+    // Fails if it already exists; on Unix only the owner can enter it (it holds the transcript).
+    {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&work_dir)?;
+    }
     let result = run_pipeline(
         config,
         &feedback_root,

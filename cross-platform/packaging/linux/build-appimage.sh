@@ -12,7 +12,7 @@ APPDIR="${WORKSPACE_DIR}/target/AppDir"
 UPDATE_INFO="gh-releases-zsync|vokativ|reelbrief|latest|ReelBrief-*${ARCH}.AppImage.zsync"
 
 echo "==> Building reelbrief-cli (release)..."
-(cd "${WORKSPACE_DIR}" && cargo build --release -p reelbrief-cli)
+(cd "${WORKSPACE_DIR}" && cargo build --release --locked -p reelbrief-cli)
 
 BIN_PATH="${WORKSPACE_DIR}/target/release/reelbrief-cli"
 if [[ ! -f "${BIN_PATH}" ]]; then
