@@ -35,6 +35,8 @@ chmod +x "${APPDIR}/usr/bin/reelbrief-cli"
 cp "${SCRIPT_DIR}/com.reelbrief.app.desktop" "${APPDIR}/com.reelbrief.app.desktop"
 cp "${SCRIPT_DIR}/com.reelbrief.app.desktop" "${APPDIR}/usr/share/applications/com.reelbrief.app.desktop"
 cp "${SCRIPT_DIR}/com.reelbrief.app.metainfo.xml" "${APPDIR}/usr/share/metainfo/com.reelbrief.app.metainfo.xml"
+install -Dm644 "${REPO_ROOT}/LICENSE" "${APPDIR}/usr/share/licenses/reelbrief/LICENSE"
+install -Dm644 "${REPO_ROOT}/NOTICE" "${APPDIR}/usr/share/licenses/reelbrief/NOTICE"
 
 if [[ -f "${REPO_ROOT}/Resources/AppIcon.png" ]]; then
   cp "${REPO_ROOT}/Resources/AppIcon.png" "${APPDIR}/com.reelbrief.app.png"

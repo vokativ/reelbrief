@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Turn local screen and voice recordings into written notes and before/after screenshots"
 arch=('x86_64' 'aarch64')
 url="https://github.com/vokativ/reelbrief"
-license=('MIT')
+license=('Apache-2.0')
 depends=('ffmpeg' 'gcc-libs')
 # Rust 1.88+ is needed; no version here because rustup provides an unversioned `cargo` (Arch is rolling)
 makedepends=('cargo')
@@ -47,4 +47,5 @@ package() {
   install -Dm644 "Resources/AppIcon.png" \
     "${pkgdir}/usr/share/icons/hicolor/256x256/apps/com.reelbrief.app.png"
   install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }

@@ -1,12 +1,44 @@
 #include "tray.h"
 #include "controller.h"
+#include "fonts.h"
 
 #include <QAction>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QIcon>
 #include <QPainter>
 #include <QPixmap>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QUrl>
+
+using namespace Qt::StringLiterals;
 
 namespace {
+const QString kRepoUrl = u"https://github.com/vokativ/reelbrief"_s;
+
+// Where to open a licence file (`LICENSE`, `NOTICE`) from, in this order:
+//  1. installed: <prefix>/share/licenses/reelbrief-desktop/ (CMakeLists.txt install()), next to bin/ or in a data directory
+//  2. next to the executable (the Windows folder; the files there end in .txt so they open in an editor)
+//  3. the page on GitHub, when none of those exists
+QUrl licenseFileUrl(const QString &name)
+{
+    const QString dir = QCoreApplication::applicationDirPath();
+    const QString relative = u"licenses/reelbrief-desktop/"_s + name;
+    QStringList candidates = {QDir::cleanPath(dir + u"/../share/"_s + relative)};
+    const QString shared = QStandardPaths::locate(QStandardPaths::GenericDataLocation, relative);
+    if (!shared.isEmpty())
+        candidates << shared;
+    candidates << dir + u'/' + name + u".txt"_s << dir + u'/' + name;
+    for (const QString &path : std::as_const(candidates))
+        if (QFileInfo(path).isFile())
+            return QUrl::fromLocalFile(path);
+    return QUrl(kRepoUrl + u"/blob/main/"_s + name);
+}
+
 // The tray icon is painted, not shipped: tray hosts take raw pixmaps, so there is no icon-theme
 // lookup to get wrong. Idle: a light ring with a centre dot. Recording: a solid red dot.
 QIcon trayIcon(bool recording)
@@ -43,6 +75,7 @@ Tray::Tray(Controller *controller, QObject *parent) : QObject(parent), m_control
     m_menu.addAction(tr("Copy AI Prompt"), m_controller, &Controller::copyPrompt);
     m_cancelAction = m_menu.addAction(tr("Stop Making Notes"), m_controller, &Controller::cancelNotes);
     m_menu.addSeparator();
+    m_menu.addAction(tr("About ReelBrief"), this, &Tray::showAbout);
     m_menu.addAction(tr("Quit"), m_controller, &Controller::quit);
     m_tray.setContextMenu(&m_menu);
     connect(&m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
@@ -68,4 +101,30 @@ void Tray::update()
     m_toggleAction->setText(m_controller->locked() ? tr("Stop Recording") : tr("Start Recording"));
     m_flagAction->setEnabled(recording);
     m_cancelAction->setEnabled(m_controller->processing());
+}
+
+void Tray::showAbout()
+{
+    if (!m_about) {
+        // The same fonts and Theme as the panel; the engine only exists once someone opens this.
+        loadEmbeddedFonts();
+        if (!m_engine)
+            m_engine = new QQmlEngine(this);
+        QQmlComponent component(m_engine, QUrl(u"qrc:/qt/qml/ReelBrief/AboutWindow.qml"_s));
+        QObject *obj = component.createWithInitialProperties({
+            {u"version"_s, QStringLiteral(REELBRIEF_VERSION)},
+            {u"licenseUrl"_s, licenseFileUrl(u"LICENSE"_s)},
+            {u"noticeUrl"_s, licenseFileUrl(u"NOTICE"_s)},
+            {u"repoUrl"_s, QUrl(kRepoUrl)},
+        });
+        if (!obj) {
+            qWarning("cannot create AboutWindow: %s", qPrintable(component.errorString()));
+            return;
+        }
+        obj->setParent(this);
+        m_about = qobject_cast<QQuickWindow *>(obj);
+    }
+    m_about->show();
+    m_about->raise();
+    m_about->requestActivate();
 }

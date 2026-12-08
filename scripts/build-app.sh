@@ -50,6 +50,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$APP_BINARY" "$APP_BUNDLE/Contents/MacOS/ReelBrief"
 chmod +x "$APP_BUNDLE/Contents/MacOS/ReelBrief"
 cp "$REPO_ROOT/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/NOTICE" "$APP_BUNDLE/Contents/Resources/"
 
 if [[ ! -d "$REPO_ROOT/Resources/Sounds" ]]; then
     echo "==> Generating UI sounds..."

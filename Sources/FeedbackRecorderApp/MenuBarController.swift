@@ -293,6 +293,9 @@ final class MenuBarController: NSObject {
         let setupItem = NSMenuItem(title: "How it Works & Setup...", action: #selector(handleShowOnboarding), keyEquivalent: "")
         setupItem.target = self
         quickMenu.addItem(setupItem)
+        let aboutItem = NSMenuItem(title: "About ReelBrief", action: #selector(handleShowAbout), keyEquivalent: "")
+        aboutItem.target = self
+        quickMenu.addItem(aboutItem)
         quickMenu.addItem(.separator())
         let quitItem = NSMenuItem(title: "Quit ReelBrief", action: #selector(handleQuit), keyEquivalent: "q")
         quitItem.target = self
@@ -378,6 +381,9 @@ final class MenuBarController: NSObject {
         }
         popoverModel.onShowOnboarding = { [weak self] in
             self?.showOnboarding()
+        }
+        popoverModel.onShowAbout = { [weak self] in
+            self?.showAbout()
         }
         popoverModel.onReviewLatest = { [weak self] in
             self?.popover.performClose(nil)
@@ -1512,6 +1518,48 @@ final class MenuBarController: NSObject {
 
     @objc private func handleShowOnboarding() {
         showOnboarding()
+    }
+
+    @objc private func handleShowAbout() {
+        showAbout()
+    }
+
+    /// The standard About panel, plus the licence line and links to the LICENSE and NOTICE files.
+    /// The app has no Dock icon, so it has to be brought forward first or the panel opens behind other windows.
+    private func showAbout() {
+        popover.performClose(nil)
+
+        let repoURL = URL(string: "https://github.com/vokativ/reelbrief")!
+        // Inside the built app the files sit in Contents/Resources; under `swift run` they don't, so link to GitHub instead.
+        func licenseFileURL(_ name: String) -> URL {
+            Bundle.main.url(forResource: name, withExtension: nil)
+                ?? repoURL.appendingPathComponent("blob/main/\(name)")
+        }
+
+        let credits = NSMutableAttributedString()
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.labelColor,
+        ]
+        func append(_ text: String, link: URL? = nil) {
+            var attributes = baseAttributes
+            if let link { attributes[.link] = link }
+            credits.append(NSAttributedString(string: text, attributes: attributes))
+        }
+
+        append("See ")
+        append("LICENSE", link: licenseFileURL("LICENSE"))
+        append(" and ")
+        append("NOTICE", link: licenseFileURL("NOTICE"))
+        append(".\n")
+        append("github.com/vokativ/reelbrief", link: repoURL)
+
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        credits.addAttribute(.paragraphStyle, value: centered, range: NSRange(location: 0, length: credits.length))
+
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
     @objc private func handleQuit() {

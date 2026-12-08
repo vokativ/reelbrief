@@ -1,0 +1,17 @@
+ReelBrief
+Copyright 2026 Nemanja Grujicic
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+"ReelBrief" and its icon are not licensed for use as the name or branding of
+modified versions; see Section 6 of the License.
+
+Third-party components distributed with or used by ReelBrief:
+
+- Barlow Condensed and JetBrains Mono fonts (desktop UI on Linux and Windows),
+  licensed under the SIL Open Font License 1.1.
+  Texts: cross-platform/desktop/assets/fonts/OFL-*.txt
+- Qt 6 (desktop UI on Linux and Windows) is used as a dynamically linked
+  library under the GNU LGPL v3. See https://www.qt.io/licensing/
+- ffmpeg, scrcpy, Android platform-tools (adb) and whisper.cpp are separate
+  programs that ReelBrief runs; they are installed separately and keep their
+  own licenses.

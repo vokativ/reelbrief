@@ -33,17 +33,20 @@ assets = [
     ["../../packaging/linux/com.reelbrief.app.desktop", "usr/share/applications/com.reelbrief.app.desktop", "644"],
     ["../../packaging/linux/com.reelbrief.app.metainfo.xml", "usr/share/metainfo/com.reelbrief.app.metainfo.xml", "644"],
     ["../../../Resources/AppIcon.png", "usr/share/icons/hicolor/256x256/apps/com.reelbrief.app.png", "644"],
+    ["../../../NOTICE", "usr/share/doc/reelbrief/NOTICE", "644"],
 ]
 
 [package.metadata.generate-rpm]
 name = "reelbrief"
 summary = "Turn local screen and voice recordings into notes and before/after screenshots"
-license = "MIT"
+license = "Apache-2.0"
 assets = [
     { source = "target/release/reelbrief-cli", dest = "/usr/bin/reelbrief-cli", mode = "755" },
     { source = "packaging/linux/com.reelbrief.app.desktop", dest = "/usr/share/applications/com.reelbrief.app.desktop", mode = "644" },
     { source = "packaging/linux/com.reelbrief.app.metainfo.xml", dest = "/usr/share/metainfo/com.reelbrief.app.metainfo.xml", mode = "644" },
     { source = "../Resources/AppIcon.png", dest = "/usr/share/icons/hicolor/256x256/apps/com.reelbrief.app.png", mode = "644" },
+    { source = "../LICENSE", dest = "/usr/share/licenses/reelbrief/LICENSE", mode = "644" },
+    { source = "../NOTICE", dest = "/usr/share/licenses/reelbrief/NOTICE", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]
