@@ -1,10 +1,17 @@
 #pragma once
 // Helpers for tests that drive the finished binary as a separate process.
+#include <QFile>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QString>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#ifndef Q_OS_WIN
+#include <csignal>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -77,4 +84,21 @@ inline RunResult runBinary(const QStringList &args, const QProcessEnvironment &e
     result.out = fromProcessOutput(process.readAllStandardOutput());
     result.err = fromProcessOutput(process.readAllStandardError());
     return result;
+}
+
+// True when no live process has this pid: it never was, it ended, or it is only a zombie nobody has reaped yet.
+inline bool processIsGone(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(pid)
+    return true;
+#else
+    QFile stat(u"/proc/%1/stat"_s.arg(pid));
+    if (stat.open(QIODevice::ReadOnly)) {
+        const QByteArray text = stat.readAll();
+        const qsizetype close = text.lastIndexOf(')');
+        return close >= 0 && text.mid(close + 2, 1) == "Z";
+    }
+    return ::kill(pid_t(pid), 0) != 0;
+#endif
 }

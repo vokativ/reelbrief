@@ -6,6 +6,7 @@
 #include "fonts.h"
 #include "platform.h"
 
+#include <QClipboard>
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -543,6 +544,84 @@ private slots:
         QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
         QCOMPARE(m_controller->lastRecording(), fakeRecording());
         QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok idle"_s);
+    }
+
+    void copyAiPromptCopiesTheGeneratedPromptOfTheLastBrief()
+    {
+        useFakeCli(0, /*hold*/ false);
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        // Before any brief there is only the sample.
+        m_controller->copyPrompt();
+        QVERIFY2(clipboard->text().startsWith(u"You are reviewing a ReelBrief recording"), qPrintable(clipboard->text()));
+
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        const QString generated = u"Prompt for session fake.\nSecond line."_s;
+        m_controller->copyPrompt();
+        QCOMPARE(clipboard->text(), generated);
+        QCOMPARE(m_controller->handleCommand(u"copy"_s), u"ok"_s);
+        QCOMPARE(clipboard->text(), generated);
+
+        // A newer brief gives its own prompt.
+        makeFakeRecording();
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        m_controller->copyPrompt();
+        QCOMPARE(clipboard->text(), u"Prompt for session fake-2.\nSecond line."_s);
+        // A brief that failed does not replace it.
+        useFakeCli(1, false);
+        makeFakeRecording();
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        m_controller->copyPrompt();
+        QCOMPARE(clipboard->text(), u"Prompt for session fake-2.\nSecond line."_s);
+        QVERIFY(QFileInfo::exists(fakeRecording()));
+
+        // After a restart it is still the prompt of the last finished brief, while that brief's notes exist.
+        clipboard->setText(u"something else"_s);
+        Controller restarted(m_platform.get());
+        restarted.copyPrompt();
+        QCOMPARE(clipboard->text(), u"Prompt for session fake-2.\nSecond line."_s);
+    }
+
+    void aPromptWhoseNotesAreGoneIsNotOfferedAfterARestart()
+    {
+        useFakeCli(0, false);
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+        QVERIFY(QFile::remove(m_controller->lastRecording()));
+        Controller restarted(m_platform.get());
+        restarted.copyPrompt();
+        QVERIFY(QGuiApplication::clipboard()->text().startsWith(u"You are reviewing a ReelBrief recording"));
+    }
+
+    void cancelingTheNotesKeepsTheRecordingAndGoesBackToIdle()
+    {
+        useFakeCli(0, /*hold*/ true);
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QVERIFY(m_controller->processing());
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(cliFile(u"args.txt"_s)), 10000);
+        m_controller->cancelNotes();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 15000);
+        QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok idle"_s);
+        QVERIFY(QFileInfo::exists(fakeRecording()));
+        QVERIFY(QFileInfo::exists(QFileInfo(fakeRecording()).dir().filePath(u"reelbrief-fake-recording.events.json"_s)));
+        QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
+        QCOMPARE(m_controller->lastRecording(), fakeRecording());
+        // Nothing to cancel any more; and a new recording can start.
+        m_controller->cancelNotes();
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok recording"_s);
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok stopped"_s);
     }
 
     void aMissingNotesToolKeepsTheRecordingAndSaysWhereItIs()

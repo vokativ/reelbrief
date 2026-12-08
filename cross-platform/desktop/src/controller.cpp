@@ -49,6 +49,9 @@ Controller::Controller(Platform *platform, QObject *parent)
     m_captureSystemAudio = m_settings.value(u"captureSystemAudio"_s, true).toBool();
     if (const int mode = m_settings.value(u"mode"_s, kModeBrief).toInt(); mode >= kModeBrief && mode <= kModeVideo)
         m_mode = mode;
+    // The prompt of the last brief survives a restart (as long as that brief's notes are still there).
+    if (const QString report = m_settings.value(u"lastPromptReport"_s).toString(); !report.isEmpty() && QFileInfo(report).isFile())
+        m_aiPrompt = m_settings.value(u"lastPrompt"_s).toString();
     connect(m_recorder, &Recorder::started, this, &Controller::onStarted);
     connect(m_recorder, &Recorder::finished, this, &Controller::onFinished);
     connect(m_recorder, &Recorder::failed, this, &Controller::onFailed);
@@ -299,6 +302,7 @@ void Controller::setLastRecording(const QString &path)
 
 void Controller::finishRecording()
 {
+    m_recorder->releaseRecording(); // nothing here uses the recording's name any more
     setPhase(Phase::Idle);
     if (m_quitWhenIdle)
         QGuiApplication::quit();
@@ -378,8 +382,7 @@ void Controller::startBrief(const RecordingResult &result)
     job.eventsFile = events;
     job.startEpochMs = result.startEpochMs > 0 ? result.startEpochMs : m_startEpochMs;
     job.keepVideo = m_recordedMode == kModeBriefAndVideo;
-    m_briefVideo = video;
-    m_briefEvents = events;
+    m_job = {video, events, folder, brief::sessionFolders(folder), QDateTime::currentDateTime()};
     setPhase(Phase::Processing);
     m_brief->start(job);
 }
@@ -388,24 +391,40 @@ void Controller::onBriefFinished(bool ok, const brief::Output &output)
 {
     if (m_phase != Phase::Processing)
         return;
-    const QString video = std::exchange(m_briefVideo, {});
-    const QString events = std::exchange(m_briefEvents, {});
+    const BriefJob job = std::exchange(m_job, {});
+    const QString where = QDir::toNativeSeparators(job.video);
     setNotice({}); // "still being created" from a toggle meanwhile is no longer true
-    if (!ok) {
-        setNotice(u"ReelBrief couldn't make your notes. Your video is at %1."_s.arg(QDir::toNativeSeparators(video)));
+    if (m_brief->wasCancelled()) {
+        setNotice(u"Making your notes was stopped. Your video is at %1."_s.arg(where));
+        setLastRecording(job.video);
         finishRecording();
         return;
     }
-    QFile::remove(events);
-    // The notes exist, so the recording is no longer needed. With "Brief + Video" reelbrief-cli moved it into the
-    // notes folder (copied it when that is another drive); the original goes only once the kept copy is confirmed.
-    if (m_recordedMode != kModeBriefAndVideo || (!output.videoPath.isEmpty() && QFileInfo::exists(output.videoPath))) {
-        QFile::remove(video);
-    } else if (QFileInfo::exists(video)) {
-        setNotice(u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1."_s.arg(
-            QDir::toNativeSeparators(video)));
+    // The CLI exiting with 0 is not enough: the recording goes only once the report it names is really the one
+    // this job made. Whatever else came out, the recording and its events stay and the notice says where.
+    if (!ok || !brief::reportIsFromThisJob(job.projectDir, output.reportPath, job.sessionsBefore, job.started)) {
+        setNotice(u"ReelBrief couldn't make your notes. Your video is at %1."_s.arg(where));
+        setLastRecording(job.video);
+        finishRecording();
+        return;
     }
-    setLastRecording(output.reportPath.isEmpty() ? QDir(saveFolder()).filePath(u"feedback/latest/FEEDBACK.md"_s) : output.reportPath);
+    m_aiPrompt = output.prompt;
+    m_settings.setValue(u"lastPrompt"_s, m_aiPrompt);
+    m_settings.setValue(u"lastPromptReport"_s, output.reportPath);
+    setLastRecording(output.reportPath);
+    // With "Brief + Video" reelbrief-cli moved the recording into the notes folder (copied it when that is another
+    // drive): the original goes only once that kept file is confirmed to be another, complete file.
+    if (m_recordedMode == kModeBriefAndVideo && !brief::keptVideoIsValid(output.videoPath, job.video)) {
+        setNotice(QFileInfo::exists(job.video)
+                      ? u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1."_s.arg(where)
+                      : u"Your notes are ready, but ReelBrief couldn't find the video that should be kept with them."_s);
+        finishRecording();
+        return;
+    }
+    // The notes exist, so the recording is no longer needed. Its name is still claimed by the recorder, so what
+    // is removed here is this recording's own file.
+    QFile::remove(job.events);
+    QFile::remove(job.video);
     finishRecording();
 }
 
@@ -481,7 +500,13 @@ void Controller::addFlag(bool viaKeys)
 
 void Controller::copyPrompt()
 {
-    QGuiApplication::clipboard()->setText(kSamplePrompt);
+    QGuiApplication::clipboard()->setText(m_aiPrompt.isEmpty() ? kSamplePrompt : m_aiPrompt);
+}
+
+void Controller::cancelNotes()
+{
+    if (m_phase == Phase::Processing)
+        m_brief->cancel();
 }
 
 void Controller::showPanel()
@@ -508,13 +533,15 @@ void Controller::quit()
         QGuiApplication::quit();
         return;
     }
-    // Recording: finish the file first, then leave (but never hang on a stuck recorder). Making the notes
-    // may take minutes and is worth waiting for: leaving now would lose them.
+    // Recording: finish the file first, then leave (but never hang on a stuck recorder). The notes that follow
+    // are worth waiting for, but Quit while they are being made stops them: it never waits on the notes tool.
     m_quitWhenIdle = true;
     if (m_phase == Phase::Starting || m_phase == Phase::Recording)
         stop();
+    else if (m_phase == Phase::Processing)
+        m_brief->cancel();
     QTimer::singleShot(20000, this, [this] {
-        if (m_phase != Phase::Processing)
+        if (m_phase != Phase::Processing || m_brief->wasCancelled())
             QCoreApplication::quit();
     });
 }

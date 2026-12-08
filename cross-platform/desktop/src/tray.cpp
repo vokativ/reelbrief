@@ -41,6 +41,7 @@ Tray::Tray(Controller *controller, QObject *parent) : QObject(parent), m_control
     m_toggleAction = m_menu.addAction(tr("Start Recording"), m_controller, &Controller::toggle);
     m_flagAction = m_menu.addAction(tr("Flag"), m_controller, &Controller::flagClick);
     m_menu.addAction(tr("Copy AI Prompt"), m_controller, &Controller::copyPrompt);
+    m_cancelAction = m_menu.addAction(tr("Stop Making Notes"), m_controller, &Controller::cancelNotes);
     m_menu.addSeparator();
     m_menu.addAction(tr("Quit"), m_controller, &Controller::quit);
     m_tray.setContextMenu(&m_menu);
@@ -66,4 +67,5 @@ void Tray::update()
     m_tray.setToolTip(recording ? tr("ReelBrief: recording") : tr("ReelBrief"));
     m_toggleAction->setText(m_controller->locked() ? tr("Stop Recording") : tr("Start Recording"));
     m_flagAction->setEnabled(recording);
+    m_cancelAction->setEnabled(m_controller->processing());
 }

@@ -20,4 +20,5 @@ private:
     QMenu m_menu;
     QAction *m_toggleAction;
     QAction *m_flagAction;
+    QAction *m_cancelAction;
 };

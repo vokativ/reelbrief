@@ -10,6 +10,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
 
 using namespace Qt::StringLiterals;
 
@@ -121,24 +123,55 @@ CaptureMode captureMode(const QString &captureOverride, const QString &sessionTy
     return x11 ? CaptureMode::Screen : CaptureMode::Portal;
 }
 
-QString reserveRecordingStem(const QString &dir, const QString &baseName)
+QString reserveRecordingStem(const QString &dir, const QString &baseName, const std::function<void(const QString &)> &beforeClaim)
 {
     // Every file a recording can leave behind counts as taken: a kept .mkv or a finished .mp4 keeps its name.
     static const QStringList kTaken = {u".mkv"_s, u".mkv.ts"_s, u".partial.mp4"_s, u".mp4"_s};
+    const auto taken = [&kTaken](const QString &stem) {
+        for (const QString &suffix : kTaken)
+            if (QFile::exists(stem + suffix))
+                return true;
+        return false;
+    };
     for (int n = 1; n <= 1000; ++n) {
         const QString stem = dir + u'/' + baseName + (n == 1 ? QString() : u"-%1"_s.arg(n));
-        bool taken = false;
-        for (const QString &suffix : kTaken)
-            taken = taken || QFile::exists(stem + suffix);
-        if (taken)
+        if (taken(stem))
             continue;
+        if (beforeClaim)
+            beforeClaim(stem);
         // NewOnly: creating the claim fails when anyone else already holds this name, so two instances
         // starting in the same second cannot both pass.
         QFile claim(stem + kReservationSuffix);
-        if (claim.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        if (!claim.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            continue;
+        // A recording that finished and released its claim between the look above and ours leaves files behind
+        // that we did not see: look again now that nobody else can take the name.
+        if (!taken(stem))
             return stem;
+        claim.close();
+        QFile::remove(stem + kReservationSuffix);
     }
     return {};
+}
+
+VideoProbe probeVideo(const QString &mkv)
+{
+    const QString ffprobe = QStandardPaths::findExecutable(u"ffprobe"_s);
+    if (ffprobe.isEmpty())
+        return VideoProbe::Unknown;
+    QProcess process;
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.start(ffprobe, {u"-v"_s, u"error"_s, u"-select_streams"_s, u"v:0"_s, u"-show_entries"_s,
+                            u"stream=codec_type"_s, u"-of"_s, u"csv=p=0"_s, mkv});
+    if (!process.waitForFinished(3000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        return VideoProbe::Unknown;
+    }
+    if (process.exitStatus() != QProcess::NormalExit)
+        return VideoProbe::Unknown;
+    // A file ffprobe cannot read has no picture to save.
+    return process.exitCode() == 0 && process.readAllStandardOutput().contains("video") ? VideoProbe::Video : VideoProbe::NoVideo;
 }
 
 } // namespace recorder

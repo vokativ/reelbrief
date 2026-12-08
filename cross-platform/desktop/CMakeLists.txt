@@ -179,6 +179,7 @@ if(REELBRIEF_BUILD_TESTS)
 
   # `brief`: the brief runner's pure parts (reelbrief-cli arguments, events.json, file names, finding the CLI).
   qt_add_executable(test_brief tests/brief_tests.cpp)
+  target_include_directories(test_brief PRIVATE tests)
   target_link_libraries(test_brief PRIVATE reelbrief-ui Qt6::Test)
   add_test(NAME brief COMMAND test_brief)
   set_tests_properties(brief PROPERTIES ENVIRONMENT "${TEST_ENV}")

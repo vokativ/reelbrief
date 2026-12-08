@@ -12,6 +12,8 @@
 //   <data>/recordings/reelbrief-<time>[-N].partial.mp4   the remux while it runs
 //   <data>/recordings/reelbrief-<time>[-N].mp4           the result, audio tracks titled "Microphone" / "Computer sound"
 // The .mp4 only appears (renamed from .partial.mp4, never replacing a file) after a remux that succeeded.
+// The name stays claimed after the result went out, until releaseRecording(): the notes are made from the
+// file under that name, and nobody else may be given it meanwhile.
 // While recording, an org.freedesktop.ScreenSaver inhibit keeps the idle screensaver from blanking the screen.
 class GsrRecorder : public Recorder {
     Q_OBJECT
@@ -22,6 +24,7 @@ public:
     QString unavailableReason() const override;
     void start(const RecordingOptions &options) override;
     void stop() override;
+    void releaseRecording() override;
 
 private:
     enum class State { Idle, Launching, Starting, Recording, Stopping, Remuxing };
@@ -36,6 +39,7 @@ private:
     void fail(const QString &message);
     void removeTemporaries();
     void releaseStem();
+    bool keepsCapture() const;
     QString resolveMonitor(const QString &gsr) const;
     QString startError() const;
     void inhibit();

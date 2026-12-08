@@ -12,8 +12,10 @@
 #ifndef Q_OS_WIN
 #include <cerrno>
 #include <cstring>
+#include <cstdlib>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -29,6 +31,37 @@ bool isPrivateDirectory(const QString &path)
     struct stat st;
     return ::stat(QFile::encodeName(path).constData(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid()
         && (st.st_mode & (S_IWGRP | S_IWOTH)) == 0;
+}
+
+// `folder` with every link and `..` resolved by the system, the way a bind or connect there would see it;
+// empty when it does not exist. (Qt's own cleaning of `a/link/..` is textual and can name another folder.)
+QString resolvedFolder(const QString &folder)
+{
+    char *real = ::realpath(QFile::encodeName(folder).constData(), nullptr);
+    if (!real)
+        return {};
+    const QString resolved = QFile::decodeName(real);
+    ::free(real);
+    return resolved;
+}
+
+// True when the program on the other end of the connected socket runs as this user.
+bool peerIsThisUser(QLocalSocket &socket)
+{
+    const int fd = int(socket.socketDescriptor());
+    if (fd < 0)
+        return false;
+#if defined(Q_OS_LINUX)
+    struct ucred cred;
+    socklen_t length = sizeof cred;
+    return ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &length) == 0 && cred.uid == ::geteuid();
+#elif defined(Q_OS_MACOS) || defined(Q_OS_FREEBSD)
+    uid_t uid;
+    gid_t gid;
+    return ::getpeereid(fd, &uid, &gid) == 0 && uid == ::geteuid();
+#else
+    return true;
+#endif
 }
 
 QString defaultSocketDirectory()
@@ -59,13 +92,18 @@ QString controlSocketName(QString *problem)
         path = name;
     else
         path = defaultSocketDirectory() + u'/' + name;
-    const QString folder = QFileInfo(path).absolutePath();
-    if (!isPrivateDirectory(folder)) {
+    // Check the folder the system will actually use, then use exactly that one: the endpoint returned is the
+    // resolved folder plus the file name, so what was checked is what is bound and connected to.
+    const qsizetype slash = path.lastIndexOf(u'/');
+    const QString file = path.mid(slash + 1);
+    const QString rawFolder = slash <= 0 ? u"/"_s : path.left(slash);
+    const QString folder = resolvedFolder(rawFolder);
+    if (file.isEmpty() || file == u"." || file == u".." || folder.isEmpty() || !isPrivateDirectory(folder)) {
         if (problem)
-            *problem = u"%1 is not a private folder of yours (it has to be yours, and nobody else may be able to write to it), so ReelBrief does not use it for its command socket."_s.arg(QDir::toNativeSeparators(folder));
+            *problem = u"%1 is not a private folder of yours (it has to be yours, and nobody else may be able to write to it), so ReelBrief does not use it for its command socket."_s.arg(QDir::toNativeSeparators(rawFolder));
         return {};
     }
-    return path;
+    return folder == u"/" ? u"/"_s + file : folder + u'/' + file;
 #endif
 }
 
@@ -86,6 +124,12 @@ int sendControlCommand(const QString &command, bool quietIfNotRunning)
             QTextStream(stderr) << "reelbrief-desktop is not running\n";
         return 2;
     }
+#ifndef Q_OS_WIN
+    if (!peerIsThisUser(socket)) {
+        QTextStream(stderr) << "The command socket belongs to someone else, so ReelBrief does not talk to it.\n";
+        return 1;
+    }
+#endif
     socket.write(command.toUtf8() + '\n');
     socket.flush();
     if (!socket.waitForReadyRead(5000)) {

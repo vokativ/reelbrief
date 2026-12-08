@@ -4,6 +4,7 @@
 #include "recorder.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -29,7 +30,9 @@ class RecorderTests : public QObject {
     Q_OBJECT
 
     // A stand-in `gpu-screen-recorder` first on PATH: writes a small real .mkv, then the first-frame file, and
-    // finishes on SIGINT like the real one. FAKE_GSR_GARBAGE=1 writes something ffmpeg cannot read instead.
+    // finishes on SIGINT like the real one. FAKE_GSR_GARBAGE=1 writes something ffmpeg cannot read instead;
+    // FAKE_GSR_TS=none / bad writes no first-frame file / a broken one; FAKE_GSR_DIE=1 exits at once with 1;
+    // FAKE_GSR_MARK=<file> is created when the capture is written.
     QTemporaryDir m_fake;
     QByteArray m_oldPath;
     QString m_recordings;
@@ -56,7 +59,13 @@ else
   ffmpeg -y -loglevel error -f lavfi -i testsrc=size=64x48:rate=30 -f lavfi -i sine=frequency=440 -t 0.3 \
     -c:v mpeg4 -c:a aac "$out" </dev/null || exit 1
 fi
-printf 'monotonic_microsec\trealtime_microsec\n1000\t1796685359045806\n' > "$out.ts"
+case "$FAKE_GSR_TS" in
+  none) ;;
+  bad) printf 'monotonic_microsec\trealtime_microsec\n1000\n' > "$out.ts" ;;
+  *) printf 'monotonic_microsec\trealtime_microsec\n1000\t1796685359045806\n' > "$out.ts" ;;
+esac
+if [ -n "$FAKE_GSR_MARK" ]; then echo done > "$FAKE_GSR_MARK"; fi
+if [ -n "$FAKE_GSR_DIE" ]; then exit 1; fi
 trap 'exit 0' INT TERM
 while :; do sleep 0.05; done
 )");
@@ -72,6 +81,9 @@ while :; do sleep 0.05; done
         qunsetenv("REELBRIEF_GSR_CAPTURE");
         qunsetenv("FAKE_GSR_GARBAGE");
         qunsetenv("FAKE_GSR_ARGS");
+        qunsetenv("FAKE_GSR_TS");
+        qunsetenv("FAKE_GSR_DIE");
+        qunsetenv("FAKE_GSR_MARK");
         m_recordings = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + u"/recordings"_s;
         QDir(m_recordings).removeRecursively(); // each test starts with an empty folder
         return true;
@@ -99,6 +111,9 @@ private slots:
             qputenv("PATH", m_oldPath);
         qunsetenv("FAKE_GSR_GARBAGE");
         qunsetenv("FAKE_GSR_ARGS");
+        qunsetenv("FAKE_GSR_TS");
+        qunsetenv("FAKE_GSR_DIE");
+        qunsetenv("FAKE_GSR_MARK");
         qputenv("REELBRIEF_FAKE_RECORDER", "1");
     }
     void portalCommandLine_data()
@@ -322,7 +337,8 @@ private slots:
         QVERIFY(result.filePath.endsWith(u".mp4"));
         QVERIFY(QFileInfo(result.filePath).size() > 0);
         QVERIFY(result.startEpochMs > 0);
-        // Only the finished file is left: no raw file, no partial mp4, no claim.
+        // Only the finished file is left: no raw file, no partial mp4, and no claim once the caller is done.
+        rec->releaseRecording();
         QCOMPARE(filesInRecordings(), QStringList{QFileInfo(result.filePath).fileName()});
         // X11: the screen, never the portal (gpu-screen-recorder refuses it there).
         QFile args(m_fake.path() + u"/args.txt"_s);
@@ -352,6 +368,8 @@ private slots:
         QVERIFY2(resultA.ok && resultB.ok, qPrintable(resultA.error + resultB.error));
         QVERIFY(resultA.filePath != resultB.filePath);
         QVERIFY(QFileInfo(resultA.filePath).size() > 0 && QFileInfo(resultB.filePath).size() > 0);
+        a->releaseRecording();
+        b->releaseRecording();
         QCOMPARE(filesInRecordings().size(), 2);
     }
 
@@ -379,6 +397,176 @@ private slots:
         QVERIFY(QFileInfo::exists(result.filePath));
         for (const QString &name : filesInRecordings())
             QVERIFY2(!name.endsWith(u".mp4"), qPrintable(name));
+    }
+
+    void aNameIsLookedForAgainOnceItIsClaimed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString base = u"reelbrief-20260101-000000"_s;
+        // Another recording finishes and releases its claim after our first look but before ours: the file it
+        // keeps is seen on the second look and its name is not taken.
+        const QString stem = recorder::reserveRecordingStem(dir.path(), base, [&](const QString &candidate) {
+            if (candidate.endsWith(base)) {
+                QFile kept(candidate + u".mkv"_s);
+                QVERIFY(kept.open(QIODevice::WriteOnly));
+                kept.write("kept");
+            }
+        });
+        QCOMPARE(stem, dir.path() + u"/"_s + base + u"-2"_s);
+        QVERIFY(!QFileInfo::exists(dir.path() + u"/"_s + base + recorder::kReservationSuffix)); // the failed claim is given back
+        QVERIFY(QFileInfo::exists(stem + recorder::kReservationSuffix));
+    }
+
+    void theNameStaysClaimedUntilTheCallerIsDone()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr())
+            QSKIP("needs ffmpeg and sh");
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        RecordingResult result;
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { result = r; done = true; });
+        rec->start({true, false});
+        QVERIFY(waitForFirstFrames(1));
+        QTest::qWait(150);
+        rec->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QRegularExpressionMatch name = QRegularExpression(uR"(^(reelbrief-\d{8}-\d{6})(-\d+)?\.mp4$)"_s).match(QFileInfo(result.filePath).fileName());
+        QVERIFY(name.hasMatch());
+        const QString base = name.captured(1);
+        const QString stem = result.filePath.chopped(4);
+
+        // The notes are being made from the recording; the result is handed on and later moved away or deleted
+        // (as the brief does). Another instance starting now, in the same second, must not get this name.
+        QVERIFY(QFile::remove(result.filePath));
+        const QString other = recorder::reserveRecordingStem(m_recordings, base);
+        QVERIFY(!other.isEmpty());
+        QVERIFY2(other != stem, qPrintable(other));
+        QVERIFY(QFile::remove(other + recorder::kReservationSuffix));
+
+        // Once the caller is done with it, the name is free again.
+        rec->releaseRecording();
+        QCOMPARE(recorder::reserveRecordingStem(m_recordings, base), stem);
+    }
+
+    void aMissingOrBrokenFirstFrameFileDoesNotThrowAwayPicture_data()
+    {
+        QTest::addColumn<QByteArray>("timeFile");
+        QTest::newRow("no file") << QByteArray("none");
+        QTest::newRow("broken file") << QByteArray("bad");
+    }
+
+    void aMissingOrBrokenFirstFrameFileDoesNotThrowAwayPicture()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr() || QStandardPaths::findExecutable(u"ffprobe"_s).isEmpty())
+            QSKIP("needs ffmpeg, ffprobe and sh");
+        QFETCH(QByteArray, timeFile);
+        qputenv("FAKE_GSR_TS", timeFile);
+        qputenv("FAKE_GSR_MARK", (m_fake.path() + u"/mark"_s).toLocal8Bit());
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false, started = false;
+        RecordingResult result;
+        connect(rec.get(), &Recorder::started, this, [&](qint64) { started = true; });
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { result = r; done = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_fake.path() + u"/mark"_s), 15000);
+        QTest::qWait(150);
+        QVERIFY(!started); // without the time file nobody knows the first frame
+        rec->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        // The picture was filmed: it is finished into an .mp4 (just without a start time), not deleted.
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QVERIFY(result.filePath.endsWith(u".mp4"));
+        QVERIFY(QFileInfo(result.filePath).size() > 0);
+        QCOMPARE(result.startEpochMs, qint64(0));
+        rec->releaseRecording();
+        QCOMPARE(filesInRecordings(), QStringList{QFileInfo(result.filePath).fileName()});
+    }
+
+    void aStopBeforeAnyPictureLeavesNothingBehind()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr() || QStandardPaths::findExecutable(u"ffprobe"_s).isEmpty())
+            QSKIP("needs ffmpeg, ffprobe and sh");
+        qputenv("FAKE_GSR_TS", "none");
+        qputenv("FAKE_GSR_GARBAGE", "1"); // something that is no video
+        qputenv("FAKE_GSR_MARK", (m_fake.path() + u"/mark"_s).toLocal8Bit());
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        RecordingResult result;
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { result = r; done = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_fake.path() + u"/mark"_s), 15000);
+        rec->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        QVERIFY(!result.ok && result.filePath.isEmpty() && result.error.isEmpty());
+        rec->releaseRecording();
+        QCOMPARE(filesInRecordings(), QStringList());
+    }
+
+    void aStartThatDiedAfterFilmingKeepsTheFileAndSaysWhere()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr() || QStandardPaths::findExecutable(u"ffprobe"_s).isEmpty())
+            QSKIP("needs ffmpeg, ffprobe and sh");
+        qputenv("FAKE_GSR_TS", "none");
+        qputenv("FAKE_GSR_DIE", "1");
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool done = false;
+        QString message;
+        connect(rec.get(), &Recorder::failed, this, [&](const QString &m) { message = m; done = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        rec->releaseRecording();
+        const QStringList files = filesInRecordings();
+        const QStringList mkvs = files.filter(QRegularExpression(uR"(\.mkv$)"_s));
+        QCOMPARE(mkvs.size(), 1);
+        QVERIFY2(message.contains(m_recordings + u"/"_s + mkvs.constFirst()), qPrintable(message));
+        QVERIFY2(message.contains(u"kept"), qPrintable(message));
+
+        // The same death with nothing filmed (not a video): nothing is left, and the plain start message stays.
+        QDir(m_recordings).removeRecursively();
+        qputenv("FAKE_GSR_GARBAGE", "1");
+        done = false;
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(done, 20000);
+        rec->releaseRecording();
+        QCOMPARE(filesInRecordings(), QStringList());
+        QVERIFY2(message.startsWith(u"Recording couldn't start."), qPrintable(message));
+    }
+
+    void probeVideoTellsPictureFromNoise()
+    {
+        if (QStandardPaths::findExecutable(u"ffmpeg"_s).isEmpty() || QStandardPaths::findExecutable(u"ffprobe"_s).isEmpty())
+            QSKIP("needs ffmpeg and ffprobe");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString video = dir.filePath(u"a.mkv"_s);
+        QCOMPARE(QProcess::execute(u"ffmpeg"_s, {u"-y"_s, u"-loglevel"_s, u"error"_s, u"-f"_s, u"lavfi"_s, u"-i"_s,
+                                                  u"testsrc=size=64x48:rate=30"_s, u"-t"_s, u"0.2"_s, u"-c:v"_s, u"mpeg4"_s, video}), 0);
+        QCOMPARE(recorder::probeVideo(video), recorder::VideoProbe::Video);
+        const QString noise = dir.filePath(u"b.mkv"_s);
+        QFile file(noise);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("not a video");
+        file.close();
+        QCOMPARE(recorder::probeVideo(noise), recorder::VideoProbe::NoVideo);
+        // Sound only is no picture either.
+        const QString sound = dir.filePath(u"c.mkv"_s);
+        QCOMPARE(QProcess::execute(u"ffmpeg"_s, {u"-y"_s, u"-loglevel"_s, u"error"_s, u"-f"_s, u"lavfi"_s, u"-i"_s,
+                                                  u"sine=frequency=440"_s, u"-t"_s, u"0.2"_s, u"-c:a"_s, u"aac"_s, sound}), 0);
+        QCOMPARE(recorder::probeVideo(sound), recorder::VideoProbe::NoVideo);
     }
 
     void fakeRecorderIsOnlyUsedWhenAsked()

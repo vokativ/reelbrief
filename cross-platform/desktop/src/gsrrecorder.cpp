@@ -136,6 +136,7 @@ void GsrRecorder::start(const RecordingOptions &options)
         emit failed(u"Recording is already running."_s);
         return;
     }
+    releaseStem(); // the caller forgot the last recording: its name is free now
     const QString dir = dataDir() + u"/recordings"_s;
     QDir().mkpath(dir);
     // The name is claimed on disk: another instance (or a second start in the same second) gets a different one.
@@ -193,8 +194,10 @@ void GsrRecorder::launch()
         capture.monitor = u"screen"_s; // X11: the portal is not available there
         break;
     }
-    QFile::remove(m_mkv);
-    QFile::remove(m_mkv + u".ts"_s);
+    if (m_attempts > 0) { // a retry: what the last attempt left was checked to hold no picture
+        QFile::remove(m_mkv);
+        QFile::remove(m_mkv + u".ts"_s);
+    }
     m_gsrErr.clear();
     ++m_attempts;
     m_state = State::Starting;
@@ -264,7 +267,7 @@ void GsrRecorder::onGsrFinished()
     m_escalate.stop();
     switch (m_state) {
     case State::Starting:
-        if (m_mode == recorder::CaptureMode::Monitor && m_attempts < kMaxAttempts) {
+        if (m_mode == recorder::CaptureMode::Monitor && m_attempts < kMaxAttempts && !keepsCapture()) {
             m_state = State::Launching;
             QTimer::singleShot(1000, this, [this] {
                 if (m_state == State::Launching)
@@ -301,17 +304,21 @@ void GsrRecorder::afterStop()
         // The first-frame poll may just not have run yet, so what the child wrote decides, not the poll:
         // a first-frame time means frames were captured and the footage is kept.
         const std::optional<qint64> epochMs = readFirstFrame();
-        if (!epochMs) {
-            // Stopped before the first frame: nothing worth keeping.
+        if (epochMs) {
+            m_startEpochMs = *epochMs;
+        } else if (!keepsCapture()) {
+            // Stopped before the first frame: nothing worth keeping. (A missing or broken time file alone does not
+            // say so: the encoder goes on writing without it, so a file with picture is kept and finished, just
+            // without a start time.)
             removeTemporaries();
             finish({});
             return;
         }
-        m_startEpochMs = *epochMs;
     }
     if (QFileInfo(m_mkv).size() <= 0) {
         RecordingResult result;
         result.error = u"The recording is empty."_s;
+        removeTemporaries();
         finish(result);
         return;
     }
@@ -350,6 +357,18 @@ void GsrRecorder::removeTemporaries()
     QFile::remove(m_part);
 }
 
+// Whether the .mkv holds a capture worth keeping: not empty, and not known to be without picture.
+bool GsrRecorder::keepsCapture() const
+{
+    return QFileInfo(m_mkv).size() > 0 && recorder::probeVideo(m_mkv) != recorder::VideoProbe::NoVideo;
+}
+
+void GsrRecorder::releaseRecording()
+{
+    if (m_state == State::Idle)
+        releaseStem();
+}
+
 void GsrRecorder::releaseStem()
 {
     if (m_stem.isEmpty())
@@ -360,8 +379,7 @@ void GsrRecorder::releaseStem()
 
 void GsrRecorder::finish(const RecordingResult &result)
 {
-    m_state = State::Idle;
-    releaseStem();
+    m_state = State::Idle; // the name stays claimed until releaseRecording()
     uninhibit();
     emit finished(result);
 }
@@ -370,15 +388,21 @@ void GsrRecorder::fail(const QString &message)
 {
     m_poll.stop();
     m_escalate.stop();
+    m_state = State::Idle; // before anything can call back into the state machine
     if (m_gsr.state() != QProcess::NotRunning)
         m_gsr.kill();
-    // A start that produced nothing leaves no files behind; a recording that died keeps its .mkv.
-    if (!m_startedEmitted)
+    // A recording that died keeps its .mkv. A start that produced nothing leaves no files behind, but one that
+    // did capture picture before it died is kept as well: a missing time file does not mean nothing was filmed.
+    QString text = message;
+    if (QFileInfo(m_mkv).size() > 0 && (m_startedEmitted || keepsCapture())) {
+        if (!m_startedEmitted)
+            text = u"The recording stopped unexpectedly. What was recorded so far is kept."_s;
+        text += u" It is at %1."_s.arg(QDir::toNativeSeparators(m_mkv));
+    } else if (!m_startedEmitted) {
         removeTemporaries();
-    m_state = State::Idle;
+    }
     uninhibit();
-    releaseStem();
-    emit failed(message);
+    emit failed(text);
 }
 
 void GsrRecorder::inhibit()

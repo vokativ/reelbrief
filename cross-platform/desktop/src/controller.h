@@ -1,4 +1,5 @@
 #pragma once
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QObject>
 #include <QSettings>
@@ -105,7 +106,10 @@ public slots:
     void flag();
     // A flag from a button (pill, tray): the user is not using the keys, so they stay dark.
     void flagClick();
+    // Puts the AI prompt of the last finished brief on the clipboard; the sample prompt until one exists.
     void copyPrompt();
+    // While the notes are being made: stop making them. The recording stays where it is, the notice says where.
+    void cancelNotes();
     void showPanel();
     void hidePanel();
     void togglePanel();
@@ -174,7 +178,15 @@ private:
     double m_startOffsetSec = 0;  // how long after it the clock (m_clock) started
     QList<brief::Flag> m_flagLog; // every flag of this recording, for events.json
     BriefRunner *m_brief;
-    QString m_briefVideo;         // the recording being turned into a brief
-    QString m_briefEvents;        // its events.json
+    // The brief being made: what it was made from, and what the project folder held before it began (a report
+    // counts only when its session folder is new and written after that).
+    struct BriefJob {
+        QString video;           // the recording being turned into a brief
+        QString events;          // its events.json
+        QString projectDir;
+        QStringList sessionsBefore;
+        QDateTime started;
+    } m_job;
+    QString m_aiPrompt;           // of the last finished brief; empty until there is one
     static inline Controller *s_instance = nullptr;
 };

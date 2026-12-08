@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <optional>
 
 // What to capture. The same two switches as the Mac app (captureMic / captureSystemAudio). They end up as
@@ -43,6 +44,9 @@ public:
     virtual void start(const RecordingOptions &options) = 0;
     // End the recording (also one that is still starting). Emits finished() when the file is final.
     virtual void stop() = 0;
+    // The caller is done with the last result: the notes are made, or it gave up. Until then the recording's
+    // name stays claimed, so no other recording can be given a name the last one still uses.
+    virtual void releaseRecording() {}
 
 signals:
     void started(qint64 startEpochMs);
@@ -101,6 +105,14 @@ inline const QString kReservationSuffix = QStringLiteral(".reserved");
 // Claims `<dir>/<baseName>` (or `<baseName>-2`, `-3`, ...) for one recording and returns it without extension. The
 // name is free only when none of the recording's files exist and the claim could be created exclusively.
 // The caller removes `<stem>.reserved` when it is done. Empty when no name could be claimed (unwritable directory).
-QString reserveRecordingStem(const QString &dir, const QString &baseName);
+// The files are looked for again once the claim is held (a recording that finished meanwhile keeps its name).
+// `beforeClaim` runs between the first look and the claim (tests make that gap observable).
+QString reserveRecordingStem(const QString &dir, const QString &baseName,
+                             const std::function<void(const QString &stem)> &beforeClaim = {});
+
+// Whether a captured .mkv has picture. Unknown when that could not be found out (no ffprobe, it hung): such a
+// file is kept rather than deleted.
+enum class VideoProbe { Video, NoVideo, Unknown };
+VideoProbe probeVideo(const QString &mkv);
 
 } // namespace recorder

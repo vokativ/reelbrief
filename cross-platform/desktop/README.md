@@ -46,8 +46,8 @@ Each command is one line to the running instance and one line back. The client s
 | `--flag` | `ok flags=N` (lights the key caps like the hotkey does) / `error: not recording` | 0 / 1 |
 | `--status` | `ok idle` / `ok starting` / `ok recording MM:SS flags=N` (`H:MM:SS` after an hour) / `ok saving` (finishing the file after Stop) / `ok processing` (the notes are being made) | 0 |
 | `--last` | `ok <path>`: the `FEEDBACK.md` of the last brief, the `.mp4` in the videos folder after a Video recording, or the recording itself when no brief could be made (this run only) / `error: no recording yet` | 0 / 1 |
-| `--copy` | `ok` (AI prompt to the clipboard) | 0 |
-| `--quit` | `ok` | 0 |
+| `--copy` | `ok` (the AI prompt of the last finished brief to the clipboard; the sample prompt until there is one) | 0 |
+| `--quit` | `ok`. While the notes are being made this stops the notes tool (see "After Stop") and the recording stays | 0 |
 | `--screenshot DIR` | prints the written PNG paths, one per line; no instance needed | 0 / 1 |
 | `--help`, `--version` | usage / `reelbrief-desktop 0.1.0`, no display needed | 0 |
 
@@ -56,7 +56,9 @@ Exit code 2 and `reelbrief-desktop is not running` on stderr when a command find
 Socket: `$XDG_RUNTIME_DIR/reelbrief.sock` when that folder belongs to you and isn't writable by others; otherwise
 `~/.cache/reelbrief/run/reelbrief.sock` (created 0700). On Windows the named pipe `reelbrief`.
 `REELBRIEF_SOCKET` replaces it (tests, a second instance): a bare name goes into that private folder; a path's folder must
-belong to you and not be group- or other-writable. One instance per socket (`flock` on `<socket>.lock`).
+belong to you and not be group- or other-writable. That folder is resolved once (links and `..` followed by the system, not
+by text) and checked as resolved; the same resolved path is bound and connected to. On Linux/macOS a client also checks that
+the program on the other end of the socket runs as you before sending anything. One instance per socket (`flock` on `<socket>.lock`).
 
 ### stderr contract
 
@@ -102,7 +104,13 @@ Linux (`src/gsrrecorder.*`): `gpu-screen-recorder -w portal -restore-portal-sess
 [-a default_output] -o <data>/recordings/reelbrief-<time>.mkv`. The screen share picker shows the first time only; the
 token is reused. `<file>.ts` (first frame, wall clock) tells the app that capture really began: that is when the pill
 shows and the clock starts (`--status` says `ok starting` until then). Stop sends SIGINT, then `ffmpeg -map 0 -c copy`
-remuxes to `.mp4` with the track titles and deletes the `.mkv` (it is kept if the remux fails). An
+remuxes to `.mp4` with the track titles and deletes the `.mkv` (it is kept if the remux fails). A missing or broken
+first-frame file does not throw a capture away: the encoder writes video without it, so a non-empty `.mkv` that `ffprobe`
+shows a video stream in (or cannot judge) is kept and finished without a start time; a start or retry that died after
+filming keeps its `.mkv` and the notice says where. Only a file without picture is deleted.
+A recording's name (`<data>/recordings/reelbrief-<time>[-N].reserved` claim, taken exclusively and checked again once held)
+stays claimed after the result is handed on, until the app has finished with the recording (the notes are made, or it
+gave up): a second instance never gets that name meanwhile, and the app only removes its own file. An
 `org.freedesktop.ScreenSaver` inhibit is held while recording. Quitting while recording finishes the file first.
 Without gpu-screen-recorder or ffmpeg, Record answers `Recording needs gpu-screen-recorder on this computer for now.`
 (tray notification, panel note and the `--toggle` reply); nothing fake is recorded. KMS capture
@@ -117,8 +125,8 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
 
 | Mode | What happens after a recording that finished cleanly |
 |---|---|
-| Brief | `reelbrief-cli <recording> --project <save folder> --start-epoch <first frame, Unix seconds> --events <events.json>`; the recording is deleted when the CLI exited with 0 |
-| Brief + Video | the same plus `--keep-video` (the CLI moves the recording into `<save folder>/feedback/<session>/`); the original is deleted once the kept copy is confirmed |
+| Brief | `reelbrief-cli <recording> --project <save folder> --start-epoch <first frame, Unix seconds> --events <events.json>`; the recording is deleted once the CLI exited with 0 **and** the `Report:` it printed is a `FEEDBACK.md` of this job |
+| Brief + Video | the same plus `--keep-video` (the CLI moves the recording into `<save folder>/feedback/<session>/`); the original is deleted once the printed `Video:` is a non-empty file that is not the recording itself |
 | Video | no CLI: the recording moves to `<videos folder>/ReelBrief_<yyyy-MM-dd_HH-mm-ss>.mp4` |
 
 * `events.json` (next to the recording, removed after a successful brief) holds the flags the app recorded, in the
@@ -127,9 +135,20 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
 * Folders are settings in the same ini: `saveFolder` (default `~/Documents/ReelBrief`) and `videosFolder` (default
   `~/Videos/ReelBrief`), the XDG directories of the user. There is no UI to change them yet.
 * `reelbrief-cli` is looked for next to the app binary, then on `PATH`; `REELBRIEF_CLI=<file>` is the only candidate when set.
-* Nothing is deleted unless the brief succeeded. If the CLI is missing or fails, the recording stays, the app goes back to
-  idle and says where the video is (tray notification, the panel note, and `--last`). After a failed remux (the `.mkv`
+* A report is "of this job" when it is a regular file named `FEEDBACK.md` in a session folder directly under
+  `<save folder>/feedback/` that is no link and not `latest`, that did not exist before the job started, and that was
+  written after it started. Paths in the CLI output are read with forward slashes on every platform.
+* Nothing is deleted unless the brief succeeded. If the CLI is missing, fails, exits 0 without a report of this job, or
+  is stopped, the recording and its `events.json` stay, the app goes back to idle and says where the video is (tray
+  notification, the panel note, and `--last`). After a failed remux (the `.mkv`
   is kept) no brief is made at all: without track titles nobody can tell which audio track is the microphone.
+* **Stopping the notes.** The CLI runs in its own process group (Unix). Quit while the notes are being made, or the tray
+  entry "Stop Making Notes", sends SIGTERM to the group, SIGKILL after 3 seconds, keeps the recording and its events,
+  goes back to idle and says where the video is; the app then leaves if it was asked to. On Windows the CLI is killed at
+  once. A Quit while recording saves the recording first and then makes the notes as before; a second Quit stops them.
+* **AI prompt.** The CLI's `AI Prompt:` block is kept for the last finished brief (also in the ini: `lastPrompt`, with
+  `lastPromptReport`; used after a restart while that report still exists) and is what the panel, the tray and `--copy`
+  put on the clipboard. Before any brief exists they copy the sample prompt.
 * `--last` prints the `FEEDBACK.md` of the last brief, the `.mp4` in the videos folder after a Video recording, or the
   recording itself when the brief could not be made.
 
@@ -139,9 +158,9 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
 |---|---|---|
 | `ui` | `test_ui` | The real QML windows load with the real `Theme`, `App` and `Desktop` singletons in light/dark, idle/recording, and **any Qt/QML warning fails the test**. Theme tokens equal the Mac ones. **No jumping:** the pill's window, capsule, timer box, key caps, FLAG key, badge and Stop key keep their exact geometry (and the Stop key its exact pixels) for every elapsed text from `00:00` to `99:59:59` and every flag count from 0 to 999, with key caps lit and while the key bounces; same for the panel in idle/recording and every mode. Hotkey flags light the key caps, clicks do not. The sound switches default to on, are remembered, flip by click and are locked (setting and panel) while recording; a computer that cannot record says so plainly. |
 | `control` | `test_control` | Starts the real binary, round-trips `--toggle`, `--flag`, `--status`, `--panel`, `--copy`, `--quit`, error replies and exit codes, stale-socket cleanup, and that stderr is exactly `pill-surface: window` (offscreen has no layer-shell). |
-| `brief` | `test_brief` | The brief runner's pure parts: the `reelbrief-cli` arguments (`--project`, `--start-epoch`, `--events`, `--keep-video`), the `events.json` schema, the Mac video file name, the CLI's `Report:`/`Video:` lines, where the CLI is looked for. `control` and `ui` also drive a fake CLI (the test binary itself, `tests/fake_cli.h`): Brief deletes the recording only after the CLI exited with 0, a failing or missing CLI keeps it, Brief + Video passes `--keep-video`, Video moves it into the videos folder, `--status` says `ok processing` meanwhile. |
+| `brief` | `test_brief` | The brief runner's pure parts: the `reelbrief-cli` arguments (`--project`, `--start-epoch`, `--events`, `--keep-video`), the `events.json` schema, the Mac video file name, the CLI's `Report:`/`Video:` lines and AI prompt, which report and kept video count, stopping the CLI with its children, where the CLI is looked for. `control` and `ui` also drive a fake CLI (the test binary itself, `tests/fake_cli.h`): Brief deletes the recording only after the CLI exited with 0, a failing or missing CLI keeps it, Brief + Video passes `--keep-video`, Video moves it into the videos folder, `--status` says `ok processing` meanwhile; an exit 0 with no report, with an old session's or the `latest` report, or with the recording itself as the kept video keeps the recording; Quit stops a hung CLI and its child; the recording name stays claimed while the notes are made; the copied prompt is the generated one; a socket path through `link/..` is checked where it really leads. |
 | `screenshot` | `test_screenshot` | `--screenshot` writes the six PNGs, same pill size with and without flags, orange key caps only in the flagged one, **byte-identical output on a second run**. |
-| `recorder` | `test_recorder` | The recorder's pure parts: the gpu-screen-recorder command line for all four switch combinations and for monitor mode, the ffmpeg remux arguments (track titles, handler names, default track), the first-frame file, monitor picking. No process is started. |
+| `recorder` | `test_recorder` | The recorder's pure parts: the gpu-screen-recorder command line for all four switch combinations and for monitor mode, the ffmpeg remux arguments (track titles, handler names, default track), the first-frame file, monitor picking, the claim on a recording name (checked again once held, kept until released), and, against a stand-in gpu-screen-recorder and the real ffmpeg, that picture without a time file is kept while noise is deleted. |
 | `qmllint` | `qmllint` | Zero qmllint warnings on the QML module. |
 
 Qt's own `all_qmllint` target only prints warnings; the `qmllint` test fails on them.

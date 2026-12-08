@@ -73,6 +73,30 @@ QFile::Permissions everyoneCanWrite()
         | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther;
 }
 
+// A stand-in gpu-screen-recorder in `binDir`: a real small .mkv, then the first-frame file; ends on SIGINT.
+bool writeStandInGsr(const QString &binDir)
+{
+    if (!QDir().mkpath(binDir))
+        return false;
+    QFile script(binDir + u"/gpu-screen-recorder"_s);
+    if (!script.open(QIODevice::WriteOnly))
+        return false;
+    script.write(R"(#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; fi
+  shift
+done
+ffmpeg -y -loglevel error -f lavfi -i testsrc=size=64x48:rate=30 -f lavfi -i sine=frequency=440 -t 0.3 \
+  -c:v mpeg4 -c:a aac "$out" </dev/null || exit 1
+printf 'monotonic_microsec\trealtime_microsec\n1000\t1796685359045806\n' > "$out.ts"
+trap 'exit 0' INT TERM
+while :; do sleep 0.05; done
+)");
+    script.close();
+    return QFile::setPermissions(script.fileName(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
 // A third kind of instance for the brief tests: own socket, settings, folders and a fake reelbrief-cli (the test
 // binary itself, see fake_cli.h), as if it were a user's machine: Documents and Videos folders, a temp directory
 // the fake recorder reports its recording in (the test makes the file), and a directory the fake CLI reports into.
@@ -82,6 +106,9 @@ public:
     QProcessEnvironment env;
     QProcess process;
     QString cliDir, docs, videos, tmp;
+    // Set before start(): use the real Linux recorder with a stand-in gpu-screen-recorder instead of the fake one.
+    bool standInRecorder = false;
+    QString recordings() const { return root.filePath(u"data/reelbrief-desktop/recordings"_s); }
 
     // `mode`: 0 Brief, 1 Brief + Video, 2 Video. `cli`: what REELBRIEF_CLI points at.
     bool start(int mode, const QString &cli = QCoreApplication::applicationFilePath())
@@ -113,6 +140,14 @@ public:
             env.insert(name, tmp);
         env.insert(u"REELBRIEF_CLI"_s, cli);
         env.insert(u"REELBRIEF_FAKE_CLI_DIR"_s, cliDir);
+        if (standInRecorder) {
+            if (!writeStandInGsr(root.filePath(u"bin"_s)))
+                return false;
+            env.remove(u"REELBRIEF_FAKE_RECORDER"_s);
+            env.insert(u"PATH"_s, root.filePath(u"bin"_s) + u":"_s + env.value(u"PATH"_s));
+            env.insert(u"XDG_DATA_HOME"_s, root.filePath(u"data"_s));
+            env.insert(u"XDG_SESSION_TYPE"_s, u"x11"_s);
+        }
 
         process.setProcessEnvironment(env);
         process.start(binaryPath(), {});
@@ -165,6 +200,26 @@ public:
             (void)file.open(QIODevice::WriteOnly);
         else
             file.remove();
+    }
+    // What an exit code 0 of the fake CLI means (see fake_cli.h), and a file the mode needs.
+    void setCliMode(const QString &mode, const QString &staleReport = {}) const
+    {
+        QFile file(QDir(cliDir).filePath(u"mode"_s));
+        (void)file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        file.write(mode.toUtf8());
+        file.close();
+        QFile stale(QDir(cliDir).filePath(u"stale-report"_s));
+        (void)stale.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        stale.write(staleReport.toUtf8());
+    }
+    QString events() const { return tmp + u"/reelbrief-fake-recording.events.json"_s; }
+    // Starts a recording and stops it again, then waits for the app to be idle.
+    void recordAndWaitUntilIdle()
+    {
+        QCOMPARE(run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
+        QCOMPARE(run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(cliRan(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(status(), u"ok idle"_s, 10000);
     }
     bool cliRan() const { return QFileInfo::exists(QDir(cliDir).filePath(u"args.txt"_s)); }
     QStringList cliArgs() const
@@ -588,6 +643,162 @@ private slots:
         QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording());
     }
 
+    void aZeroExitWithoutAReportKeepsTheRecording()
+    {
+        BriefApp app;
+        QVERIFY(app.start(0));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        app.setCliMode(u"noreport"_s);
+        app.recordAndWaitUntilIdle();
+        // The CLI said nothing was made: the recording and its flags stay, and the app says where.
+        QVERIFY(QFileInfo::exists(app.recording()));
+        QVERIFY(QFileInfo::exists(app.events()));
+        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording());
+        QVERIFY(!QFileInfo::exists(app.docs + u"/feedback"_s) || QDir(app.docs + u"/feedback"_s).isEmpty());
+    }
+
+    void anOldReportIsNotTakenForTheNewOne_data()
+    {
+        QTest::addColumn<bool>("viaLatest");
+        QTest::newRow("an earlier session") << false;
+#ifndef Q_OS_WIN
+        QTest::newRow("the latest link") << true;
+#endif
+    }
+
+    void anOldReportIsNotTakenForTheNewOne()
+    {
+        QFETCH(bool, viaLatest);
+        BriefApp app;
+        QVERIFY(app.start(0));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        // A brief from an earlier day, which the CLI (wrongly) reports again.
+        const QString old = app.docs + u"/feedback/old/FEEDBACK.md"_s;
+        QVERIFY(QDir().mkpath(QFileInfo(old).absolutePath()));
+        QFile oldReport(old);
+        QVERIFY(oldReport.open(QIODevice::WriteOnly));
+        oldReport.write("# old brief\n");
+        QVERIFY(oldReport.setFileTime(QDateTime::currentDateTime().addDays(-3), QFileDevice::FileModificationTime));
+        oldReport.close();
+        QString reported = old;
+        if (viaLatest) {
+            QVERIFY(QFile::link(app.docs + u"/feedback/old"_s, app.docs + u"/feedback/latest"_s));
+            reported = app.docs + u"/feedback/latest/FEEDBACK.md"_s;
+        }
+        app.setCliMode(u"stale"_s, reported);
+        app.recordAndWaitUntilIdle();
+        QVERIFY(QFileInfo::exists(app.recording()));
+        QVERIFY(QFileInfo::exists(app.events()));
+        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording()); // not the old brief
+    }
+
+    void aKeptVideoThatIsTheRecordingItselfKeepsTheRecording()
+    {
+        BriefApp app;
+        QVERIFY(app.start(1));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        app.setCliMode(u"keptsame"_s);
+        app.recordAndWaitUntilIdle();
+        // The notes exist, but nothing was kept apart from the recording: it is not deleted.
+        QVERIFY(QFileInfo::exists(app.recording()));
+        QVERIFY(QFileInfo::exists(app.events()));
+        QVERIFY(QFileInfo::exists(app.docs + u"/feedback/fake/FEEDBACK.md"_s));
+        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.docs + u"/feedback/fake/FEEDBACK.md"_s);
+    }
+
+    void quitWhileTheNotesAreBeingMadeStopsTheNotesTool()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("process groups are Unix");
+#else
+        BriefApp app;
+        QVERIFY(app.start(0));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        app.setCliMode(u"hang"_s); // ignores SIGTERM, and so does the child it starts
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
+        const auto pidOf = [&](const QString &name) {
+            QFile file(QDir(app.cliDir).filePath(name));
+            return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed().toLongLong() : 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(pidOf(u"cli.pid"_s) > 1 && pidOf(u"child.pid"_s) > 1, 10000);
+        const qint64 cli = pidOf(u"cli.pid"_s), child = pidOf(u"child.pid"_s);
+        QCOMPARE(app.status(), u"ok processing"_s);
+        QVERIFY(!processIsGone(cli) && !processIsGone(child));
+
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(app.run({u"--quit"_s}).out.trimmed(), u"ok"_s);
+        // The app does not wait for the wedged CLI: it is stopped (SIGTERM, then SIGKILL) and the app leaves.
+        QVERIFY(app.process.waitForFinished(20000));
+        QVERIFY2(timer.elapsed() < 15000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(app.process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(app.process.exitCode(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(processIsGone(cli), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(processIsGone(child), 5000);
+        // Nothing was made, so nothing is lost.
+        QVERIFY(QFileInfo::exists(app.recording()));
+        QVERIFY(QFileInfo::exists(app.events()));
+#endif
+    }
+
+    void theRecordingNameStaysClaimedWhileTheNotesAreMade()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#else
+        if (QStandardPaths::findExecutable(u"ffmpeg"_s).isEmpty() || QStandardPaths::findExecutable(u"sh"_s).isEmpty())
+            QSKIP("needs ffmpeg and sh");
+        BriefApp app;
+        app.standInRecorder = true;
+        QVERIFY(app.start(0));
+        app.setCliBehaviour(0, /*hold*/ true);
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok starting"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(app.status().startsWith(u"ok recording"), 15000);
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(app.status(), u"ok processing"_s, 20000);
+        // The notes are being made from the .mp4; its name is still the recording's own, so a second instance
+        // starting in the same second gets another one and the first cannot delete the second's file.
+        const QStringList meanwhile = QDir(app.recordings()).entryList(QDir::Files, QDir::Name);
+        QVERIFY2(meanwhile.size() == 3, qPrintable(meanwhile.join(u", "_s))); // plus its events.json
+        QVERIFY(meanwhile.filter(QRegularExpression(uR"(\.reserved$)"_s)).size() == 1);
+        QVERIFY(meanwhile.filter(QRegularExpression(uR"(\.mp4$)"_s)).size() == 1);
+
+        app.setHold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(app.status(), u"ok idle"_s, 10000);
+        // Done: the recording is deleted and its name given back.
+        QCOMPARE(QDir(app.recordings()).entryList(QDir::Files), QStringList());
+#endif
+    }
+
+    void aSymlinkFollowedByDotDotIsCheckedWhereItReallyLeads()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("Unix sockets only");
+#endif
+        // dir/link -> dir/shared/pub, so `dir/link/..` is dir/shared (everybody can write there) although the
+        // text `dir/link/..` looks like dir itself (private).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath(u"shared/pub"_s));
+        QVERIFY(QFile::setPermissions(dir.path() + u"/shared"_s, everyoneCanWrite()));
+        QVERIFY(QFile::setPermissions(dir.path() + u"/shared/pub"_s, everyoneCanWrite()));
+        QVERIFY(QFile::link(dir.path() + u"/shared/pub"_s, dir.path() + u"/link"_s));
+        const QProcessEnvironment env = isolatedEnvironment(dir.path() + u"/link/../reelbrief.sock"_s);
+
+        Instance instance(env);
+        QVERIFY(instance.saysOnStderr(u"private folder"_s));
+        QVERIFY(!QFileInfo::exists(dir.path() + u"/shared/reelbrief.sock"_s));
+        QVERIFY(!QFileInfo::exists(dir.path() + u"/reelbrief.sock"_s));
+        const RunResult r = runBinary({u"--status"_s}, env);
+        QCOMPARE(r.exitCode, 1);
+        QVERIFY2(r.err.contains(u"private folder"), qPrintable(r.err));
+    }
+
     void videoModeMovesTheRecordingIntoTheVideosFolder()
     {
         BriefApp app;
@@ -616,24 +827,8 @@ private slots:
         if (QStandardPaths::findExecutable(u"ffmpeg"_s).isEmpty() || QStandardPaths::findExecutable(u"sh"_s).isEmpty())
             QSKIP("needs ffmpeg and sh");
         QTemporaryDir dir;
-        QVERIFY(dir.isValid() && QDir(dir.path()).mkpath(u"bin"_s));
-        // A stand-in gpu-screen-recorder: a real small .mkv, then the first-frame file; ends on SIGINT.
-        QFile script(dir.path() + u"/bin/gpu-screen-recorder"_s);
-        QVERIFY(script.open(QIODevice::WriteOnly));
-        script.write(R"(#!/bin/sh
-out=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "-o" ]; then out="$2"; fi
-  shift
-done
-ffmpeg -y -loglevel error -f lavfi -i testsrc=size=64x48:rate=30 -f lavfi -i sine=frequency=440 -t 0.3 \
-  -c:v mpeg4 -c:a aac "$out" </dev/null || exit 1
-printf 'monotonic_microsec\trealtime_microsec\n1000\t1796685359045806\n' > "$out.ts"
-trap 'exit 0' INT TERM
-while :; do sleep 0.05; done
-)");
-        script.close();
-        QVERIFY(QFile::setPermissions(script.fileName(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(dir.isValid());
+        QVERIFY(writeStandInGsr(dir.path() + u"/bin"_s));
 
         const QString socket = testSocketName(dir.path());
         QProcessEnvironment env = isolatedEnvironment(socket);
