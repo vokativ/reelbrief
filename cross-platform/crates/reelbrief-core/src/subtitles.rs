@@ -61,13 +61,16 @@ pub fn srt(words: &[TranscriptWord]) -> String {
 
     let mut out = String::new();
     for (i, (start, end, text)) in cues.iter().enumerate() {
-        // never overlap the next cue
-        let end = cues.get(i + 1).map_or(*end, |next| end.min(next.0));
+        // at least 100 ms on screen, but never overlap the next cue
+        let mut end = end.max(start + 0.1);
+        if let Some(next) = cues.get(i + 1).filter(|next| next.0 > *start) {
+            end = end.min(next.0);
+        }
         out.push_str(&format!(
             "{}\n{} --> {}\n{}\n\n",
             i + 1,
             timestamp(*start),
-            timestamp(end.max(start + 0.1)),
+            timestamp(end),
             wrap(text)
         ));
     }
@@ -159,6 +162,20 @@ mod tests {
             TranscriptWord { start_sec: 1.5, end_sec: 3.0, text: "Again.".into() },
         ];
         assert!(srt(&w).contains("00:00:00,000 --> 00:00:01,500"));
+    }
+
+    #[test]
+    fn cue_under_100ms_does_not_overlap_next_cue() {
+        let w = vec![
+            TranscriptWord { start_sec: 0.0, end_sec: 0.04, text: "Hi.".into() },
+            TranscriptWord { start_sec: 0.05, end_sec: 0.20, text: "There".into() },
+        ];
+        let out = srt(&w);
+        // "start --> end" lines of each cue (fixed-width timestamps compare as text)
+        let ranges: Vec<Vec<&str>> =
+            out.lines().filter(|l| l.contains(" --> ")).map(|l| l.split(" --> ").collect()).collect();
+        assert_eq!(ranges.len(), 2);
+        assert!(ranges[0][1] <= ranges[1][0], "{out}");
     }
 
     #[test]

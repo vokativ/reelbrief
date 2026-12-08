@@ -36,6 +36,17 @@ final class SubtitleTests: XCTestCase {
         XCTAssertTrue(srt.contains("00:00:00,000 --> 00:00:01,500"))
     }
 
+    func testCueUnder100msDoesNotOverlapNextCue() {
+        let w = [TranscriptWord(startSec: 0.0, endSec: 0.04, text: "Hi."),
+                 TranscriptWord(startSec: 0.05, endSec: 0.20, text: "There")]
+        let srt = SubtitleWriter.srt(words: w)
+        // "start --> end" lines of each cue (fixed-width timestamps compare as text)
+        let ranges = srt.components(separatedBy: "\n").filter { $0.contains(" --> ") }
+            .map { $0.components(separatedBy: " --> ") }
+        XCTAssertEqual(ranges.count, 2)
+        XCTAssertLessThanOrEqual(ranges[0][1], ranges[1][0])
+    }
+
     func testWritesNextToVideoWithSameName() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

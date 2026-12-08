@@ -691,22 +691,27 @@ final class MenuBarController: NSObject {
                 SoundPlayer.shared.play(.recStart)
                 self.startTimer()
             } catch ScreenRecorderError.selectedAppNotRunning(let bundleID) {
+                // Stop the listening that began with this attempt, so a retry starts clean
+                let abandoned = self.liveAnalyzer
                 self.liveAnalyzer = nil
                 self.recordingHUD.hide()
                 _ = self.eventRecorder.stop()
                 self.hotKeys.setFlagShortcutEnabled(false)
                 self.state = .idle
+                _ = await abandoned?.finish(durationSec: 0)
                 let name = self.settings.onlyAppBundleID == bundleID ? (self.settings.onlyAppName ?? "The app you picked") : "The app you picked"
                 self.lastSummary = "\(name) isn't open"
                 if self.confirmRecordWholeScreen(appName: name) {
                     self.beginRecording(mode: mode, source: source, wholeScreenThisTime: true)
                 }
             } catch {
+                let abandoned = self.liveAnalyzer
                 self.liveAnalyzer = nil
                 self.recordingHUD.hide()
                 _ = self.eventRecorder.stop()
                 self.hotKeys.setFlagShortcutEnabled(false)
                 self.state = .idle
+                _ = await abandoned?.finish(durationSec: 0)
                 self.lastSummary = "Start failed: \(error.localizedDescription)"
                 self.notifications.notify(
                     title: "Could Not Start Recording",
@@ -992,8 +997,14 @@ final class MenuBarController: NSObject {
     private func transcribeMicrophoneForSubtitles(audioURL: URL, source: SpeechTrackSource, language: String?) async throws -> [TranscriptWord] {
         let appleCanTranscribe = await SpeechTranscription.appleSupports(languageIdentifier: language)
         let whisperPath = DependencyChecker.findExecutable("whisper-cli")
-        guard appleCanTranscribe || (whisperPath != nil && ModelDownloader.isModelInstalled()) else {
-            throw FeedbackError.speechUnavailable("This computer has no speech recognition set up for this language.")
+        if !appleCanTranscribe {
+            guard whisperPath != nil else {
+                throw FeedbackError.speechUnavailable("Whisper (whisper-cli) is not installed. Install it in ReelBrief › Setup.")
+            }
+            let modelURL = ModelDownloader.resolveModelURL()
+            guard ModelDownloader.isModelInstalled() else {
+                throw FeedbackError.missingModel(modelURL)
+            }
         }
         let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("reelbrief-subtitles-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)

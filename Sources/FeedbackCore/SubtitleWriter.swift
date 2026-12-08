@@ -37,9 +37,10 @@ public enum SubtitleWriter {
 
         var out = ""
         for (i, cue) in cues.enumerated() {
-            // never overlap the next cue
-            let end = i + 1 < cues.count ? min(cue.end, cues[i + 1].start) : cue.end
-            out += "\(i + 1)\n\(timestamp(cue.start)) --> \(timestamp(max(end, cue.start + 0.1)))\n\(wrap(cue.text))\n\n"
+            // at least 100 ms on screen, but never overlap the next cue
+            var end = max(cue.end, cue.start + 0.1)
+            if i + 1 < cues.count, cues[i + 1].start > cue.start { end = min(end, cues[i + 1].start) }
+            out += "\(i + 1)\n\(timestamp(cue.start)) --> \(timestamp(end))\n\(wrap(cue.text))\n\n"
         }
         return out
     }

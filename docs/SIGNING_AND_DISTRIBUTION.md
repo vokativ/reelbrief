@@ -37,7 +37,7 @@ Use **Apple Developer ID + Notarization** instead. Users download a `.dmg` or `.
      --sign "$SIGN_IDENTITY" \
      ~/Applications/ReelBrief.app
    ```
-   Then `release-macos.sh` builds `ReelBrief.dmg` (`hdiutil`), submits to Apple (`xcrun notarytool submit --wait`), staples the ticket (`xcrun stapler staple`), and verifies with `spctl --assess --type execute --verbose`. When `spctl` prints `accepted (source=Notarized Developer ID)`, the `.dmg` is ready to ship anywhere.
+  Then `release-macos.sh` builds `ReelBrief.dmg` (`hdiutil`), submits to Apple (`xcrun notarytool submit --wait`), staples the ticket to the `.dmg` (`xcrun stapler staple`), and checks it with `spctl -a -vv -t open --context context:primary-signature`. When `spctl` prints `accepted` and `source=Notarized Developer ID`, the `.dmg` is ready to ship anywhere. The ticket on the `.dmg` covers the app inside it, so the app itself is not stapled separately.
 
 ### Bonus: No More Permission Resets on Updates
 Ad-hoc signed builds (`--sign -`) change their code-directory hash (`cdhash`) every time you recompile. macOS TCC treats each new build as a stranger and forgets your Screen Recording and Microphone permissions.

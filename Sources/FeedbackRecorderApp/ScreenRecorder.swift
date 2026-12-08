@@ -912,6 +912,9 @@ final class ScreenRecorder {
 
         do {
             try await Self.stopCapture(active.stream)
+            if Self.forcedFailure == "stop-timeout" {
+                throw ScreenRecorderError.recordingFailed("The screen recorder did not stop in time.")
+            }
             try await active.delegate.waitForFinish(timeout: 60)
         } catch {
             // The screen recorder is slow or failed, but what was captured is still on disk. Give it a short, bounded
@@ -937,6 +940,9 @@ final class ScreenRecorder {
             throw await keepRecording(active, files: finished.files, reason: "\(what) could not be saved", videoSettled: true)
         }
         do {
+            if Self.forcedFailure == "remux" {
+                throw ScreenRecorderError.recordingFailed("The sound could not be put into the video (forced for testing).")
+            }
             let videoURL = try await AudioTrackMuxer.replaceAudio(in: outputURL, with: finished.tracks)
             // The verified new file may sit beside the original if it could not take its place; only then is the
             // original not needed (it is never removed when the replacement failed or was not verified)
@@ -951,6 +957,11 @@ final class ScreenRecorder {
         if case ScreenRecorderError.recordingFailed(let message) = error { return message }
         return error.localizedDescription
     }
+
+    /// `REELBRIEF_FORCE_FAILURE=stop-timeout` or `=remux` (for testing recovery by hand, e.g.
+    /// `open --env REELBRIEF_FORCE_FAILURE=remux ~/Applications/ReelBrief.app`): Stop fails as if the screen recorder
+    /// had not stopped in time, or as if the two sound tracks could not be put into the video.
+    private static let forcedFailure = ProcessInfo.processInfo.environment["REELBRIEF_FORCE_FAILURE"]
 
     /// Keeps the recording that could not be finished (and the sound files saved for it) where the user can find it.
     /// Only files that exist are reported. `videoSettled` says ScreenCaptureKit is done with the video file:
