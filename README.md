@@ -8,6 +8,36 @@ Hand the folder to a teammate or paste one prompt into your AI assistant. No typ
 
 ---
 
+## How It Looks
+
+### Linux (Omarchy / Hyprland)
+
+The recording pill sits at the bottom of the screen while you record: timer, the flag shortcut and a **Flag** button with a count. Its keys light up when you flag with the shortcut. The pill is kept out of the recording.
+
+<p align="center">
+  <img src="docs/screenshots/linux/pill-flagged-dark.png" width="380" alt="Recording pill: 00:05, two flags">
+  <img src="docs/screenshots/linux/pill-flagged-lit-dark.png" width="380" alt="Recording pill right after the flag shortcut: the key caps and Flag button light up">
+</p>
+
+The panel opens from the tray: pick a mode, switch the microphone and computer sound, record, and copy the AI prompt. It follows the desktop's light or dark setting.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/linux/panel-idle-dark.png" width="272" alt="Panel, dark, ready to record"></td>
+    <td><img src="docs/screenshots/linux/panel-recording-dark.png" width="272" alt="Panel, dark, recording"></td>
+    <td><img src="docs/screenshots/linux/panel-idle-light.png" width="272" alt="Panel, light, ready to record"></td>
+  </tr>
+  <tr>
+    <td align="center">Ready</td>
+    <td align="center">Recording</td>
+    <td align="center">Light theme</td>
+  </tr>
+</table>
+
+Captured from the running app with `cross-platform/desktop/tools/live-shots.sh` (it records nothing and leaves your settings alone).
+
+---
+
 ## Why Use ReelBrief
 
 - **Talk, don't type.** Point at bugs and ideas while speaking naturally.

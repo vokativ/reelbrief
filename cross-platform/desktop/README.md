@@ -192,7 +192,9 @@ Qt's own `all_qmllint` target only prints warnings; the `qmllint` test fails on 
   transparent windows are visible. Only the embedded fonts are used (the body text falls back to JetBrains Mono
   there; the real app uses the desktop's UI font), so the files are the same on every machine.
 * `tools/live-shots.sh [dir]` (Hyprland only) runs the real app with layer-shell, drives it through the socket and
-  crops only the app's own layers from `hyprctl layers` with grim.
+  crops only the app's own layers from `hyprctl layers` with grim. It uses the fake recorder, its own settings folder
+  and socket, and an empty workspace (put back afterwards), and refuses while a display is asleep. The pictures in
+  the top-level README (`docs/screenshots/linux/`) come from it.
 
 ## Layout
 
