@@ -117,7 +117,7 @@ gave up): a second instance never gets that name meanwhile, and the app only rem
 Without gpu-screen-recorder or ffmpeg, Record answers `Recording needs gpu-screen-recorder on this computer for now.`
 (tray notification, panel note and the `--toggle` reply); nothing fake is recorded. KMS capture
 (`REELBRIEF_GSR_CAPTURE=monitor`) is black when the app's parent has `no_new_privs` (sandboxes); the portal path is not.
-On one Omarchy machine with gpu-screen-recorder 6.2.0 (2026-12-08) monitor capture could not start at all: `--list-monitors` printed nothing and `-w <monitor>` failed with `display not found` / `no usable output found`, so `REELBRIEF_GSR_CAPTURE=monitor` retried three times and gave up (cause not determined; the portal path needs the share picker once, so it was not tried unattended).
+While the display is asleep (DPMS off) gpu-screen-recorder lists no monitors: `--list-monitors` prints nothing and `-w <monitor>` fails with `display not found`, so `REELBRIEF_GSR_CAPTURE=monitor` retries three times and gives up. Wake the display first (checked on gpu-screen-recorder 6.2.0, Hyprland: with it awake the monitor capture, both audio tracks and the flag timing all worked).
 Windows: no recorder yet, `Recording isn't available on Windows yet.`
 
 ### After Stop: notes and videos
