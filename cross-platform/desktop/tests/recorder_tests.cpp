@@ -620,6 +620,9 @@ private slots:
     {
         QFETCH(QString, script);
         QFETCH(recorder::VideoProbe, expected);
+#ifndef Q_OS_UNIX
+        QSKIP("the ffprobe stand-in is a shell script");
+#endif
         if (!putFakeFfprobe(script))
             QSKIP("needs sh");
         QTemporaryDir dir;
