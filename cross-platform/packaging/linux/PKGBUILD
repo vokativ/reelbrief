@@ -6,10 +6,13 @@ pkgdesc="Turn local screen and voice recordings into written notes and before/af
 arch=('x86_64' 'aarch64')
 url="https://github.com/vokativ/reelbrief"
 license=('Apache-2.0')
-depends=('ffmpeg' 'gcc-libs')
+depends=('ffmpeg' 'gcc-libs' 'qt6-base' 'qt6-declarative')
 # Rust 1.88+ is needed; no version here because rustup provides an unversioned `cargo` (Arch is rolling)
-makedepends=('cargo')
+makedepends=('cargo' 'cmake' 'qt6-shadertools')
 optdepends=(
+  'gpu-screen-recorder: screen recording in the tray app (reelbrief-desktop)'
+  'layer-shell-qt: the recording pill and panel as Wayland overlays (Hyprland, KDE, sway)'
+  'qt6-wayland: run the tray app natively on Wayland'
   'whisper-cpp: speech-to-text (whisper-cli)'
   'scrcpy: USB screen recording for Android devices'
   'android-tools: adb logcat synchronization for Android devices'
@@ -28,6 +31,11 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --release --locked -p reelbrief-cli
+
+  # The tray app (Qt Quick). Picks up layer-shell-qt at build time when it is installed.
+  cd "${srcdir}/${pkgname}-${pkgver}/cross-platform/desktop"
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
 }
 
 check() {
@@ -35,12 +43,23 @@ check() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --workspace --locked
+
+  cd "${srcdir}/${pkgname}-${pkgver}/cross-platform/desktop"
+  # Offscreen: no display is needed. Qt wants a private runtime dir.
+  export QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR="$(mktemp -d)"
+  chmod 700 "${XDG_RUNTIME_DIR}"
+  ctest --test-dir build --output-on-failure --no-tests=error
 }
 
 package() {
   cd "${srcdir}/${pkgname}-${pkgver}"
   install -Dm755 "cross-platform/target/release/reelbrief-cli" "${pkgdir}/usr/bin/reelbrief-cli"
-  install -Dm644 "cross-platform/packaging/linux/com.reelbrief.app.desktop" \
+  # The tray app (+ its licence texts); it finds reelbrief-cli next to itself or on PATH.
+  DESTDIR="${pkgdir}" cmake --install cross-platform/desktop/build
+  # The launcher starts the tray app, not the command-line tool (the other packages ship the CLI only).
+  sed -e 's|^Exec=.*|Exec=reelbrief-desktop|' -e 's|^Terminal=.*|Terminal=false|' \
+    "cross-platform/packaging/linux/com.reelbrief.app.desktop" > "${srcdir}/com.reelbrief.app.desktop"
+  install -Dm644 "${srcdir}/com.reelbrief.app.desktop" \
     "${pkgdir}/usr/share/applications/com.reelbrief.app.desktop"
   install -Dm644 "cross-platform/packaging/linux/com.reelbrief.app.metainfo.xml" \
     "${pkgdir}/usr/share/metainfo/com.reelbrief.app.metainfo.xml"

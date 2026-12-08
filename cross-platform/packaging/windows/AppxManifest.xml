@@ -30,7 +30,7 @@
   <Applications>
     <Application
       Id="ReelBrief"
-      Executable="reelbrief-cli.exe"
+      Executable="reelbrief-desktop.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="ReelBrief"

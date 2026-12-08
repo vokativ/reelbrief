@@ -2,11 +2,18 @@
 .SYNOPSIS
     Build and package ReelBrief as a Windows MSIX ready for Microsoft Partner Center.
 
+.DESCRIPTION
+    The package holds the tray app (reelbrief-desktop.exe with its Qt DLLs, from -DesktopStage) and the notes
+    tool (reelbrief-cli.exe, built here) side by side: the app looks for reelbrief-cli.exe next to itself.
+    Produce -DesktopStage with desktop\tools\stage-windows.ps1 after building the Qt app.
+
 .EXAMPLE
-    .\build-msix.ps1 -Version "0.1.0.0" -Publisher "CN=YOUR-PUBLISHER-ID"
+    .\build-msix.ps1 -DesktopStage ..\desktop\stage -Version "0.1.0.0" -Publisher "CN=YOUR-PUBLISHER-ID"
 #>
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory = $true)]
+    [string]$DesktopStage,
     [string]$Version = "0.1.0.0",
     [string]$Publisher = "",
     [string]$Arch = "x64",
@@ -14,6 +21,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not (Test-Path (Join-Path $DesktopStage "reelbrief-desktop.exe"))) {
+    throw "-DesktopStage '$DesktopStage' has no reelbrief-desktop.exe; run desktop\tools\stage-windows.ps1 first"
+}
+$DesktopStage = (Resolve-Path $DesktopStage).Path
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $WorkspaceDir = Resolve-Path (Join-Path $ScriptDir "..\..")
@@ -40,9 +52,10 @@ $BinaryPath = Join-Path $WorkspaceDir "target\release\reelbrief-cli.exe"
 if (-not (Test-Path $BinaryPath)) {
     throw "Expected release binary not found at $BinaryPath"
 }
+# The tray app and everything Qt needs (this already holds LICENSE.txt, NOTICE.txt and the Qt LGPL text) ...
+Copy-Item -Path (Join-Path $DesktopStage "*") -Destination $StageDir -Recurse -Force
+# ... and the notes tool next to it.
 Copy-Item $BinaryPath (Join-Path $StageDir "reelbrief-cli.exe")
-Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE.txt")
-Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE.txt")
 
 # Stage icon assets from Resources/AppIcon.png if custom Windows Store tiles are not present.
 $SourceIcon = Join-Path $RepoRoot "Resources\AppIcon.png"

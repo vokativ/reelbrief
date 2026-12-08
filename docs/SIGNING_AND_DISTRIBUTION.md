@@ -75,11 +75,16 @@ Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** 
 If you already have a **Microsoft Partner Center** account (for example, from Edge Extensions):
 1. **Enroll in Windows & Xbox** inside Partner Center (**$0** — Microsoft removed the individual registration fee) and reserve the app name **ReelBrief**.
 2. **Update `cross-platform/packaging/windows/AppxManifest.xml`** with your Partner Center `Publisher` CN (`CN=XXXXXXXX-XXXX-...`) and `Identity Name`.
-3. **Build the `.msix` package** on Windows:
+3. **Build the `.msix` package** on Windows (Qt 6.8 MSVC kit, Visual Studio Build Tools, Rust, Windows SDK):
    ```powershell
-   .\cross-platform\packaging\windows\build-msix.ps1
+   cd cross-platform\desktop
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREELBRIEF_BUILD_TESTS=OFF "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+   cmake --build build
+   .\tools\stage-windows.ps1 -BuildDir build -OutDir stage
+   cd ..
+   .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -Publisher "CN=XXXXXXXX-XXXX-..."
    ```
-   This compiles the release binary, stages `AppxManifest.xml` and icons, and packs `ReelBrief.msix` using `makeappx.exe`.
+   This builds the tray app (`reelbrief-desktop.exe` + Qt DLLs via `windeployqt`) and `reelbrief-cli.exe`, stages them with `AppxManifest.xml`, the tile images in `packaging\windows\Assets` and the licence texts, and packs `ReelBrief-<version>-x64.msix` using `makeappx.exe`. The release workflow (`cross-platform.yml`, `package-windows`) runs the same steps. See [WINDOWS_HANDOFF.md](WINDOWS_HANDOFF.md) for what is still unverified on a real Windows machine.
 4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run local `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps.
 5. **Submit `ReelBrief.msix`**: Microsoft reviews and **signs the MSIX automatically** — users install with one click, zero SmartScreen popups, and automatic background updates.
 6. *(Not planned)* Direct GitHub Releases `.msi`/`.exe` downloads would need an OV certificate (Azure Artifact Signing is US/Canada-only for individuals). Point Windows users to the Store listing.

@@ -1,0 +1,2 @@
+// Windows resource script: the icon of reelbrief-desktop.exe (Explorer, taskbar, Task Manager).
+IDI_ICON1 ICON "reelbrief.ico"

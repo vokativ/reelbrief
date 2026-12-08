@@ -117,6 +117,7 @@ gave up): a second instance never gets that name meanwhile, and the app only rem
 Without gpu-screen-recorder or ffmpeg, Record answers `Recording needs gpu-screen-recorder on this computer for now.`
 (tray notification, panel note and the `--toggle` reply); nothing fake is recorded. KMS capture
 (`REELBRIEF_GSR_CAPTURE=monitor`) is black when the app's parent has `no_new_privs` (sandboxes); the portal path is not.
+On one Omarchy machine with gpu-screen-recorder 6.2.0 (2026-12-08) monitor capture could not start at all: `--list-monitors` printed nothing and `-w <monitor>` failed with `display not found` / `no usable output found`, so `REELBRIEF_GSR_CAPTURE=monitor` retried three times and gave up (cause not determined; the portal path needs the share picker once, so it was not tried unattended).
 Windows: no recorder yet, `Recording isn't available on Windows yet.`
 
 ### After Stop: notes and videos
@@ -255,6 +256,6 @@ version.
 |---|---|---|
 | `linux` | `archlinux:latest` container, current Qt 6 + LayerShellQt | `bin/test` (build + all six ctest tests, offscreen), then `--screenshot`; PNGs uploaded as `screenshots-linux` |
 | `linux-qt64` | Ubuntu 24.04, Qt 6.4.2 from apt | `bin/test`; guards the Ubuntu 24.04 / Linux Mint 22 floor |
-| `windows` | `windows-latest`, MSVC + Qt 6.8 (install-qt-action), Ninja | build, ctest offscreen, `--screenshot` (`screenshots-windows`), then `windeployqt --qmldir` into a staging folder that is smoke-tested without the Qt environment and uploaded as `reelbrief-desktop-windows-x64` (the input for MSIX packaging) |
+| `windows` | `windows-latest`, MSVC + Qt 6.8 (install-qt-action), Ninja | build, ctest offscreen, `--screenshot` (`screenshots-windows`), then `tools/stage-windows.ps1` (`windeployqt --qmldir`, licence texts) into a staging folder that is smoke-tested without the Qt environment and uploaded as `reelbrief-desktop-windows-x64`. `packaging/windows/build-msix.ps1 -DesktopStage` packs the same folder into the MSIX |
 
 Both Linux jobs set `XDG_RUNTIME_DIR` (Qt warns on stderr without it, and the `control` test requires a clean stderr).
