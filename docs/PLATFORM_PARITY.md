@@ -93,7 +93,7 @@ that are already allowed fold to one line; explanations show only while somethin
 
 ## Suggested order
 
-0. **CI on every branch** — Windows + Linux tests now run on every push (`cross-platform.yml`), not only on `main`.
+0. **CI before merge** — Windows + Linux tests (`cross-platform.yml`) run on every pull request and on `main`, not only on `main`. Branches without a PR can be tested with "Run workflow".
 1. **Zero-install engine** (5.1, 5.2, 4.2, 4.4): bundle Whisper, auto-download model, read video with built-in OS APIs. Makes the CLI noob-friendly on its own.
 2. **Recorder + flags** (2.1, 2.5, 3.1): one recorder per OS that writes the video + `events.json` (flags first; Windows clicks 3.2–3.5 later as Advanced).
 3. **Tray app** (1.1–1.7, 2.2–2.4): popover, pill with Flag, hotkeys, setup, review window.

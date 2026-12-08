@@ -7,6 +7,8 @@ name: Desktop shell (Qt Quick)
 
 on:
   push:
+    # main only: other branches are tested by their pull request (or "Run workflow"), so CI runs once per push
+    branches: ["main"]
     paths:
       - "cross-platform/desktop/**"
       - ".github/workflows/desktop.yml"

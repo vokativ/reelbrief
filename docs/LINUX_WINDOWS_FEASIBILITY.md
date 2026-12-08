@@ -180,7 +180,7 @@ It can't prove how a real tray looks or handles clicks (Plasma's and GNOME's pan
 
 ### Windows readiness
 
-`.github/workflows/desktop.yml` builds and tests the same code on every push: Arch (current Qt), Ubuntu 24.04 (Qt 6.4 floor) and **Windows (MSVC, Qt 6.8)**. On Windows all four tests pass, `--screenshot` renders the same images as Linux, and `windeployqt` produces a runnable folder (artifact `reelbrief-desktop-windows-x64`) for the later MSIX package. Not yet tested on a real Windows desktop: the tray, the pill's capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) and hotkeys.
+`.github/workflows/desktop.yml` builds and tests the same code on every pull request and push to `main`: Arch (current Qt), Ubuntu 24.04 (Qt 6.4 floor) and **Windows (MSVC, Qt 6.8)**. On Windows all four tests pass, `--screenshot` renders the same images as Linux, and `windeployqt` produces a runnable folder (artifact `reelbrief-desktop-windows-x64`) for the later MSIX package. Not yet tested on a real Windows desktop: the tray, the pill's capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) and hotkeys.
 
 ## 5. Speech and install
 
