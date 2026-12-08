@@ -38,6 +38,7 @@ another tool, then turn the video into a brief. About 15 minutes the first time.
 3. **Local `whisper-cli`** (`whisper.cpp`) and a GGML model (`ggml-base.en.bin`, ~148 MB):
    - **Windows**: Download `whisper-cli.exe` (Vulkan or CPU build) from [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) and place `ggml-base.en.bin` in `%LOCALAPPDATA%\ReelBrief\models\`.
    - **Linux**: Build or install `whisper-cli` (Vulkan, OpenVINO, or CPU) and place `ggml-base.en.bin` in `~/.local/share/reelbrief/models/`.
+   - **Optional, better word timing**: also place `ggml-silero-v5.1.2.bin` (~0.9 MB, a silence detector) in the same models folder. `reelbrief-cli doctor` prints the checked download command; without it everything still works, only word times around pauses are less exact.
 
 ---
 

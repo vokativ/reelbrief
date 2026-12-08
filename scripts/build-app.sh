@@ -11,6 +11,9 @@ MODELS_DIR="$HOME/Library/Application Support/ReelBrief/models"
 MODEL_FILE="$MODELS_DIR/ggml-base.en.bin"
 LEGACY_MODEL_FILE="$HOME/Library/Application Support/FeedbackRecorder/models/ggml-base.en.bin"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
+VAD_MODEL_FILE="$MODELS_DIR/ggml-silero-v5.1.2.bin"
+VAD_MODEL_URL="https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"
+VAD_MODEL_SHA256="29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
 
 SDK_VERSION="$(xcrun --show-sdk-version 2>/dev/null || true)"
 if [[ -z "$SDK_VERSION" || "${SDK_VERSION%%.*}" -lt 26 ]]; then
@@ -126,6 +129,23 @@ else
         fi
     else
         echo "    Model already present."
+    fi
+
+    # Small silence detector (<1 MB) for accurate word timing. Optional: a failure only warns.
+    if [[ ! -s "$VAD_MODEL_FILE" ]]; then
+        echo "    Downloading the silence detector (~1 MB) from Hugging Face..."
+        TMP_VAD="${VAD_MODEL_FILE}.download"
+        rm -f "$TMP_VAD"
+        if curl -fL --retry 3 --retry-delay 2 -o "$TMP_VAD" "$VAD_MODEL_URL" \
+            && [[ "$(shasum -a 256 "$TMP_VAD" | cut -d' ' -f1)" == "$VAD_MODEL_SHA256" ]]; then
+            mv "$TMP_VAD" "$VAD_MODEL_FILE"
+            echo "    Silence detector downloaded to $VAD_MODEL_FILE"
+        else
+            rm -f "$TMP_VAD"
+            echo "    warning: could not download the silence detector; word timing may be less exact." >&2
+        fi
+    else
+        echo "    Silence detector already present."
     fi
     MODEL_SUMMARY="$MODEL_FILE"
 fi

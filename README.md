@@ -74,7 +74,7 @@ cd reelbrief
 ./scripts/build-app.sh
 ```
 
-This builds `~/Applications/ReelBrief.app`, installs the `reelbrief-process` CLI, and, on macOS 15 only, downloads the offline Whisper voice model (~148 MB).
+This builds `~/Applications/ReelBrief.app`, installs the `reelbrief-process` CLI, and, on macOS 15 only, downloads the offline Whisper voice model (~148 MB) plus a small silence detector file (<1 MB) that keeps word timing accurate.
 
 ### 3. Open & Record
 

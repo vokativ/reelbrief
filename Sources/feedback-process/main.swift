@@ -49,6 +49,7 @@ if args.contains("--doctor") {
     print("  whisper-cli (fallback):     \(status.hasWhisperCLI ? "OK" : "not installed")")
     if status.hasWhisperCLI {
         print("  Whisper model:              \(ModelDownloader.isModelInstalled() ? "OK (\(ModelDownloader.resolveModelURL().path))" : "not downloaded yet (downloads on first use)")")
+        print("  Silence detector (optional, better word timing): \(ModelDownloader.isVADModelInstalled() ? "OK (\(ModelDownloader.defaultVADModelURL.path))" : "not downloaded yet (downloads on first use)")")
     }
     print("")
     print("Mobile modes (optional):")
@@ -241,6 +242,9 @@ do {
         let target = explicitModelURL ?? ModelDownloader.defaultModelURL
         stderrPrint("[reelbrief-process] Downloading Whisper model to \(target.path)...")
         resolvedModelURL = try await ModelDownloader.ensureModelInstalled(at: target)
+    } else if needsWhisper && autoDownloadModel && !ModelDownloader.isVADModelInstalled() {
+        stderrPrint("[reelbrief-process] Downloading silence detector to \(ModelDownloader.defaultVADModelURL.path)...")
+        await ModelDownloader.ensureVADModelInstalled()
     }
 
     let eventLog = try eventsPath.map {

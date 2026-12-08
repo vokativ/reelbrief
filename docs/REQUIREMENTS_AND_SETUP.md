@@ -60,7 +60,7 @@ winget install Gyan.FFmpeg
   ```bash
   brew install whisper-cpp
   ```
-  The offline `ggml-base.en.bin` voice model (~141 MB) downloads automatically on first use. `ffmpeg` is **no longer needed** on macOS.
+  The offline `ggml-base.en.bin` voice model (~141 MB) downloads automatically on first use, along with a small silence detector file (<1 MB) that keeps word timing accurate. `ffmpeg` is **no longer needed** on macOS.
 - **Optional, advanced — “Name the buttons I click”** (More › Advanced, after turning on “Add my clicks as steps”): System Settings › Privacy & Security › Accessibility › turn on ReelBrief. Without it, clicks are still logged as time + position + app/window. ReelBrief never records keystrokes or text-field contents.
 
 ### Windows & Linux

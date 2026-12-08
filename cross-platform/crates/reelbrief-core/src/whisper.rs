@@ -1,10 +1,12 @@
 use crate::models::TranscriptWord;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::env;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -215,6 +217,49 @@ pub fn default_model_path() -> PathBuf {
     PathBuf::from("models").join("ggml-base.en.bin")
 }
 
+/// File name of the optional silence detector model that sits next to the voice model.
+pub const VAD_MODEL_FILE: &str = "ggml-silero-v5.1.2.bin";
+
+/// Where the silence detector model lives: the default models folder, whatever voice model is used.
+pub fn default_vad_model_path() -> PathBuf {
+    default_model_path().with_file_name(VAD_MODEL_FILE)
+}
+
+/// The silence detector model when it is installed (a non-empty file), else `None`.
+pub fn installed_vad_model() -> Option<PathBuf> {
+    let path = default_vad_model_path();
+    fs::metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        .then_some(path)
+}
+
+/// Whether this `whisper-cli` knows `--vad` (older builds do not). Asked once per binary; a failed
+/// check counts as "no".
+fn supports_vad(binary: &Path) -> bool {
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(Default::default);
+    if let Some(known) = CACHE.lock().ok().and_then(|c| c.get(binary).copied()) {
+        return known;
+    }
+    let supported = Command::new(binary)
+        .arg("--help")
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout).contains("--vad")
+                || String::from_utf8_lossy(&out.stderr).contains("--vad")
+        })
+        .unwrap_or(false);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(binary.to_path_buf(), supported);
+    }
+    supported
+}
+
+/// The silence detector model to pass to this `whisper-cli`: only when the model is installed and the
+/// binary supports it.
+fn vad_model_for(binary: &Path) -> Option<PathBuf> {
+    installed_vad_model().filter(|_| supports_vad(binary))
+}
+
 /// Find `whisper-cli`: an explicit path first, then the same lookup `reelbrief-cli doctor` uses.
 pub fn resolve_whisper_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
@@ -245,12 +290,14 @@ pub fn transcribe_wav(
     run_whisper(wav_path, config, false).map(|(segments, _)| segments)
 }
 
-/// The `whisper-cli` arguments (without the binary) for one run.
+/// The `whisper-cli` arguments (without the binary) for one run. `vad_model` turns on the silence
+/// detector so word times stay right around pauses; the caller passes it only when it can be used.
 pub fn whisper_args(
     wav_path: &Path,
     out_prefix: &Path,
     config: &WhisperConfig,
     word_level: bool,
+    vad_model: Option<&Path>,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-m".into(),
@@ -271,6 +318,9 @@ pub fn whisper_args(
         args.extend(["-t".into(), threads.to_string()]);
     }
     args.extend(config.backend.cli_args().into_iter().map(String::from));
+    if let Some(vad_model) = vad_model {
+        args.extend(["--vad".into(), "-vm".into(), vad_model.to_string_lossy().into()]);
+    }
     args
 }
 
@@ -284,6 +334,7 @@ fn run_whisper(
     if !config.model_path.is_file() {
         return Err(WhisperError::ModelNotFound(config.model_path.clone()));
     }
+    let vad_model = vad_model_for(&binary);
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -293,7 +344,13 @@ fn run_whisper(
     let json_path = PathBuf::from(format!("{}.json", out_prefix.display()));
 
     let output = Command::new(&binary)
-        .args(whisper_args(wav_path, &out_prefix, config, word_level))
+        .args(whisper_args(
+            wav_path,
+            &out_prefix,
+            config,
+            word_level,
+            vad_model.as_deref(),
+        ))
         .output()?;
     if !output.status.success() {
         let _ = fs::remove_file(&json_path);
@@ -491,7 +548,7 @@ mod tests {
             backend: HardwareBackend::Vulkan,
             ..WhisperConfig::default()
         };
-        let args = whisper_args(Path::new("a.wav"), Path::new("out"), &config, true);
+        let args = whisper_args(Path::new("a.wav"), Path::new("out"), &config, true, None);
         let joined = args.join(" ");
         assert!(joined.contains("-oj -ml 1 -sow -of out"));
         assert!(
@@ -507,6 +564,25 @@ mod tests {
         config.language = None;
         assert_eq!(config.language_arg(), "auto");
         assert_eq!(config.engine_name(), "whisper.cpp (ggml-small.bin)");
+    }
+
+    #[test]
+    fn whisper_args_add_the_silence_detector_only_when_given_a_model() {
+        let config = WhisperConfig {
+            model_path: PathBuf::from("/m/ggml-base.en.bin"),
+            ..WhisperConfig::default()
+        };
+        let without = whisper_args(Path::new("a.wav"), Path::new("out"), &config, true, None);
+        assert!(!without.iter().any(|a| a == "--vad" || a == "-vm"));
+
+        let vad = Path::new("/m/ggml-silero-v5.1.2.bin");
+        let with = whisper_args(Path::new("a.wav"), Path::new("out"), &config, true, Some(vad));
+        assert!(with
+            .windows(3)
+            .any(|w| w[0] == "--vad" && w[1] == "-vm" && w[2] == "/m/ggml-silero-v5.1.2.bin"));
+        // everything else is unchanged
+        let rest: Vec<_> = with.iter().take(without.len()).collect();
+        assert_eq!(rest, without.iter().collect::<Vec<_>>());
     }
 
     #[test]

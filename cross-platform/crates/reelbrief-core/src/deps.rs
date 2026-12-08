@@ -11,6 +11,12 @@ const VOICE_MODEL_LABEL: &str = "voice model";
 const VOICE_MODEL_URL: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin";
 const VOICE_MODEL_SIZE: &str = "~148 MB";
+/// Optional silence detector model (better word timing around pauses), stored next to the voice model.
+const SILENCE_DETECTOR_URL: &str =
+    "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
+/// SHA-256 of the silence detector model (885098 bytes). The download command checks it.
+const SILENCE_DETECTOR_SHA256: &str =
+    "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +78,10 @@ pub struct DependencyStatus {
     /// A usable voice model (`ggml-base.en.bin`) exists at `whisper::default_model_path()`: a
     /// complete ggml file, not an empty or half-downloaded one.
     pub has_whisper_model: bool,
+    /// The optional silence detector model exists next to the voice model. Not needed for readiness:
+    /// without it transcription still works, only word times around pauses are less exact.
+    #[serde(default)]
+    pub has_vad_model: bool,
     pub has_adb: bool,
     pub has_scrcpy: bool,
 }
@@ -301,14 +311,32 @@ impl DependencyStatus {
     /// checksum, and only then moves it into place, so an error page, a half-finished or a damaged
     /// download is never mistaken for the model (and a second download at the same time cannot clash).
     pub fn model_download_command(&self) -> String {
-        let path = whisper::default_model_path();
+        self.download_command(
+            &whisper::default_model_path(),
+            VOICE_MODEL_URL,
+            VOICE_MODEL_SHA256,
+            "voice model",
+        )
+    }
+
+    /// Same safe download for the optional silence detector model, saved next to the voice model.
+    pub fn vad_model_download_command(&self) -> String {
+        self.download_command(
+            &whisper::default_vad_model_path(),
+            SILENCE_DETECTOR_URL,
+            SILENCE_DETECTOR_SHA256,
+            "silence detector",
+        )
+    }
+
+    /// Download `url` to `path` through a temporary file, moving it into place only after its SHA-256
+    /// matches `sha`. `what` names the file in the Windows error message.
+    fn download_command(&self, path: &Path, url: &str, sha: &str, what: &str) -> String {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         if self.os == HostOs::Windows {
             format!(
-                "New-Item -ItemType Directory -Force \"{dir}\"; $part = \"{path}.\" + [guid]::NewGuid().ToString('N') + \".part\"; try {{ Invoke-WebRequest -Uri {url} -OutFile $part -ErrorAction Stop; if ((Get-FileHash -Algorithm SHA256 $part).Hash -ne '{sha}') {{ throw 'The downloaded voice model is damaged (its checksum does not match). Run this again.' }}; Move-Item -Force $part \"{path}\" }} catch {{ Remove-Item -Force $part -ErrorAction SilentlyContinue; throw }}",
+                "New-Item -ItemType Directory -Force \"{dir}\"; $part = \"{path}.\" + [guid]::NewGuid().ToString('N') + \".part\"; try {{ Invoke-WebRequest -Uri {url} -OutFile $part -ErrorAction Stop; if ((Get-FileHash -Algorithm SHA256 $part).Hash -ne '{sha}') {{ throw 'The downloaded {what} is damaged (its checksum does not match). Run this again.' }}; Move-Item -Force $part \"{path}\" }} catch {{ Remove-Item -Force $part -ErrorAction SilentlyContinue; throw }}",
                 dir = dir.display(),
-                url = VOICE_MODEL_URL,
-                sha = VOICE_MODEL_SHA256,
                 path = path.display()
             )
         } else {
@@ -321,10 +349,7 @@ impl DependencyStatus {
             format!(
                 "mkdir -p \"{dir}\" && sh -c 'part=$(mktemp \"$1.XXXXXX\") || exit 1; if curl -fL -o \"$part\" \"$2\" && echo \"$3  $part\" | $4 -c - && mv \"$part\" \"$1\"; then exit 0; fi; rm -f \"$part\"; exit 1' sh \"{path}\" {url} {sha} '{hasher}'",
                 dir = dir.display(),
-                path = path.display(),
-                url = VOICE_MODEL_URL,
-                sha = VOICE_MODEL_SHA256,
-                hasher = hasher
+                path = path.display()
             )
         }
     }
@@ -389,8 +414,12 @@ impl DependencyStatus {
             check_mark(self.has_adb)
         ));
         out.push_str(&format!(
-            "  {} scrcpy (optional: Android screen)\n\n",
+            "  {} scrcpy (optional: Android screen)\n",
             check_mark(self.has_scrcpy)
+        ));
+        out.push_str(&format!(
+            "  {} silence detector (optional: better word timing, ggml-silero-v5.1.2.bin)\n\n",
+            if self.has_vad_model { "[OK]" } else { "[--]" }
         ));
 
         out.push_str("Modes:\n");
@@ -417,6 +446,11 @@ impl DependencyStatus {
             for line in cmd.lines() {
                 out.push_str(&format!("  {line}\n"));
             }
+        }
+
+        if !self.has_vad_model {
+            out.push_str("\nOptional: download the silence detector for better word timing:\n");
+            out.push_str(&format!("  {}\n", self.vad_model_download_command()));
         }
 
         if let Some(prompt) = self.ai_install_prompt() {
@@ -501,6 +535,7 @@ pub fn check_dependencies() -> DependencyStatus {
         has_video_decoders: ffmpeg.as_deref().is_some_and(ffmpeg_reads_screen_video),
         has_whisper_cli: find_whisper_cli().is_some(),
         has_whisper_model: is_valid_model_file(&whisper::default_model_path()),
+        has_vad_model: whisper::installed_vad_model().is_some(),
         has_adb: find_tool("adb", &["adb"]).is_some(),
         has_scrcpy: find_tool("scrcpy", &["scrcpy"]).is_some(),
     }
@@ -836,6 +871,7 @@ mod tests {
             has_video_decoders: false,
             has_whisper_cli: false,
             has_whisper_model: false,
+            has_vad_model: false,
             has_adb: false,
             has_scrcpy: false,
         }
@@ -928,6 +964,7 @@ mod tests {
             has_video_decoders: true,
             has_whisper_cli: true,
             has_whisper_model: true,
+            has_vad_model: false,
             has_adb: true,
             has_scrcpy: true,
         };
@@ -949,6 +986,7 @@ mod tests {
             has_video_decoders: true,
             has_whisper_cli: true,
             has_whisper_model: false,
+            has_vad_model: false,
             has_adb: true,
             has_scrcpy: true,
         };
@@ -975,6 +1013,7 @@ mod tests {
             has_video_decoders: false,
             has_whisper_cli: true,
             has_whisper_model: true,
+            has_vad_model: false,
             has_adb: true,
             has_scrcpy: true,
         }
@@ -1166,6 +1205,59 @@ mod tests {
         assert!(linux.contains("mktemp") && linux.contains("sha256sum"));
         let mac = status_missing_all(HostOs::MacOs, PackageManager::Brew).model_download_command();
         assert!(mac.contains("shasum -a 256"));
+    }
+
+    #[test]
+    fn silence_detector_download_checks_its_checksum_and_lands_next_to_the_voice_model() {
+        for (os, pm) in [
+            (HostOs::Linux, PackageManager::Pacman),
+            (HostOs::MacOs, PackageManager::Brew),
+            (HostOs::Windows, PackageManager::Winget),
+        ] {
+            let cmd = status_missing_all(os, pm).vad_model_download_command();
+            assert!(cmd.contains(SILENCE_DETECTOR_SHA256), "{os}: {cmd}");
+            assert!(cmd.contains(SILENCE_DETECTOR_URL), "{os}");
+            assert!(cmd.contains("ggml-silero-v5.1.2.bin"), "{os}");
+            assert!(!cmd.contains(VOICE_MODEL_URL), "{os}");
+            let check = cmd
+                .find(if os == HostOs::Windows {
+                    "Get-FileHash"
+                } else {
+                    "-c -"
+                })
+                .unwrap();
+            let place = cmd
+                .find(if os == HostOs::Windows {
+                    "Move-Item"
+                } else {
+                    "mv "
+                })
+                .unwrap();
+            assert!(check < place, "{os}: check the file before moving it into place");
+        }
+        let mac =
+            status_missing_all(HostOs::MacOs, PackageManager::Brew).vad_model_download_command();
+        assert!(mac.contains("shasum -a 256"));
+    }
+
+    #[test]
+    fn missing_silence_detector_is_optional_and_never_blocks_readiness() {
+        let mut status = fedora_with_ffmpeg_free();
+        status.has_video_decoders = true;
+        status.has_vad_model = false;
+        assert!(status.is_feedback_ready());
+        assert!(status.missing_feedback_tools().is_empty());
+        assert!(status.install_command().is_none());
+
+        let report = status.format_doctor_report();
+        assert!(report.contains("[--] silence detector (optional"), "{report}");
+        assert!(report.contains("ggml-silero-v5.1.2.bin"));
+        assert!(report.contains("Everything needed for local feedback notes is ready."));
+
+        status.has_vad_model = true;
+        let report = status.format_doctor_report();
+        assert!(report.contains("[OK] silence detector"), "{report}");
+        assert!(!report.contains("Optional: download the silence detector"));
     }
 
     #[cfg(unix)]
