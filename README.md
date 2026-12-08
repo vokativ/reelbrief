@@ -97,20 +97,15 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 
 ---
 
-## Get Started (macOS)
+## Install
 
-Needs macOS 15 or later. On macOS 26+, nothing else to install.
+Ready-to-install releases are on the way:
 
-```bash
-git clone https://github.com/vokativ/reelbrief.git
-cd reelbrief
-./scripts/build-app.sh
-open ~/Applications/ReelBrief.app
-```
+- **macOS**: a signed, notarized app in [Releases](https://github.com/vokativ/reelbrief/releases).
+- **Windows**: the Microsoft Store.
+- **Linux**: packages for the major distros, aiming for their official repos.
 
-Follow the setup window. Pick your project folder as the save folder, so your AI finds the brief.
-
-Linux: build the desktop app from [`cross-platform/desktop/`](cross-platform/desktop/README.md).
+Until then, build it yourself: see **Build it yourself** under [The Details](#the-details).
 
 ---
 
@@ -182,12 +177,22 @@ Don't want to run commands? Paste this into your AI coding assistant:
 </details>
 
 <details>
-<summary><b>macOS build notes</b></summary>
+<summary><b>Build it yourself</b></summary>
 
-- macOS 15 or later; Apple Silicon recommended.
-- Building from source needs Xcode 26 (the macOS 26 SDK, for the Speech code). The app still runs on macOS 15.
-- `./scripts/build-app.sh` builds `~/Applications/ReelBrief.app` and installs the `reelbrief-process` CLI. On macOS 15 it also downloads the Whisper voice model (~148 MB) and a small silence detector (<1 MB) that keeps word timing accurate.
+**macOS** (15 or later; Apple Silicon recommended). Building needs Xcode 26 (the macOS 26 SDK, for the Speech code); the app still runs on macOS 15.
+
+```bash
+git clone https://github.com/vokativ/reelbrief.git
+cd reelbrief
+./scripts/build-app.sh
+open ~/Applications/ReelBrief.app
+```
+
+- `build-app.sh` builds `~/Applications/ReelBrief.app` and installs the `reelbrief-process` CLI. On macOS 15 it also downloads the Whisper voice model (~148 MB) and a small silence detector (<1 MB) that keeps word timing accurate.
+- Follow the setup window. Pick your project folder as the save folder, so your AI finds the brief.
 - Menu bar icon hidden behind the MacBook notch? Open `ReelBrief.app` again from Spotlight. It opens **Setup & How to Use**.
+
+**Linux and Windows**: build the desktop app from [`cross-platform/desktop/`](cross-platform/desktop/README.md). It needs Qt 6 and the Rust engine in [`cross-platform/`](cross-platform/README.md).
 
 </details>
 
