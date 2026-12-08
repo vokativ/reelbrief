@@ -134,6 +134,10 @@ endif()
 
 # --- The app --------------------------------------------------------------------------------
 qt_add_executable(reelbrief-desktop WIN32 src/main.cpp src/tray.h src/tray.cpp)
+if(WIN32)
+  # The exe's own icon (Explorer, taskbar, Task Manager); the tray icon is painted at run time.
+  target_sources(reelbrief-desktop PRIVATE assets/reelbrief.rc)
+endif()
 target_link_libraries(reelbrief-desktop PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Widgets)
 target_compile_definitions(reelbrief-desktop PRIVATE REELBRIEF_VERSION="${PROJECT_VERSION}")
 if(MSVC)

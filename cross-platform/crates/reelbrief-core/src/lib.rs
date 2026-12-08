@@ -354,6 +354,7 @@ pub fn process_session_with_progress(
     let work_dir = env::temp_dir().join(format!("reelbrief-work-{}", unique_suffix()));
     // Fails if it already exists; on Unix only the owner can enter it (it holds the transcript).
     {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

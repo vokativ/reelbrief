@@ -10,8 +10,9 @@ This is the same pipeline as the macOS app (`Sources/FeedbackCore`), built on `f
 
 ## First Try on a Windows or Linux PC (checklist)
 
-Today Windows and Linux have the **brief engine only** (no tray app or recorder yet): you record with
-another tool, then turn the video into a brief. About 15 minutes the first time.
+Linux also has the tray app with its own recorder (`desktop/`, see [its README](desktop/README.md)); Windows has the
+tray app without a recorder yet. Either way you can record with another tool and turn the video into a brief with the
+CLI, as below. About 15 minutes the first time.
 
 1. **Install Rust** (the version is pinned in `rust-toolchain.toml`; rustup fetches it):
    - Windows: `winget install Rustlang.Rustup`, plus *Visual Studio Build Tools* with “Desktop development with C++”.

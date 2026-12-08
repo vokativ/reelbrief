@@ -833,8 +833,10 @@ mod tests {
             if &bytes[pos..pos + 4] == b"data" {
                 let end = (pos + 8 + size).min(bytes.len());
                 return bytes[pos + 8..end]
-                    .chunks_exact(2)
-                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| i16::from_le_bytes(*c))
                     .collect();
             }
             pos += 8 + size + (size & 1);

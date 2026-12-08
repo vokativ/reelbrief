@@ -168,7 +168,8 @@ jobs:
       - name: Install (Arch) — build the PKGBUILD from this commit
         if: matrix.family == 'arch'
         run: |
-          pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg
+          # cmake + Qt: the PKGBUILD builds the tray app too (makepkg does not install makedepends without -s)
+          pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg cmake qt6-base qt6-declarative qt6-shadertools
           useradd -m builder
           mkdir -p /home/builder/pkg
           # The tarball name carries the version; its top directory is the same name

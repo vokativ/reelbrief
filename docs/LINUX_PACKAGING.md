@@ -62,6 +62,7 @@ Each job is billed rounded up to a whole minute.
 | **Total** | **≈ 140–210 min** (similar to a fixed weekly run, but tests happen when something actually changed) |
 
 ## Known gaps
+- **The tray app (`reelbrief-desktop`, Qt Quick) is packaged only in the Arch `PKGBUILD`.** The `.deb`, `.rpm` and AppImage still ship `reelbrief-cli` alone, and their launcher entry starts the CLI in a terminal. Adding the app there means a Qt 6 build step per distro (Ubuntu 24.04 / Mint 22 ship Qt 6.4, the floor `desktop.yml` already tests) and `Depends: qt6 runtime` lines.
 - **openSUSE:** the `.rpm` requires the files `/usr/bin/ffmpeg` and `/usr/bin/ffprobe` rather than a package name, so dnf and zypper each find whichever ffmpeg package the distro or RPM Fusion provides.
 - **AUR:** `PKGBUILD` uses `sha256sums=('SKIP')` and the `stable` toolchain; set real checksums and the pinned toolchain at the first tagged release, then publish to the AUR.
 - **APT/DNF repositories** for automatic updates (e.g. a GitHub Pages–hosted repo or Cloudsmith/packagecloud) are not set up yet — today users download packages from Releases.
