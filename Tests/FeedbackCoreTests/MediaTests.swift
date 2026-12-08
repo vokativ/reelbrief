@@ -46,6 +46,8 @@ final class MediaTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(5))
                 }
                 XCTAssertTrue(audioInput.append(try makeToneBuffer(frequency: 440, sampleRate: 44_100, firstFrame: i * 4_410, frames: 4_410)))
+                // Finished as soon as its sound ends: an open input with no more data makes the writer hold the video back
+                if i == 9 { audioInput.markAsFinished() }
             }
             while !input.isReadyForMoreMediaData {
                 try await Task.sleep(for: .milliseconds(5))
@@ -72,7 +74,7 @@ final class MediaTests: XCTestCase {
             adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
         }
         input.markAsFinished()
-        audioInput?.markAsFinished()
+        if let audioInput, seconds * Int(fps) < 10 { audioInput.markAsFinished() }
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed, writer.error?.localizedDescription ?? "")
     }
