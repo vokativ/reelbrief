@@ -7,7 +7,8 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/vokativ/reelbrief"
 license=('MIT')
 depends=('ffmpeg' 'gcc-libs')
-makedepends=('cargo>=1.88')
+# Rust 1.88+ is needed; no version here because rustup provides an unversioned `cargo` (Arch is rolling)
+makedepends=('cargo')
 optdepends=(
   'whisper-cpp: speech-to-text (whisper-cli)'
   'scrcpy: USB screen recording for Android devices'
