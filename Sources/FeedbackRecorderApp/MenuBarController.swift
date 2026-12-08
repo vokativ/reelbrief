@@ -101,7 +101,23 @@ final class MenuBarController: NSObject {
             if self.eventRecorder.isRunning {
                 _ = self.eventRecorder.stop()
             }
+            if let live = self.liveAnalyzer {
+                self.liveAnalyzer = nil
+                Task.detached { _ = await live.finish(durationSec: 0) }   // stop listening
+            }
             self.state = .idle
+            if let recovered = (error as? ScreenRecorderError)?.recoveredRecording {
+                // The recording stopped by itself; whatever survived is kept (never processed) and shown
+                let kept = recovered.locations
+                self.lastSummary = kept.isEmpty ? "Recording lost" : "Recording kept, not finished"
+                SoundPlayer.shared.play(.problem)
+                self.notifications.notify(
+                    title: kept.isEmpty ? "Recording Not Saved" : "Recording Saved, Not Finished",
+                    body: error.localizedDescription
+                )
+                if !kept.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(kept) }
+                return
+            }
             self.lastSummary = "Stopped: \(error.localizedDescription)"
             self.notifications.notify(
                 title: "ReelBrief Error",
@@ -754,6 +770,8 @@ final class MenuBarController: NSObject {
             var recordingStartEpoch: Double?
             var speechTracks: SpeechTrackSource = .labeledMicrophone
             var audioNotice: String?
+            // Whether this recording was meant to have a microphone track (for telling "no speech" from "no microphone")
+            var microphoneRequested = false
             let sourceLabel = source.sourceLabel
 
             do {
@@ -764,21 +782,28 @@ final class MenuBarController: NSObject {
                     deviceLogURL = output.logURL
                     deviceLogPlatform = output.logPlatform
                     recordingStartEpoch = output.recordingStartEpoch
+                    microphoneRequested = output.audioURL != nil
                 } else {
                     let result = try await self.recorder.stopRecording()
                     videoURL = result.videoURL
                     speechTracks = result.speechTracks
                     audioNotice = result.audio.missingNotice
+                    microphoneRequested = result.audio.requestedMicrophone
                 }
             } catch let error as ScreenRecorderError where error.recoveredRecording != nil {
-                // The screen was recorded but the finished file couldn't be put together; the video is kept
+                // The screen was recorded but the finished file couldn't be put together; whatever survived is kept
+                // (never processed, never deleted) and shown: the video and its separate sound files
                 if let live { Task.detached { _ = await live.finish(durationSec: 0) } }
+                let kept = error.recoveredRecording?.locations ?? []
                 self.state = .idle
-                self.lastSummary = "Recording kept, not finished"
+                self.lastSummary = kept.isEmpty ? "Recording lost" : "Recording kept, not finished"
                 SoundPlayer.shared.play(.problem)
-                self.notifications.notify(title: "Recording Saved, Not Finished", body: error.localizedDescription)
-                if let kept = error.recoveredRecording {
-                    NSWorkspace.shared.activateFileViewerSelecting([kept])
+                self.notifications.notify(
+                    title: kept.isEmpty ? "Recording Not Saved" : "Recording Saved, Not Finished",
+                    body: error.localizedDescription
+                )
+                if !kept.isEmpty {
+                    NSWorkspace.shared.activateFileViewerSelecting(kept)
                 }
                 return
             } catch {
@@ -798,7 +823,7 @@ final class MenuBarController: NSObject {
                     self.state = .processing(status: "Saving subtitles...")
                     subtitleWords = await live.finish(durationSec: 0).transcript?.words ?? []
                 }
-                var subtitleNote: String?
+                var subtitleOutcome: SubtitleOutcome = wantsSubtitles ? .noSpeech : .notRequested
                 let subtitleSource: SpeechTrackSource = separateAudioURL != nil ? .importedFile : speechTracks
                 if subtitleWords.isEmpty, wantsSubtitles {
                     // Live speech wasn't available (older macOS, or the language isn't installed yet):
@@ -809,19 +834,23 @@ final class MenuBarController: NSObject {
                         do {
                             subtitleWords = try await self.transcribeMicrophoneForSubtitles(audioURL: audioSource, source: subtitleSource, language: self.settings.speechLanguage)
                         } catch {
-                            subtitleNote = "The video was saved, but subtitles could not be written: \(error.localizedDescription)"
+                            subtitleOutcome = .failed(error.localizedDescription)
                         }
+                    } else {
+                        subtitleOutcome = .noMicrophone(requested: microphoneRequested)
                     }
                 }
-                self.saveVideoOnly(videoURL: videoURL, outputDir: videoOnlyDir, startedAt: startedAt, subtitleWords: subtitleWords)
-                if let subtitleNote {
-                    self.notifications.notify(title: "Subtitles Not Saved", body: subtitleNote)
-                }
+                let saved = self.saveVideoOnly(
+                    videoURL: videoURL, outputDir: videoOnlyDir, startedAt: startedAt,
+                    subtitleWords: subtitleWords, subtitles: subtitleOutcome
+                )
                 if let audioNotice {
                     self.notifications.notify(title: "Some Sound Is Missing", body: audioNotice)
                 }
-                if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
-                if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
+                if saved {
+                    if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
+                    if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
+                }
                 return
             }
 
@@ -989,7 +1018,42 @@ final class MenuBarController: NSObject {
         return output.words
     }
 
-    private func saveVideoOnly(videoURL: URL, outputDir: URL, startedAt: Date?, subtitleWords: [TranscriptWord] = []) {
+    /// What became of the subtitles of a Video Only recording, in words for the user.
+    private enum SubtitleOutcome {
+        case notRequested
+        case written
+        /// Nothing was said (or nothing the speech engine could make out).
+        case noSpeech
+        /// There was no microphone track to listen to; `requested` is whether it was meant to be recorded.
+        case noMicrophone(requested: Bool)
+        case failed(String)
+
+        var sentence: String? {
+            switch self {
+            case .notRequested: return nil
+            case .written: return "Subtitles saved next to it."
+            case .noSpeech: return "No speech was heard, so there are no subtitles."
+            case .noMicrophone(let requested):
+                return requested
+                    ? "No microphone sound was recorded, so there are no subtitles."
+                    : "The microphone was off, so there are no subtitles."
+            case .failed(let reason): return "Subtitles could not be written: \(reason)"
+            }
+        }
+
+        var isProblem: Bool {
+            switch self {
+            case .failed, .noMicrophone(requested: true): return true
+            default: return false
+            }
+        }
+    }
+
+    /// Saves a Video Only recording and its subtitles, and says what really happened. Returns whether the video was saved.
+    /// When it can't be saved where the user chose, it is kept in the recovery folder instead and shown.
+    private func saveVideoOnly(
+        videoURL: URL, outputDir: URL, startedAt: Date?, subtitleWords: [TranscriptWord], subtitles: SubtitleOutcome
+    ) -> Bool {
         do {
             try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
             // Same pattern as brief videos: ReelBrief_<when Record was pressed>.mp4
@@ -1005,23 +1069,36 @@ final class MenuBarController: NSObject {
                 try? FileManager.default.removeItem(at: videoURL)
             }
 
+            var outcome = subtitles
             if settings.saveSubtitles, !subtitleWords.isEmpty {
-                try? SubtitleWriter.write(words: subtitleWords, nextTo: destinationURL)
+                do {
+                    outcome = try SubtitleWriter.write(words: subtitleWords, nextTo: destinationURL) == nil ? .noSpeech : .written
+                } catch {
+                    outcome = .failed(error.localizedDescription)
+                }
             }
             settings.latestVideoURL = destinationURL
             lastSummary = "Saved: \(filename)"
             state = .idle
-            notifications.notify(
-                title: "Video Saved",
-                body: "Saved \(filename) to \(abbreviateHome(outputDir.path))."
-            )
+            var body = "Saved \(filename) to \(abbreviateHome(outputDir.path))."
+            if let sentence = outcome.sentence { body += " " + sentence }
+            notifications.notify(title: outcome.isProblem ? "Video Saved, Subtitles Missing" : "Video Saved", body: body)
+            return true
         } catch {
+            // The recording is not lost: keep it where it can be found
+            let kept = RecordingRecovery.preserve(video: videoURL, audioFiles: [], in: RecordingRecovery.defaultFolder)
             lastSummary = "Save failed: \(error.localizedDescription)"
             state = .idle
-            notifications.notify(
-                title: "Could Not Save Video",
-                body: error.localizedDescription
-            )
+            SoundPlayer.shared.play(.problem)
+            var body = "The video was not saved: \(error.localizedDescription)."
+            if let video = kept.video {
+                body += " It is kept at \(abbreviateHome(video.path))."
+                NSWorkspace.shared.activateFileViewerSelecting([video])
+            } else {
+                body += " The recording could not be kept."
+            }
+            notifications.notify(title: "Could Not Save Video", body: body)
+            return false
         }
     }
 

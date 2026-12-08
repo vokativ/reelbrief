@@ -68,8 +68,13 @@ public enum MediaReader {
         case .recordedLanes(let lanes):
             // The file must hold exactly the tracks the recorder wrote, or its order tells nothing
             guard lanes.count == names.count, let index = lanes.firstIndex(of: .microphone) else { return nil }
-            // A label that contradicts what the recorder knows means this is not the file it wrote
-            if let label = normalized[index], label != microphone { return nil }
+            // A label contradicts the recorder only when it is the title of a *different* lane (computer sound where
+            // the recorder wrote the microphone). Empty and generic names ("Core Media Audio", "SoundHandler": whatever
+            // the encoder wrote) say nothing, so the recorder's own lane order decides.
+            for (lane, label) in zip(lanes, normalized) {
+                guard let label, let named = AudioLane.allCases.first(where: { $0.title.lowercased() == label }) else { continue }
+                if named != lane { return nil }
+            }
             return index
         }
     }
@@ -419,8 +424,9 @@ public enum AudioLane: String, Sendable, Equatable, CaseIterable {
 public enum SpeechTrackSource: Sendable, Equatable {
     /// Only a track labeled `Microphone` counts. An unlabeled file has no voice track.
     case labeledMicrophone
-    /// The recorder knows what it wrote: the file's audio tracks are exactly these lanes, in this order, whatever
-    /// their labels say (a label that contradicts this still rejects the file). Without a microphone lane, nothing is transcribed.
+    /// The recorder knows what it wrote: the file's audio tracks are exactly these lanes, in this order. Missing or
+    /// generic track names don't matter; a track titled as a different lane rejects the file. Without a microphone
+    /// lane, nothing is transcribed.
     case recordedLanes([AudioLane])
     /// A file ReelBrief did not write (command-line import, phone-mode WAV): the labeled microphone,
     /// else the first track that is not computer sound.
@@ -461,6 +467,11 @@ public struct RecordedAudio: Sendable, Equatable {
         missing.filter { if case .failed = $0.outcome { return true } else { return false } }
     }
 
+    /// Whether a microphone track was asked for (it is in the recording, or it is among the missing lanes).
+    public var requestedMicrophone: Bool {
+        lanes.contains(.microphone) || missing.contains { $0.lane == .microphone }
+    }
+
     /// What to give `ProcessingConfig.speechTracks`: the recorder's own knowledge of which track is the voice.
     public var speechTracks: SpeechTrackSource { .recordedLanes(lanes) }
 
@@ -478,6 +489,44 @@ public struct RecordedAudio: Sendable, Equatable {
 }
 
 
+/// The file operations that finishing and recovering a recording need. Tests make them fail on purpose.
+public protocol RecordingFileOperations: Sendable {
+    func exists(_ url: URL) -> Bool
+    func createDirectory(_ url: URL) throws
+    func move(_ from: URL, to: URL) throws
+    func remove(_ url: URL) throws
+}
+
+/// The real disk.
+public struct DiskFileOperations: RecordingFileOperations {
+    public init() {}
+    public func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+    public func createDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    public func move(_ from: URL, to: URL) throws { try FileManager.default.moveItem(at: from, to: to) }
+    public func remove(_ url: URL) throws { try FileManager.default.removeItem(at: url) }
+}
+
+/// What survives of a recording that could not be finished. Every URL here was checked to exist.
+public struct RecoveredRecording: Sendable, Equatable {
+    /// The video, `nil` when no video file survived.
+    public let video: URL?
+    /// The separate sound files that survive, wherever they are now.
+    public let audio: [URL]
+    /// The sound files that could not be moved and are still where they were written.
+    public let leftBehind: [URL]
+
+    public init(video: URL?, audio: [URL], leftBehind: [URL]) {
+        self.video = video
+        self.audio = audio
+        self.leftBehind = leftBehind
+    }
+
+    /// Everything the user should be shown: the video, then the sound files.
+    public var locations: [URL] { (video.map { [$0] } ?? []) + audio }
+}
+
 /// Keeps a recording that could not be finished where the user can find it.
 public enum RecordingRecovery {
     /// `~/Movies/ReelBrief Recovered` (the temporary folder if there is no Movies folder).
@@ -488,35 +537,81 @@ public enum RecordingRecovery {
     }
 
     /// Moves `video` and the finished audio files into their own new folder under `root` (audio files are named
-    /// after their lane, e.g. `Microphone.m4a`). Whatever cannot be moved stays where it is: the video is then
-    /// returned at its old location, and the audio files that stayed are in `leftBehind`. Nothing is ever deleted.
+    /// after their lane, e.g. `Microphone.m4a`). Whatever cannot be moved stays where it is. Nothing is ever deleted,
+    /// and only files that exist are reported: a move that failed is judged by where the file really is afterwards.
     public static func preserve(
         video: URL,
         audioFiles: [(lane: AudioLane, url: URL)],
-        in root: URL
-    ) -> (video: URL, leftBehind: [URL]) {
-        let fm = FileManager.default
+        in root: URL,
+        files: any RecordingFileOperations = DiskFileOperations()
+    ) -> RecoveredRecording {
+        let presentVideo = files.exists(video) ? video : nil
+        let presentAudio = audioFiles.filter { files.exists($0.url) }
+        guard presentVideo != nil || !presentAudio.isEmpty else {
+            return RecoveredRecording(video: nil, audio: [], leftBehind: [])
+        }
+
         let stem = video.deletingPathExtension().lastPathComponent
         var folder = root.appendingPathComponent(stem, isDirectory: true)
         var attempt = 2
-        while fm.fileExists(atPath: folder.path) {
+        while files.exists(folder) {
             folder = root.appendingPathComponent("\(stem) \(attempt)", isDirectory: true)
             attempt += 1
         }
         do {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try files.createDirectory(folder)
         } catch {
-            return (video, audioFiles.map { $0.url })
+            let urls = presentAudio.map { $0.url }
+            return RecoveredRecording(video: presentVideo, audio: urls, leftBehind: urls)
         }
-        var keptVideo = video
-        let target = folder.appendingPathComponent(video.lastPathComponent)
-        if (try? fm.moveItem(at: video, to: target)) != nil { keptVideo = target }
+
+        /// Where `source` is after trying to move it to `target` (nil if it is nowhere).
+        func relocate(_ source: URL, to target: URL) -> URL? {
+            do {
+                try files.move(source, to: target)
+                return files.exists(target) ? target : (files.exists(source) ? source : nil)
+            } catch {
+                return files.exists(source) ? source : (files.exists(target) ? target : nil)
+            }
+        }
+
+        let keptVideo = presentVideo.flatMap { relocate($0, to: folder.appendingPathComponent(video.lastPathComponent)) }
+        var keptAudio: [URL] = []
         var leftBehind: [URL] = []
-        for file in audioFiles {
-            let target = folder.appendingPathComponent("\(file.lane.title).m4a")
-            if (try? fm.moveItem(at: file.url, to: target)) == nil { leftBehind.append(file.url) }
+        for file in presentAudio {
+            guard let kept = relocate(file.url, to: folder.appendingPathComponent("\(file.lane.title).m4a")) else { continue }
+            keptAudio.append(kept)
+            if kept == file.url { leftBehind.append(kept) }
         }
-        return (keptVideo, leftBehind)
+        return RecoveredRecording(video: keptVideo, audio: keptAudio, leftBehind: leftBehind)
+    }
+}
+
+/// Puts a finished recording where the unfinished one was, without ever losing either.
+public enum RecordingPublisher {
+    /// Replaces `original` with `finished` and returns where the finished recording is now: `original`'s place
+    /// when the move worked, else `finished` itself. The result always exists. `original` is only removed once
+    /// `finished` is known to be there; throws only if `finished` is gone.
+    public static func publish(
+        _ finished: URL,
+        replacing original: URL,
+        files: any RecordingFileOperations = DiskFileOperations()
+    ) throws -> URL {
+        guard files.exists(finished) else {
+            throw FeedbackError.mediaFailed("The finished recording is missing")
+        }
+        if files.exists(original) { try? files.remove(original) }
+        // The old file is still in the way: the finished one stays where it is
+        if files.exists(original) { return finished }
+        do {
+            try files.move(finished, to: original)
+            if files.exists(original) { return original }
+        } catch {
+            if files.exists(finished) { return finished }
+            if files.exists(original) { return original }
+        }
+        if files.exists(finished) { return finished }
+        throw FeedbackError.mediaFailed("The finished recording is missing")
     }
 }
 

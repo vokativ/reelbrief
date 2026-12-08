@@ -304,50 +304,151 @@ pub fn frame(video: &Path, time_sec: f64) -> Result<RgbaImage, MediaError> {
     Ok(image::load_from_memory(&output.stdout)?.to_rgba8())
 }
 
-/// Combines a screen video with a separately recorded microphone track without re-encoding the video:
-/// `Microphone` comes first, then every audio track the video already had (e.g. `Computer sound`) with
-/// its name kept, and the video is never cut short. The result is probed before this returns `Ok`, so
-/// the caller can safely delete the source.
-pub fn mux(video: &Path, audio: &Path, output: &Path) -> Result<(), MediaError> {
-    let embedded = audio_streams(video)?;
-    let source_duration = duration(video)?;
+/// Audio codec of each audio stream, in the same order as [`audio_streams`].
+fn audio_codecs(path: &Path) -> Result<Vec<String>, MediaError> {
+    let output = run(
+        "ffprobe",
+        Command::new(tool_path("ffprobe"))
+            .args(["-v", "error", "-select_streams", "a"])
+            .args(["-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+            .arg(path),
+    )?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
 
-    let attempt = |reencode_microphone: bool| {
-        let mut cmd = Command::new(tool_path("ffmpeg"));
-        cmd.args(["-y", "-v", "error", "-i"])
-            .arg(video)
-            .arg("-i")
-            .arg(audio)
-            .args(["-map", "1:a:0", "-map", "0:v", "-map", "0:a?", "-c", "copy"])
-            .args(["-metadata:s:a:0", "title=Microphone"])
-            .args(["-metadata:s:a:0", "handler_name=Microphone"]);
-        if reencode_microphone {
-            // The microphone file's codec may not fit in the output container: AAC always does
-            cmd.args(["-c:a:0", "aac"]);
-        }
-        for (i, stream) in embedded.iter().enumerate() {
-            if let Some(title) = &stream.title {
-                cmd.arg(format!("-metadata:s:a:{}", i + 1))
-                    .arg(format!("handler_name={title}"));
-            }
-        }
-        cmd.arg(output);
-        run("ffmpeg", &mut cmd)
-    };
-    if attempt(false).is_err() {
-        attempt(true)?;
-    }
+/// Codecs a QuickTime/MOV file always accepts as they are; anything else (e.g. Opus, Vorbis, FLAC from
+/// a `.mkv`) is converted to AAC when the recording is combined.
+fn fits_mov(codec: &str) -> bool {
+    matches!(codec, "aac" | "mp3" | "alac" | "ac3" | "eac3") || codec.starts_with("pcm_")
+}
 
+/// One audio track of the combined file.
+struct Track {
+    /// `<input>:a:<n>` for ffmpeg's `-map`.
+    source: String,
+    title: Option<String>,
+    codec: String,
+}
+
+/// Combines a screen video with a separately recorded audio file without re-encoding the video:
+/// the audio file's stream `microphone_stream` (the one chosen for transcription, see
+/// [`transcription_stream`]) comes first, titled `Microphone`; then every audio track the video already
+/// had (e.g. `Computer sound`) and any other track of the audio file, each with its own name kept. The
+/// video is never cut short. Audio the MOV container cannot hold as it is (e.g. Opus from a `.mkv`) is
+/// converted to AAC, on every track that needs it. The result is probed before this returns `Ok`.
+///
+/// A stream titled as computer sound is never labelled `Microphone`: with no certain microphone there is
+/// nothing to combine and the caller must not offer a combined file. On `Err`, `output` may be left
+/// partly written; it is the caller's file to remove.
+pub fn mux(
+    video: &Path,
+    audio: &Path,
+    microphone_stream: usize,
+    output: &Path,
+) -> Result<(), MediaError> {
     let fail = |message: String| MediaError::Failed {
         tool: "ffprobe",
         message,
     };
+    let embedded = audio_streams(video)?;
+    let embedded_codecs = audio_codecs(video)?;
+    let separate = audio_streams(audio)?;
+    let separate_codecs = audio_codecs(audio)?;
+    if embedded.len() != embedded_codecs.len() || separate.len() != separate_codecs.len() {
+        return Err(fail("could not read the audio tracks".to_string()));
+    }
+    let microphone = separate
+        .iter()
+        .find(|s| s.index_in_audio == microphone_stream)
+        .ok_or_else(|| fail("the microphone track is not in the audio file".to_string()))?;
+    if microphone.title.as_deref().is_some_and(is_computer_sound) {
+        return Err(fail(
+            "the chosen track is computer sound, not the microphone".to_string(),
+        ));
+    }
+    let source_duration = duration(video)?;
+
+    let mut tracks = vec![Track {
+        source: format!("1:a:{microphone_stream}"),
+        title: Some("Microphone".to_string()),
+        codec: separate_codecs[microphone_stream].clone(),
+    }];
+    for (stream, codec) in embedded.iter().zip(&embedded_codecs) {
+        tracks.push(Track {
+            source: format!("0:a:{}", stream.index_in_audio),
+            title: stream.title.clone(),
+            codec: codec.clone(),
+        });
+    }
+    for (stream, codec) in separate.iter().zip(&separate_codecs) {
+        if stream.index_in_audio != microphone_stream {
+            tracks.push(Track {
+                source: format!("1:a:{}", stream.index_in_audio),
+                title: stream.title.clone(),
+                codec: codec.clone(),
+            });
+        }
+    }
+
+    let attempt = |to_aac: &[bool]| {
+        let mut cmd = Command::new(tool_path("ffmpeg"));
+        cmd.args(["-y", "-v", "error", "-i"])
+            .arg(video)
+            .arg("-i")
+            .arg(audio);
+        for track in &tracks {
+            cmd.args(["-map", &track.source]);
+        }
+        cmd.args(["-map", "0:v", "-c", "copy"]);
+        for (i, track) in tracks.iter().enumerate() {
+            if to_aac[i] {
+                cmd.arg(format!("-c:a:{i}")).arg("aac");
+            }
+            if let Some(title) = &track.title {
+                cmd.arg(format!("-metadata:s:a:{i}"))
+                    .arg(format!("handler_name={title}"));
+                if i == 0 {
+                    cmd.arg(format!("-metadata:s:a:{i}"))
+                        .arg(format!("title={title}"));
+                }
+            }
+        }
+        cmd.args(["-f", "mov"]).arg(output);
+        run("ffmpeg", &mut cmd)
+    };
+    // Copy everything; if the container refuses, convert what cannot fit; last resort convert all audio
+    let plans = [
+        vec![false; tracks.len()],
+        tracks.iter().map(|t| !fits_mov(&t.codec)).collect(),
+        vec![true; tracks.len()],
+    ];
+    let mut last_error = None;
+    for (i, plan) in plans.iter().enumerate() {
+        if plans[..i].contains(plan) {
+            continue;
+        }
+        match attempt(plan) {
+            Ok(_) => {
+                last_error = None;
+                break;
+            }
+            Err(e) => last_error = Some(e),
+        }
+    }
+    if let Some(e) = last_error {
+        return Err(e);
+    }
+
     let combined = audio_streams(output)?;
     let first_is_microphone = combined
         .first()
         .and_then(|s| s.title.as_deref())
         .is_some_and(is_microphone);
-    if combined.len() != embedded.len() + 1 || !first_is_microphone {
+    if combined.len() != tracks.len() || !first_is_microphone {
         return Err(fail(
             "the combined recording does not have the microphone first and the other sound after it"
                 .to_string(),
@@ -636,7 +737,7 @@ mod tests {
 
             for (mic, label) in [(&mic_short, "short-mic"), (&mic_long, "long-mic")] {
                 let out = dir.join(format!("{ext}-{label}.mov"));
-                mux(&video, mic, &out).unwrap_or_else(|e| panic!("{ext} {label}: {e}"));
+                mux(&video, mic, 0, &out).unwrap_or_else(|e| panic!("{ext} {label}: {e}"));
                 let found = audio_streams(&out).unwrap();
                 assert_eq!(
                     found,
@@ -677,8 +778,133 @@ mod tests {
             silent.to_str().unwrap(),
         ]);
         let out = dir.join("silent.mov");
-        mux(&silent, &mic_short, &out).unwrap();
+        mux(&silent, &mic_short, 0, &out).unwrap();
         assert_eq!(audio_streams(&out).unwrap(), streams(&[Some("Microphone")]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tone_hz(video: &Path, stream: usize) -> f64 {
+        let wav = video.with_extension(format!("{stream}.wav"));
+        extract_audio_wav(video, &wav, stream).unwrap();
+        frequency_hz(&wav_samples(&std::fs::read(&wav).unwrap()))
+    }
+
+    #[test]
+    fn mux_uses_the_microphone_stream_that_was_selected_not_the_first() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-mux-m4a-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The separate file has Computer sound (1 kHz) first and the microphone (440 Hz) second
+        let two_tracks = dir.join("two.m4a");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-metadata:s:a:0",
+            "title=Computer sound",
+            "-metadata:s:a:0",
+            "handler_name=Computer sound",
+            "-metadata:s:a:1",
+            "title=Microphone",
+            "-metadata:s:a:1",
+            "handler_name=Microphone",
+            "-c:a",
+            "aac",
+            "-f",
+            "mp4",
+            two_tracks.to_str().unwrap(),
+        ]);
+        let found = audio_streams(&two_tracks).unwrap();
+        let voice = transcription_stream(&found).unwrap();
+        assert_eq!(voice, 1, "{found:?}");
+
+        let silent = dir.join("silent.mp4");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=3",
+            "-c:v",
+            "mpeg4",
+            silent.to_str().unwrap(),
+        ]);
+        let out = dir.join("out.mov");
+        mux(&silent, &two_tracks, voice, &out).unwrap();
+        assert_eq!(
+            audio_streams(&out).unwrap(),
+            streams(&[Some("Microphone"), Some("Computer sound")])
+        );
+        assert!(
+            (400.0..480.0).contains(&tone_hz(&out, 0)),
+            "first track is not the real microphone"
+        );
+        assert!(
+            (900.0..1100.0).contains(&tone_hz(&out, 1)),
+            "Computer sound was lost"
+        );
+
+        // Computer sound is never relabelled as the microphone
+        let err = mux(&silent, &two_tracks, 0, &dir.join("bad.mov")).unwrap_err();
+        assert!(err.to_string().contains("computer sound"), "{err}");
+        assert!(mux(&silent, &two_tracks, 5, &dir.join("bad2.mov")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mux_converts_audio_the_mov_container_cannot_hold() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-mux-opus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("screen.mkv");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=3",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-metadata:s:a:0",
+            "title=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "libopus",
+            video.to_str().unwrap(),
+        ]);
+        assert_eq!(audio_codecs(&video).unwrap(), vec!["opus"]);
+        let mic = dir.join("mic.wav");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            mic.to_str().unwrap(),
+        ]);
+
+        let out = dir.join("out.mov");
+        mux(&video, &mic, 0, &out).unwrap();
+        assert_eq!(
+            audio_streams(&out).unwrap(),
+            streams(&[Some("Microphone"), Some("Computer sound")])
+        );
+        assert!((400.0..480.0).contains(&tone_hz(&out, 0)));
+        assert!(
+            (900.0..1100.0).contains(&tone_hz(&out, 1)),
+            "the Opus track was lost"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -114,7 +114,7 @@ reelbrief-cli phone.mp4 \
 | `--log-format android\|ios` | Override automatic log format detection. |
 | `--start-epoch <sec>` | Recording start time (Unix epoch seconds) for exact log alignment. |
 | `--sensitivity low\|medium\|high` | How small a screen change counts (default: `medium`). |
-| `--keep-video` | Move the video into `feedback/<session>/ReelBrief_<session>.<ext>` (same stem as the session folder; `.mov` when combined with `--audio`). A move across drives is a copy, and the original stays. With `--audio` the two files are combined into the `.mov` and the input video is deleted once that succeeds; the `--audio` file stays. Without `--keep-video`, your input file is left untouched. |
+| `--keep-video` | Move the video into `feedback/<session>/ReelBrief_<session>.<ext>` (same stem as the session folder; `.mov` when combined with `--audio`). A move across drives is a copy, and the original stays. With `--audio` the two files are combined into the `.mov` (the microphone track first, then the sound already in the video; sound the `.mov` cannot hold, such as Opus from a `.mkv`, is converted to AAC) and the input video is deleted once the combined file has been checked; the `--audio` file stays. If the microphone cannot be told from computer sound, or the two cannot be combined and checked, the command fails and both files are left where they are (the brief itself is still written). Without `--keep-video`, your input file is left untouched. |
 | `--model <path>` | Use a custom `whisper.cpp` GGML model file. |
 | `--whisper-bin <path>` | Use a specific `whisper-cli` binary. |
 | `--source-label <text>` (alias `--source`) | Label shown in `FEEDBACK.md` (default `Desktop`). |

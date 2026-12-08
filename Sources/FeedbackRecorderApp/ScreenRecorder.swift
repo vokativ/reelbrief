@@ -31,14 +31,15 @@ enum ScreenRecorderError: LocalizedError {
     /// recording the whole screen instead is the user's explicit choice (call again with `onlyAppBundleID: nil`).
     case selectedAppNotRunning(bundleID: String)
     case recordingFailed(String)
-    /// The screen was recorded, but the finished recording could not be put together (a sound track could not be
-    /// saved, the final file could not be written, or it took too long). The video, with whatever sound files
-    /// were saved next to it, is kept at `recoveredRecording`. It must NOT be processed as a brief: its sound is not labeled.
-    case finishingFailed(reason: String, recoveredRecording: URL)
+    /// The screen was recorded, but the finished recording could not be put together (the recorder did not stop in
+    /// time, a sound track could not be saved or labeled, the final file could not be written, or it took too long).
+    /// Whatever survived (the video and the separate sound files) is in `recovered`. It must NOT be processed as a
+    /// brief: its sound tracks are not verified.
+    case finishingFailed(reason: String, recovered: RecoveredRecording)
 
-    /// Where the kept video is, when there is one.
-    var recoveredRecording: URL? {
-        if case .finishingFailed(_, let url) = self { return url }
+    /// What was kept, when the recording could not be finished.
+    var recoveredRecording: RecoveredRecording? {
+        if case .finishingFailed(_, let recovered) = self { return recovered }
         return nil
     }
 
@@ -54,8 +55,22 @@ enum ScreenRecorderError: LocalizedError {
             return "The app you chose to record isn't open. Open it again, or choose what to record."
         case .recordingFailed(let message):
             return "Recording failed: \(message)"
-        case .finishingFailed(let reason, let url):
-            return "ReelBrief couldn't finish your recording (\(reason)). Your video is saved at \(url.path)."
+        case .finishingFailed(let reason, let recovered):
+            var text = "ReelBrief couldn't finish your recording (\(reason))."
+            if let video = recovered.video {
+                text += " Your video is saved at \(video.path)."
+            } else if recovered.audio.isEmpty {
+                text += " Nothing could be kept."
+            }
+            if !recovered.audio.isEmpty {
+                let folder = recovered.video?.deletingLastPathComponent()
+                if let folder, recovered.audio.allSatisfy({ $0.deletingLastPathComponent() == folder }) {
+                    text += " The sound is saved next to it as separate files."
+                } else {
+                    text += " The sound is saved at \(recovered.audio.map(\.path).joined(separator: " and "))."
+                }
+            }
+            return text
         }
     }
 }
@@ -64,11 +79,11 @@ enum ScreenRecorderError: LocalizedError {
 struct RecordingStopResult: Sendable {
     let videoURL: URL
     /// Which of the requested sound tracks are in the video (in file order), and which are missing and why.
+    /// Every track in the video carries its title ("Microphone", "Computer sound"): a video whose tracks could not
+    /// be titled and checked is never returned here, it is kept as a recovery instead.
     let audio: RecordedAudio
-    /// Whether the tracks carry their titles ("Microphone", "Computer sound") in the file.
-    let tracksLabeled: Bool
 
-    /// For `ProcessingConfig.speechTracks`: the recorder knows which track is the microphone, labeled or not.
+    /// For `ProcessingConfig.speechTracks`: which track is the microphone, as the recorder wrote it.
     var speechTracks: SpeechTrackSource { audio.speechTracks }
 }
 
@@ -420,12 +435,14 @@ private enum AudioTrackMuxer {
     }
 
     /// Replaces the audio of `videoURL` (ScreenCaptureKit's mixed track) with `tracks`. Video is copied, not re-encoded.
-    /// The original file is only replaced after the new one has been checked (one video track, all the audio tracks,
-    /// about the same length); if anything fails it is left as it was. Returns whether the tracks carry their titles.
-    static func replaceAudio(in videoURL: URL, with tracks: [Track]) async throws -> Bool {
+    /// The new file is built beside the original and only takes its place after it has been checked: one video track,
+    /// all the audio tracks, about the same length, and every audio track carrying its title. If anything fails the
+    /// original is left untouched (and the new file removed). Returns where the finished video is.
+    static func replaceAudio(in videoURL: URL, with tracks: [Track]) async throws -> URL {
         let combinedURL = videoURL.deletingLastPathComponent()
             .appendingPathComponent("reelbrief-tracks-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: combinedURL) }
+        var keepCombined = false
+        defer { if !keepCombined { try? FileManager.default.removeItem(at: combinedURL) } }
 
         let writer = try AVAssetWriter(outputURL: combinedURL, fileType: .mp4)
         var lanes = [try await makeLane(source: videoURL, mediaType: .video, offset: .zero, writer: writer)]
@@ -434,23 +451,23 @@ private enum AudioTrackMuxer {
         }
         try await MuxJob(writer: writer, lanes: lanes).run()
 
-        var labeled = true
         if !tracks.isEmpty {
+            // A recording whose tracks cannot be told apart in the file is not a finished recording: other
+            // readers would have to guess which track is the voice
             let titles = tracks.map(\.title)
             do {
                 try AudioTrackNames.setAudioHandlerNames(titles, in: combinedURL)
-                labeled = AudioTrackNames.audioHandlerNames(in: combinedURL) == titles
             } catch {
-                labeled = false
+                throw ScreenRecorderError.recordingFailed("The sound tracks could not be named: \(error.localizedDescription)")
             }
-            if !labeled {
-                // Reading the recording does not depend on the names: the recorder passes on which track is which
-                NSLog("ReelBrief: could not name the audio tracks")
+            guard AudioTrackNames.audioHandlerNames(in: combinedURL) == titles else {
+                throw ScreenRecorderError.recordingFailed("The sound tracks could not be named")
             }
         }
         try await verify(combinedURL, against: videoURL, audioTrackCount: tracks.count)
-        _ = try FileManager.default.replaceItemAt(videoURL, withItemAt: combinedURL)
-        return labeled
+        let finished = try RecordingPublisher.publish(combinedURL, replacing: videoURL)
+        keepCombined = finished == combinedURL
+        return finished
     }
 
     /// Checks the new file before it takes the place of the original.
@@ -632,6 +649,8 @@ final class ScreenRecorder {
     private var recordingOutput: SCRecordingOutput?
     private var delegate: RecordingDelegate?
     private var currentOutputURL: URL?
+    /// Set while `stopRecording()` runs: it handles a failure itself (the delegate reports it to the finish wait).
+    private var isStopping = false
 
     var onUnexpectedError: (@MainActor (any Error) -> Void)?
     /// Called when the first frame is written (more precise start time than when capture was requested).
@@ -740,8 +759,7 @@ final class ScreenRecorder {
         }
         recDelegate.onUnexpectedFailure = { [weak self] error in
             Task { @MainActor [weak self] in
-                self?.cleanupState()
-                self?.onUnexpectedError?(error)
+                await self?.recoverAfterUnexpectedFailure(error)
             }
         }
 
@@ -799,52 +817,63 @@ final class ScreenRecorder {
               let outputURL = currentOutputURL else {
             throw ScreenRecorderError.notRecording
         }
+        let output = captureOutput
+        isStopping = true
 
         defer {
             cleanupState()
         }
 
-        try await Self.stopCapture(captureStream)
-        try await recDelegate.waitForFinish(timeout: 60)
+        do {
+            try await Self.stopCapture(captureStream)
+            try await recDelegate.waitForFinish(timeout: 60)
+        } catch {
+            // The screen recorder is slow or failed, but what was captured is still on disk: close the sound
+            // files and keep everything where the user can find it (never process it, never delete it)
+            let finished = await output?.finishAudioTracks()
+            throw keepRecording(outputURL, files: finished?.files ?? [], output: output, reason: Self.reason(for: error))
+        }
 
         // ScreenCaptureKit's file holds microphone and computer sound mixed into one track.
         // Swap that for the two separately recorded tracks (microphone first).
-        guard let output = captureOutput, output.recordsAudio else {
-            return RecordingStopResult(videoURL: outputURL, audio: RecordedAudio(outcomes: []), tracksLabeled: true)
+        guard let audioOutput = output, audioOutput.recordsAudio else {
+            return RecordingStopResult(videoURL: outputURL, audio: RecordedAudio(outcomes: []))
         }
-        let finished = await output.finishAudioTracks()
+        let finished = await audioOutput.finishAudioTracks()
         let audio = RecordedAudio(outcomes: finished.outcomes)
 
         // A sound track that could not be saved is not dropped quietly: the original (with its mixed sound)
         // stays untouched and is handed back to the user
         if let failed = audio.failedLanes.first {
             let what = failed.lane == .microphone ? "the microphone" : "the computer sound"
-            throw keepRecording(outputURL, files: finished.files, output: output, reason: "\(what) could not be saved")
+            throw keepRecording(outputURL, files: finished.files, output: audioOutput, reason: "\(what) could not be saved")
         }
         do {
-            let labeled = try await AudioTrackMuxer.replaceAudio(in: outputURL, with: finished.tracks)
-            return RecordingStopResult(videoURL: outputURL, audio: audio, tracksLabeled: labeled)
+            let videoURL = try await AudioTrackMuxer.replaceAudio(in: outputURL, with: finished.tracks)
+            // The new file may sit beside the original if it could not take its place; the original is not needed then
+            if videoURL != outputURL { try? FileManager.default.removeItem(at: outputURL) }
+            return RecordingStopResult(videoURL: videoURL, audio: audio)
         } catch {
-            let reason: String
-            if case ScreenRecorderError.recordingFailed(let message) = error {
-                reason = message
-            } else {
-                reason = error.localizedDescription
-            }
-            throw keepRecording(outputURL, files: finished.files, output: output, reason: reason)
+            throw keepRecording(outputURL, files: finished.files, output: audioOutput, reason: Self.reason(for: error))
         }
     }
 
+    private static func reason(for error: any Error) -> String {
+        if case ScreenRecorderError.recordingFailed(let message) = error { return message }
+        return error.localizedDescription
+    }
+
     /// Moves the recording that could not be finished (and the sound files saved for it) to a folder the user can find.
+    /// Only files that exist are reported.
     private func keepRecording(
         _ videoURL: URL,
         files: [(lane: AudioLane, url: URL)],
-        output: CaptureOutput,
+        output: CaptureOutput?,
         reason: String
     ) -> ScreenRecorderError {
         let kept = RecordingRecovery.preserve(video: videoURL, audioFiles: files, in: RecordingRecovery.defaultFolder)
-        output.keepTemporaryFiles(kept.leftBehind)
-        return .finishingFailed(reason: reason, recoveredRecording: kept.video)
+        output?.keepTemporaryFiles(kept.leftBehind)
+        return .finishingFailed(reason: reason, recovered: kept)
     }
 
     /// Stops the stream; gives up waiting after 20 seconds.
@@ -860,7 +889,24 @@ final class ScreenRecorder {
         }
     }
 
+    /// The stream died while recording. What was captured is kept like any recording that could not be finished:
+    /// the sound files are closed, and the video and sound go to the recovery folder. Nothing is deleted or processed.
+    private func recoverAfterUnexpectedFailure(_ error: any Error) async {
+        guard !isStopping, stream != nil, let output = captureOutput, let outputURL = currentOutputURL else { return }
+        // Let go of the recording first, so a Stop pressed meanwhile finds nothing to stop; the files stay
+        stream = nil
+        captureOutput = nil
+        recordingOutput = nil
+        delegate = nil
+        currentOutputURL = nil
+        let finished = await output.finishAudioTracks()
+        let failure = keepRecording(outputURL, files: finished.files, output: output, reason: Self.reason(for: error))
+        output.removeTemporaryFiles()   // not what recovery kept
+        onUnexpectedError?(failure)
+    }
+
     private func cleanupState() {
+        isStopping = false
         captureOutput?.removeTemporaryFiles()
         stream = nil
         captureOutput = nil

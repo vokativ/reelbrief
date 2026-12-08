@@ -35,6 +35,7 @@ use crate::timeline::frame_at;
 use crate::whisper::{HardwareBackend, WhisperConfig, WhisperError};
 use std::collections::HashSet;
 use std::env;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,6 +47,8 @@ pub enum CoreError {
     VideoNotFound(PathBuf),
     #[error("the separate microphone recording was not found: {0}")]
     AudioNotFound(PathBuf),
+    #[error("could not save the video with your microphone: {0}. Your recording and the microphone file were left where they are")]
+    KeepVideo(String),
     #[error(transparent)]
     Media(#[from] MediaError),
     #[error(transparent)]
@@ -146,7 +149,7 @@ pub fn process_session_with_progress(
     report::ensure_gitignore(&feedback_root)?;
 
     // Named after when Record was pressed, like the macOS app
-    let session_dir = unique_directory(&feedback_root.join(session_id_for(&recording_start(config))));
+    let session_dir = claim_session_dir(&feedback_root.join(session_id_for(&recording_start(config))))?;
     let screenshots_dir = session_dir.join("screenshots");
     fs::create_dir_all(&screenshots_dir)?;
 
@@ -391,7 +394,7 @@ fn run_pipeline(
     // 7. Keep the raw recording (moved into the session folder)
     on_progress(ProcessingStage::CleaningUp);
     let kept_video_path = if config.keep_video {
-        let kept = keep_recording(config, session_dir)?;
+        let kept = keep_recording(config, session_dir, voice_stream)?;
         if config.write_subtitles {
             // Subtitles next to the kept video, like macOS (players, YouTube, a starting point for the AI)
             let _ = subtitles::write_next_to(&metadata.words, &kept);
@@ -419,27 +422,40 @@ fn run_pipeline(
 /// Moves the recording into the session folder as `ReelBrief_<session>.<ext>` (same stem as the folder,
 /// so a copied video still says when it was made). With a separate microphone track, the two are combined
 /// into `.mov` (video not re-encoded): `Microphone` first, then the sound the video already had. The
-/// original is deleted only after the combined file has been checked.
-fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> Result<PathBuf, CoreError> {
-    if let Some(audio) = config
-        .separate_audio_path
-        .as_deref()
-        .filter(|a| a.is_file())
-    {
+/// original is deleted only after the combined file has been checked. If the microphone cannot be told
+/// from computer sound, or the two cannot be combined and checked, this is an error and both files stay
+/// where they are: the video is never saved without the microphone as if it were complete.
+///
+/// The session folder belongs to this run (see [`claim_session_dir`]); files are written under a name
+/// only this run uses and then published without replacing anything, and only files this run made are
+/// removed on failure.
+fn keep_recording(
+    config: &ProcessConfig,
+    session_dir: &Path,
+    microphone_stream: Option<usize>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(audio) = config.separate_audio_path.as_deref() {
+        let Some(microphone_stream) = microphone_stream else {
+            return Err(CoreError::KeepVideo(
+                "the microphone recording has no microphone sound that can be told from computer sound"
+                    .to_string(),
+            ));
+        };
         let muxed = session_dir.join(video_file_name(session_dir, "mov"));
-        match media::mux(&config.video_path, audio, &muxed) {
+        let temp = session_dir.join(format!(".{}.part.mov", unique_suffix()));
+        let combined = media::mux(&config.video_path, audio, microphone_stream, &temp)
+            .map_err(|e| CoreError::KeepVideo(e.to_string()))
+            .and_then(|()| publish_no_replace(&temp, &muxed).map_err(CoreError::Io));
+        return match combined {
             Ok(()) => {
                 let _ = fs::remove_file(&config.video_path);
-                return Ok(muxed);
+                Ok(muxed)
             }
             Err(err) => {
-                let _ = fs::remove_file(&muxed);
-                eprintln!(
-                    "[reelbrief] Could not add the microphone to the saved video ({err}); keeping the video as recorded. The microphone recording stays at {}.",
-                    audio.display()
-                );
+                let _ = fs::remove_file(&temp);
+                Err(err)
             }
-        }
+        };
     }
     let ext = config
         .video_path
@@ -448,14 +464,35 @@ fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> Result<PathBuf,
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "mp4".to_string());
     let kept = session_dir.join(video_file_name(session_dir, &ext));
+    claim_file(&kept)?;
     if fs::rename(&config.video_path, &kept).is_err() {
         // Different volume: copy instead (the original stays where it was)
-        if let Err(err) = fs::copy(&config.video_path, &kept) {
+        let temp = session_dir.join(format!(".{}.part", unique_suffix()));
+        let copied = fs::copy(&config.video_path, &temp).and_then(|_| fs::rename(&temp, &kept));
+        if let Err(err) = copied {
+            let _ = fs::remove_file(&temp);
             let _ = fs::remove_file(&kept);
             return Err(CoreError::Io(err));
         }
     }
     Ok(kept)
+}
+
+/// Creates `path` as an empty file, failing if anything is already there.
+fn claim_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(|_| ())
+}
+
+/// Moves `temp` to `dest` without ever replacing a file that is already at `dest`.
+fn publish_no_replace(temp: &Path, dest: &Path) -> std::io::Result<()> {
+    claim_file(dest)?;
+    fs::rename(temp, dest).inspect_err(|_| {
+        let _ = fs::remove_file(dest);
+    })
 }
 
 /// The prompt the user pastes into their AI coding assistant (triage first, then fix).
@@ -554,26 +591,39 @@ fn recording_start(config: &ProcessConfig) -> chrono::DateTime<chrono::Local> {
     now
 }
 
-fn unique_directory(path: &Path) -> PathBuf {
+/// Creates the session folder, choosing `path` or `path-2`, `path-3`, ... : a name is taken by the
+/// creation itself (not by checking first), so two runs at the same time never share a folder.
+fn claim_session_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     let mut candidate = path.to_path_buf();
     let mut n = 2;
-    while candidate.exists() {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        candidate = path.with_file_name(format!("{name}-{n}"));
-        n += 1;
+    loop {
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                candidate = path.with_file_name(format!("{name}-{n}"));
+                n += 1;
+            }
+            Err(err) => return Err(err),
+        }
     }
-    candidate
 }
 
+/// A name no other call in any process uses at the same time.
 fn unique_suffix() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{}-{nanos}", std::process::id())
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 #[cfg(test)]
@@ -619,15 +669,17 @@ mod tests {
     }
 
     #[test]
-    fn unique_directory_appends_counter() {
+    fn session_folder_gets_a_counter_when_the_name_is_taken() {
         let base = env::temp_dir().join(format!("reelbrief-unique-{}", unique_suffix()));
         fs::create_dir_all(&base).unwrap();
-        let next = unique_directory(&base);
+        let next = claim_session_dir(&base).unwrap();
         assert_eq!(
             next.file_name().unwrap().to_string_lossy(),
             format!("{}-2", base.file_name().unwrap().to_string_lossy())
         );
+        assert!(next.is_dir());
         let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&next);
         assert!(make_session_id().len() == 19);
     }
 
@@ -674,7 +726,7 @@ mod tests {
 
         let mut config = ProcessConfig::new(video.clone(), base.clone());
         config.separate_audio_path = Some(mic.clone());
-        let kept = keep_recording(&config, &session).unwrap();
+        let kept = keep_recording(&config, &session, Some(0)).unwrap();
         assert_eq!(kept.extension().unwrap(), "mov");
         assert!(!video.exists(), "the original is removed once the combined file is verified");
         let titles: Vec<_> = media::audio_streams(&kept)
@@ -684,18 +736,92 @@ mod tests {
             .collect();
         assert_eq!(titles, vec!["Microphone", "Computer sound"]);
 
-        // A microphone file that cannot be combined leaves the video intact
+        // A microphone file that cannot be combined is an error; both files stay where they are
         let video2 = base.join("screen2.mp4");
         fs::copy(&kept, &video2).unwrap();
         let bad_mic = base.join("bad.wav");
         fs::write(&bad_mic, b"not audio").unwrap();
         config.video_path = video2.clone();
-        config.separate_audio_path = Some(bad_mic);
+        config.separate_audio_path = Some(bad_mic.clone());
         let session2 = base.join("2026-12-08_11-00-00");
         fs::create_dir_all(&session2).unwrap();
-        let kept2 = keep_recording(&config, &session2).unwrap();
-        assert!(kept2.is_file());
-        assert_eq!(kept2.extension().unwrap(), "mp4");
+        let err = keep_recording(&config, &session2, Some(0)).unwrap_err();
+        assert!(matches!(err, CoreError::KeepVideo(_)), "{err:?}");
+        assert!(video2.is_file() && bad_mic.is_file());
+        assert_eq!(fs::read_dir(&session2).unwrap().count(), 0, "nothing of ours is left behind");
+
+        // No identifiable microphone: never saved as if complete
+        config.separate_audio_path = Some(mic.clone());
+        let err = keep_recording(&config, &session2, None).unwrap_err();
+        assert!(matches!(err, CoreError::KeepVideo(_)), "{err:?}");
+        assert!(video2.is_file() && mic.is_file());
+        assert_eq!(fs::read_dir(&session2).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn embedded_audio_the_mov_cannot_hold_is_converted_and_both_tracks_are_kept() {
+        let base = env::temp_dir().join(format!("reelbrief-keep-opus-{}", unique_suffix()));
+        let session = base.join("2026-12-08_10-00-00");
+        fs::create_dir_all(&session).unwrap();
+        let video = base.join("screen.mkv");
+        let mic = base.join("mic.wav");
+        assert!(ffmpeg_ok(&[
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
+            "-map", "0:v", "-map", "1:a", "-metadata:s:a:0", "title=Computer sound",
+            "-c:v", "mpeg4", "-c:a", "libopus", video.to_str().unwrap(),
+        ]));
+        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        let mut config = ProcessConfig::new(video.clone(), base.clone());
+        config.separate_audio_path = Some(mic.clone());
+        let kept = keep_recording(&config, &session, Some(0)).unwrap();
+        assert!(!video.exists() && mic.is_file());
+        let titles: Vec<_> = media::audio_streams(&kept)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.title.unwrap_or_default())
+            .collect();
+        assert_eq!(titles, vec!["Microphone", "Computer sound"]);
+        assert_eq!(fs::read_dir(&session).unwrap().count(), 1, "only the kept video is in the folder");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keeping_never_replaces_or_removes_another_runs_video() {
+        let base = env::temp_dir().join(format!("reelbrief-keep-race-{}", unique_suffix()));
+        let session = base.join("2026-12-08_10-00-00");
+        fs::create_dir_all(&session).unwrap();
+        // Another run already saved its video here under the name this run would use
+        let theirs = session.join(video_file_name(&session, "mp4"));
+        fs::write(&theirs, b"the other run's only copy").unwrap();
+        // This run's recording was already moved away by that run, so it cannot be moved or copied
+        let config = ProcessConfig::new(base.join("gone.mp4"), base.clone());
+        assert!(keep_recording(&config, &session, None).is_err());
+        assert_eq!(fs::read(&theirs).unwrap(), b"the other run's only copy");
+
+        // A recording that cannot be copied leaves nothing behind
+        fs::remove_file(&theirs).unwrap();
+        assert!(keep_recording(&config, &session, None).is_err());
+        assert_eq!(fs::read_dir(&session).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runs_at_the_same_time_get_different_session_folders() {
+        let base = env::temp_dir().join(format!("reelbrief-claim-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let wanted = base.join("2026-12-08_10-00-00");
+        let claimed: Vec<PathBuf> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| claim_session_dir(&wanted).unwrap()))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let distinct: HashSet<_> = claimed.iter().collect();
+        assert_eq!(distinct.len(), 16, "{claimed:?}");
+        assert!(claimed.iter().all(|d| d.is_dir()));
+        assert!(claimed.contains(&wanted));
         let _ = fs::remove_dir_all(&base);
     }
 

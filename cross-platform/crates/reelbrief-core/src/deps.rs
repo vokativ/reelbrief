@@ -208,16 +208,10 @@ impl DependencyStatus {
                 }
             }
             PackageManager::Dnf => {
-                // Plain `ffmpeg` needs RPM Fusion; `ffmpeg-free` ships ffmpeg and ffprobe.
-                let mut pkgs = Vec::new();
-                if missing_ffmpeg {
-                    pkgs.push("ffmpeg-free");
-                }
+                // Fedora's own `ffmpeg-free` cannot read the HEVC (H.265) recordings Macs make, so the
+                // first-run guidance is the full ffmpeg from RPM Fusion (it ships ffprobe too).
                 if missing_adb {
-                    pkgs.push("android-tools");
-                }
-                if !pkgs.is_empty() {
-                    lines.push(format!("sudo dnf install -y {}", pkgs.join(" ")));
+                    lines.push("sudo dnf install -y android-tools".to_string());
                 }
                 if missing_scrcpy {
                     // scrcpy is not in Fedora's own repositories.
@@ -232,17 +226,20 @@ impl DependencyStatus {
                             .to_string(),
                     );
                 }
-                if self.lacks_video_decoders() {
-                    // Fedora's ffmpeg-free is built without H.265 (and H.264) decoders
+                if missing_ffmpeg || self.lacks_video_decoders() {
                     lines.push(
-                        "# Fedora's ffmpeg-free cannot read H.265 recordings. Switch to the full ffmpeg from RPM Fusion:"
+                        "# ffmpeg: use the full build from RPM Fusion. Fedora's ffmpeg-free cannot read H.265 recordings (the kind Macs make)."
                             .to_string(),
                     );
                     lines.push(
                         "sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
                             .to_string(),
                     );
-                    lines.push("sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing".to_string());
+                    lines.push(if missing_ffmpeg {
+                        "sudo dnf install -y ffmpeg --allowerasing".to_string()
+                    } else {
+                        "sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing".to_string()
+                    });
                 }
             }
             PackageManager::Pacman => {
@@ -300,27 +297,34 @@ impl DependencyStatus {
     }
 
     /// Copy-paste command that downloads the voice model to `whisper::default_model_path()`. It saves
-    /// to a temporary `.part` file first and only moves it into place when the download worked, so an
-    /// error page or a half-finished download is never mistaken for the model.
+    /// to a temporary file made just for this download, checks its SHA-256 against the published
+    /// checksum, and only then moves it into place, so an error page, a half-finished or a damaged
+    /// download is never mistaken for the model (and a second download at the same time cannot clash).
     pub fn model_download_command(&self) -> String {
         let path = whisper::default_model_path();
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let part = PathBuf::from(format!("{}.part", path.display()));
         if self.os == HostOs::Windows {
             format!(
-                "New-Item -ItemType Directory -Force \"{dir}\"; try {{ Invoke-WebRequest -Uri {url} -OutFile \"{part}\" -ErrorAction Stop; Move-Item -Force \"{part}\" \"{path}\" }} catch {{ Remove-Item -Force \"{part}\" -ErrorAction SilentlyContinue; throw }}",
+                "New-Item -ItemType Directory -Force \"{dir}\"; $part = \"{path}.\" + [guid]::NewGuid().ToString('N') + \".part\"; try {{ Invoke-WebRequest -Uri {url} -OutFile $part -ErrorAction Stop; if ((Get-FileHash -Algorithm SHA256 $part).Hash -ne '{sha}') {{ throw 'The downloaded voice model is damaged (its checksum does not match). Run this again.' }}; Move-Item -Force $part \"{path}\" }} catch {{ Remove-Item -Force $part -ErrorAction SilentlyContinue; throw }}",
                 dir = dir.display(),
                 url = VOICE_MODEL_URL,
-                part = part.display(),
+                sha = VOICE_MODEL_SHA256,
                 path = path.display()
             )
         } else {
+            // macOS has `shasum`, not `sha256sum`
+            let hasher = if self.os == HostOs::MacOs {
+                "shasum -a 256"
+            } else {
+                "sha256sum"
+            };
             format!(
-                "mkdir -p \"{dir}\" && curl -fL -o \"{part}\" {url} && mv \"{part}\" \"{path}\"",
+                "mkdir -p \"{dir}\" && sh -c 'part=$(mktemp \"$1.XXXXXX\") || exit 1; if curl -fL -o \"$part\" \"$2\" && echo \"$3  $part\" | $4 -c - && mv \"$part\" \"$1\"; then exit 0; fi; rm -f \"$part\"; exit 1' sh \"{path}\" {url} {sha} '{hasher}'",
                 dir = dir.display(),
-                part = part.display(),
+                path = path.display(),
                 url = VOICE_MODEL_URL,
-                path = path.display()
+                sha = VOICE_MODEL_SHA256,
+                hasher = hasher
             )
         }
     }
@@ -525,8 +529,37 @@ fn distro_ids(os_release: &str) -> Vec<String> {
 /// Smallest size a real voice model can have (the smallest whisper.cpp model is ~75 MB).
 const MIN_MODEL_BYTES: u64 = 1_000_000;
 
-/// A whisper.cpp model file: big enough and starting with the ggml (`ggml` written little-endian,
-/// so `lmgg` on disk) or GGUF magic. An HTML error page or a partial download fails this.
+/// SHA-256 of the default voice model (`ggml-base.en.bin`), from its published file pointer at
+/// https://huggingface.co/ggerganov/whisper.cpp/raw/main/ggml-base.en.bin. The download command checks it.
+const VOICE_MODEL_SHA256: &str = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002";
+
+/// Exact sizes of the published whisper.cpp models by file name (same source as above). A file with one
+/// of these names must have exactly that size: a cut-off download is never accepted.
+const KNOWN_MODEL_BYTES: [(&str, u64); 4] = [
+    ("ggml-base.en.bin", 147_964_211),
+    ("ggml-base.bin", 147_951_465),
+    ("ggml-small.en.bin", 487_614_201),
+    ("ggml-tiny.en.bin", 77_704_715),
+];
+
+/// Whether a file of this name, size and first four bytes can be a whisper.cpp model: starts with the
+/// ggml (`ggml` written little-endian, so `lmgg` on disk) or GGUF magic, has exactly the published size
+/// when the name is a known model, and is otherwise at least [`MIN_MODEL_BYTES`] long (a custom model).
+fn model_looks_complete(file_name: &str, len: u64, magic: &[u8; 4]) -> bool {
+    if magic != b"lmgg" && magic != b"GGUF" {
+        return false;
+    }
+    match KNOWN_MODEL_BYTES
+        .iter()
+        .find(|(name, _)| *name == file_name)
+    {
+        Some((_, bytes)) => len == *bytes,
+        None => len > MIN_MODEL_BYTES,
+    }
+}
+
+/// A whisper.cpp model file that is complete: see [`model_looks_complete`]. An HTML error page or a
+/// partial download fails this.
 pub fn is_valid_model_file(path: &Path) -> bool {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -535,11 +568,15 @@ pub fn is_valid_model_file(path: &Path) -> bool {
     let Ok(meta) = file.metadata() else {
         return false;
     };
-    if !meta.is_file() || meta.len() <= MIN_MODEL_BYTES {
+    if !meta.is_file() {
         return false;
     }
     let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).is_ok() && (&magic == b"lmgg" || &magic == b"GGUF")
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    model_looks_complete(name.as_deref().unwrap_or(""), meta.len(), &magic)
 }
 
 /// Whether `ffmpeg -decoders` lists H.265 (HEVC) and H.264 video decoders.
@@ -744,7 +781,7 @@ mod tests {
     fn generates_fedora_dnf_command_and_ai_prompt() {
         let status = status_missing_all(HostOs::Linux, PackageManager::Dnf);
         let cmd = status.install_command().expect("should emit command");
-        assert!(cmd.contains("sudo dnf install -y ffmpeg-free"));
+        assert!(cmd.contains("sudo dnf install -y ffmpeg --allowerasing"));
         assert!(!cmd.contains("scrcpy"));
         assert!(
             cmd.contains("# whisper-cli: Fedora's whisper-cpp package has no command-line tool")
@@ -753,7 +790,7 @@ mod tests {
         let with_android = status
             .install_command_for(true)
             .expect("should emit command");
-        assert!(with_android.contains("sudo dnf install -y ffmpeg-free android-tools"));
+        assert!(with_android.contains("sudo dnf install -y android-tools"));
         assert!(with_android
             .contains("sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy"));
 
@@ -770,7 +807,7 @@ mod tests {
             Some("sudo pacman -S --needed ffmpeg whisper-cpp")
         );
         assert!(cmd.contains("curl -fL -o"));
-        assert!(cmd.contains(".part"));
+        assert!(cmd.contains("mktemp"));
         assert!(cmd.contains("&& mv "));
 
         let prompt = status.ai_install_prompt().expect("should emit prompt");
@@ -852,6 +889,15 @@ mod tests {
     }
 
     #[test]
+    fn fedora_without_ffmpeg_is_pointed_at_rpm_fusion_not_ffmpeg_free() {
+        let status = status_missing_all(HostOs::Linux, PackageManager::Dnf);
+        let cmd = status.install_command().expect("should emit command");
+        assert!(cmd.contains("rpmfusion-free-release"));
+        assert!(cmd.contains("sudo dnf install -y ffmpeg --allowerasing"));
+        assert!(!cmd.contains("install -y ffmpeg-free"), "{cmd}");
+    }
+
+    #[test]
     fn fedora_ffmpeg_free_without_hevc_is_not_ready_and_gets_rpm_fusion_steps() {
         let status = fedora_with_ffmpeg_free();
         assert!(!status.is_feedback_ready());
@@ -910,6 +956,76 @@ mod tests {
         assert!(!is_valid_model_file(&write("short.bin", b"lmgg", 1000)));
         assert!(!is_valid_model_file(&dir.join("missing.bin")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn known_models_must_have_exactly_the_published_size() {
+        let name = "ggml-base.en.bin";
+        assert!(model_looks_complete(name, 147_964_211, b"lmgg"));
+        // A 2 MB prefix of the real file, or one byte short or long, is not the model
+        assert!(!model_looks_complete(name, 2_000_000, b"lmgg"));
+        assert!(!model_looks_complete(name, 147_964_210, b"lmgg"));
+        assert!(!model_looks_complete(name, 147_964_212, b"lmgg"));
+        assert!(!model_looks_complete(name, 147_964_211, b"<!DO"));
+        // A custom model is accepted by magic and a minimum size
+        assert!(model_looks_complete("my-model.bin", 2_000_000, b"GGUF"));
+        assert!(!model_looks_complete(
+            "my-model.bin",
+            2_000_000,
+            b"\0\0\0\0"
+        ));
+        assert!(!model_looks_complete("my-model.bin", 1_000, b"GGUF"));
+    }
+
+    #[test]
+    fn model_file_named_like_a_known_model_is_checked_on_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("reelbrief-model-known-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ggml-base.en.bin");
+        let mut bytes = b"lmgg".to_vec();
+        bytes.resize(2_000_000, 0);
+        std::fs::write(&path, bytes).unwrap();
+        assert!(
+            !is_valid_model_file(&path),
+            "a cut-off known model must not pass"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_download_checks_the_published_checksum_before_moving_into_place() {
+        for (os, pm) in [
+            (HostOs::Linux, PackageManager::Pacman),
+            (HostOs::MacOs, PackageManager::Brew),
+            (HostOs::Windows, PackageManager::Winget),
+        ] {
+            let cmd = status_missing_all(os, pm).model_download_command();
+            assert!(cmd.contains(VOICE_MODEL_SHA256), "{os}: {cmd}");
+            assert!(cmd.contains("ggml-base.en.bin"), "{os}");
+            let check = cmd
+                .find(if os == HostOs::Windows {
+                    "Get-FileHash"
+                } else {
+                    "-c -"
+                })
+                .unwrap();
+            let place = cmd
+                .find(if os == HostOs::Windows {
+                    "Move-Item"
+                } else {
+                    "mv "
+                })
+                .unwrap();
+            assert!(
+                check < place,
+                "{os}: the file must be checked before it is moved into place"
+            );
+        }
+        let linux = status_missing_all(HostOs::Linux, PackageManager::Apt).model_download_command();
+        assert!(linux.contains("mktemp") && linux.contains("sha256sum"));
+        let mac = status_missing_all(HostOs::MacOs, PackageManager::Brew).model_download_command();
+        assert!(mac.contains("shasum -a 256"));
     }
 
     #[cfg(unix)]

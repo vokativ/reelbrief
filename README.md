@@ -50,7 +50,7 @@ You only need the tools for the modes you use. Everything is free and runs local
 **Windows & Linux quick commands**:
 - **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy` *(+ `whisper-cli` from `ggml-org/whisper.cpp`)*. The finished Windows app will ship through the Microsoft Store ([details](docs/SIGNING_AND_DISTRIBUTION.md)).
 - **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb` *(+ `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+; otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*. For Android Mobile Mode add `sudo apt install -y scrcpy` on Ubuntu / Mint (Debian's main archive has no `scrcpy` package; get it from [scrcpy releases](https://github.com/Genymobile/scrcpy/releases)).
-- **Fedora**: `sudo dnf install -y ffmpeg-free android-tools`, then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy` *(Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
+- **Fedora**: `sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install -y ffmpeg android-tools --allowerasing` (the full ffmpeg from RPM Fusion: Fedora's own `ffmpeg-free` cannot read the H.265 recordings Macs make), then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy` *(Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
 - **Arch / Omarchy**: `sudo pacman -S --needed ffmpeg whisper-cpp android-tools scrcpy`
 
 > **Beginner Shortcut:** Don't want to run terminal commands? Paste this into your AI coding assistant:

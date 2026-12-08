@@ -40,8 +40,10 @@ winget install Gyan.FFmpeg
   ```
 - **Fedora**:
   ```bash
-  sudo dnf install -y ffmpeg-free
+  sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+  sudo dnf install -y ffmpeg --allowerasing
   ```
+  (This is the full ffmpeg from RPM Fusion. Fedora's own `ffmpeg-free` has no H.265 decoder, so it cannot read recordings made on a Mac. `reelbrief-cli doctor` tells you if your ffmpeg is the limited one. On a machine that already has `ffmpeg-free`, use `sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing` for the second step.)
 - **Arch Linux**:
   ```bash
   sudo pacman -S --needed ffmpeg
@@ -86,11 +88,11 @@ Windows and Linux don't ship a built-in speech engine or video toolkit that Reel
   ```
 - **Fedora** (Fedora's `whisper-cpp` package has no command-line tool, so build `whisper-cli` yourself):
   ```bash
-  sudo dnf install -y ffmpeg-free cmake gcc-c++
+  sudo dnf install -y cmake gcc-c++   # ffmpeg: see the Fedora steps above (RPM Fusion)
   git clone https://github.com/ggml-org/whisper.cpp.git && cd whisper.cpp
   cmake -B build && cmake --build build -j && sudo cp build/bin/whisper-cli /usr/local/bin/
   ```
-  (Plain `ffmpeg` on Fedora needs RPM Fusion; `ffmpeg-free` works fine for ReelBrief.)
+  (Fedora's `ffmpeg-free` cannot read H.265 recordings, so use the RPM Fusion ffmpeg unless `reelbrief-cli doctor` says your ffmpeg can read H.265 and H.264.)
 - **Arch Linux / Omarchy** (`whisper-cpp` is in the official `extra` repository and includes `whisper-cli`):
   ```bash
   sudo pacman -S --needed ffmpeg whisper-cpp
