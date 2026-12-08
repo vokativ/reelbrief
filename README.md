@@ -2,15 +2,45 @@
 
 **Show and tell for your screen. Private and free on your computer.**
 
-Record your screen while you talk. ReelBrief turns what you say into numbered notes, each with the screenshots that show it: a **BEFORE** and **AFTER** pair (zoomed in on what changed) when the screen changed, or one clean shot when it didn't.
+Hit record. Click through your app and say what's wrong. Stop.
 
-Hand the folder to a teammate or paste one prompt into your AI assistant. No typing long bug reports. No manual screenshots. No cloud uploads. No API fees.
+ReelBrief writes it up: one numbered note per thing you said, each with the screenshots that show it. Hand the folder to a developer, or paste one prompt into your AI assistant.
+
+No typing. No manual screenshots. No uploads. No API fees.
+
+---
+
+## Why Not Just Send a Screen Recording?
+
+A video makes someone else do the work. They have to watch all of it, scrub back, pause, and write down what you meant. An AI has it worse.
+
+| | Screen recording (QuickTime, OBS, Loom) | ReelBrief |
+| :--- | :--- | :--- |
+| **What they get** | One long video | Numbered notes, each with a before/after screenshot |
+| **Time to understand it** | As long as the video, or longer | A minute of reading |
+| **For an AI** | Many coding assistants can't open video at all. Gemini, which can, reads 6,000–18,000 tokens per minute of video ([source](https://ai.google.dev/gemini-api/docs/tokens)) | Text and a few pictures. Any assistant can read it |
+| **Short-lived things** (a toast, a flicker) | Easy to miss when scrubbing, or between the AI's 1-per-second frames | Caught and saved as their own before/after pair |
+| **Your words** | Buried in the audio | Written out, where you said them |
+| **Privacy** | Often uploaded to a cloud | Stays on your computer |
+
+You still get a video when you want one: **Brief + Video** keeps it, and **Video** is a plain screen recorder.
+
+---
+
+## How It Works
+
+1. **Talk.** Press **`⌘⇧9`** and talk through what you see.
+2. **Flag.** Something's wrong? Press **`⌘⇧8`**, or just say "flag this".
+3. **Stop.** Press **`⌘⇧9`** again. On macOS 26+ your notes are ready about a second later.
+4. **Paste.** Check the notes, then click **Save & Copy AI Prompt**.
+
+On Linux and Windows the shortcuts use **`Ctrl ⇧`** instead of **`⌘⇧`**.
 
 | Platform | Status |
 | :--- | :--- |
-| **macOS** | Native app (Swift). Where ReelBrief started; the most complete version. |
-| **Linux** | Desktop app (Qt) on the shared Rust engine. Records and makes briefs; tested on Arch / Omarchy, Debian, Fedora, Mint, Ubuntu, openSUSE, on GNOME, KDE, Sway and Hyprland. |
-| **Windows** | Same desktop app and engine, built in CI. Hands-on testing is next; it will ship through the Microsoft Store. |
+| **macOS** | Native app. Where ReelBrief started, and the most complete version. |
+| **Linux** | Desktop app on the shared engine. Records and makes briefs. |
+| **Windows** | Same app as Linux, built in CI. Testing on real machines is next. |
 
 ---
 
@@ -18,7 +48,7 @@ Hand the folder to a teammate or paste one prompt into your AI assistant. No typ
 
 ### macOS
 
-Everything lives in the menu bar: pick what to save, press **Record** (or **`⌘⇧9`** from any app), and flag problems with **`⌘⇧8`** while you talk.
+Everything lives in the menu bar: pick what to save, press **Record**, flag while you talk.
 
 <table>
   <tr>
@@ -31,7 +61,7 @@ Everything lives in the menu bar: pick what to save, press **Record** (or **`⌘
   </tr>
 </table>
 
-The first launch opens **Setup & How to Use**: permissions, the three modes and where briefs are saved, in one window.
+The first launch opens **Setup & How to Use**: permissions, modes and where briefs go, in one window.
 
 <p align="center">
   <img src="docs/screenshots/macos/setup.png" width="600" alt="Setup window: talk, flag, paste; permissions granted; Brief mode chosen; save folder">
@@ -39,14 +69,14 @@ The first launch opens **Setup & How to Use**: permissions, the three modes and 
 
 ### Linux (Omarchy / Hyprland)
 
-The same design on Linux. The recording pill sits at the bottom of the screen while you record: timer, the flag shortcut (**`Ctrl ⇧ 8`**) and a **Flag** button with a count. Its keys light up when you flag with the shortcut. The pill is kept out of the recording.
+The same design. A small pill shows while you record: timer, flag shortcut, and a **Flag** button with a count. The pill stays out of the recording.
 
 <p align="center">
   <img src="docs/screenshots/linux/pill-flagged-dark.png" width="380" alt="Recording pill: 00:05, two flags">
   <img src="docs/screenshots/linux/pill-flagged-lit-dark.png" width="380" alt="Recording pill right after the flag shortcut: the key caps and Flag button light up">
 </p>
 
-The panel opens from the tray: pick a mode, switch the microphone and computer sound, record, and copy the AI prompt. It follows the desktop's light or dark setting.
+The panel opens from the tray. It follows your light or dark setting.
 
 <table>
   <tr>
@@ -61,135 +91,108 @@ The panel opens from the tray: pick a mode, switch the microphone and computer s
   </tr>
 </table>
 
-Captured from the running app with `cross-platform/desktop/tools/live-shots.sh` (it records nothing and leaves your settings alone).
-
 ### Windows
 
-Coming next: the same desktop app as Linux, with a tray icon and the recording pill. Screenshots once it has run on real Windows machines. See [docs/WINDOWS_HANDOFF.md](docs/WINDOWS_HANDOFF.md) for where it stands.
+Coming next: the same app as Linux. Screenshots once it has run on real machines. See [where it stands](docs/WINDOWS_HANDOFF.md).
 
 ---
 
-## Why Use ReelBrief
+## Get Started (macOS)
 
-- **Talk, don't type.** Point at bugs and ideas while speaking naturally.
-- **Flag the moment.** Press **`⌘⇧8`** (**`Ctrl ⇧ 8`** on Linux and Windows), click **Flag** on the recording pill, or just say **“flag this”**. The shortcut is the best way: it keeps open menus and dropdowns on screen. Flagged moments always get a screenshot and go to the top of the AI's list. Everything else is automatic.
-- **Automatic before/after shots.** When a popup opens, a toast flashes, or a layout shifts, ReelBrief saves the frame before and after as separate images, zoomed in on the change, plus a whole-screen view with the change outlined.
-- **One note per thought.** Your speech is split into notes by topic and pauses, not cut mid-sentence. The **Check your notes** window lets you delete noise and fix words. Sorting notes into Bug / Idea / Question / Works well is an optional switch there; on Macs with Apple Intelligence, the on-device model suggests the types, and the brief marks those as *(suggested)* so your AI treats them as hints, not as your words.
-- **Ready right after Stop.** On macOS 26+ your voice is transcribed and the screen is scanned *while* you record, so a 6-minute recording is ready in well under a second after Stop instead of ~20 s. If live speech can't run (unsupported language, Whisper), that part simply happens after recording as before.
-- **Advanced: clicks as steps (off by default, macOS).** Turn it on in **More settings & devices › Advanced** and ReelBrief writes down *when and where* you clicked and which app/window was in front, so the AI can repeat your steps. It **never records typing** and never reads text fields. “Name the buttons I click” (needs Accessibility) turns a position into “Clicked the Save button”.
-- **Nothing leaves your computer.** On macOS 26+, speech-to-text uses Apple's on-device speech recognition and video is read with AVFoundation, so a brief needs **nothing installed**. On Linux and Windows, the free, local whisper.cpp and ffmpeg do the same job. Temporary videos delete automatically unless you keep them.
-- **AI-safe by default.** The brief tells your AI to look at the pictures, list the issues, and ask before changing code. A `feedback/.gitignore` keeps recordings out of git.
-- **Video mode.** Need a plain `.mp4` screen recording that *never* turns into a screenshot by accident? Pick **Video** and it saves straight to `~/Movies/ReelBrief/` on a Mac.
-- **Record one app (macOS).** In **More settings & devices › What to Record**, pick “Only Safari” (or any app) so other windows and notifications stay out of the brief.
-- **Phone & Simulator mode (macOS).** Plug in an Android phone or boot an iOS Simulator and pick it under **More settings & devices › Screen or Device**. ReelBrief captures the phone screen, your Mac mic, and live device logs on one timeline.
-
----
-
-## Three Modes
-
-Pick one in the menu bar window (or the Linux panel) before you press **Record**:
-
-1. **Brief** *(default)*: notes of what you said, with pictures, and one prompt for your AI. The video is deleted.
-2. **Brief + Video**: the same brief, and the `.mp4` is kept.
-3. **Video**: a plain `.mp4`, no notes or pictures. On a Mac it saves to `~/Movies/ReelBrief/`.
-
-Want to choose every time? Turn on **Ask which mode to use** in **More settings & devices**, and **`⌘⇧9`** asks before it starts.
-
----
-
-## What You Need Installed (By Mode)
-
-You only need the tools for the modes you use. Everything is free and runs locally. *(See [docs/REQUIREMENTS_AND_SETUP.md](docs/REQUIREMENTS_AND_SETUP.md) for Windows & Linux commands.)*
-
-| Mode | What You Need on Mac |
-| :--- | :--- |
-| **Video** *(plain screen recorder)* | **Nothing extra!** Uses built-in macOS ScreenCaptureKit (screen + mic + system audio). |
-| **Brief / Brief + Video** *(desktop)* | **macOS 26+: nothing extra** (built-in Apple speech + AVFoundation). macOS 15: `brew install whisper-cpp` *(+ offline ~148 MB voice model, auto-downloaded)* |
-| **Android phone** *(screen + voice + logs)* | `brew install android-platform-tools scrcpy` |
-| **iOS Simulator** *(screen + voice + logs)* | **Xcode** *(provides `xcrun simctl`)* |
-
-**Windows & Linux quick commands**:
-- **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy` *(+ `whisper-cli` from `ggml-org/whisper.cpp`)*. The finished Windows app will ship through the Microsoft Store ([details](docs/SIGNING_AND_DISTRIBUTION.md)).
-- **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb` *(+ `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+; otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*. For Android Mobile Mode add `sudo apt install -y scrcpy` on Ubuntu / Mint (Debian's main archive has no `scrcpy` package; get it from [scrcpy releases](https://github.com/Genymobile/scrcpy/releases)).
-- **Fedora**: `sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install -y ffmpeg android-tools --allowerasing` (the full ffmpeg from RPM Fusion: Fedora's own `ffmpeg-free` cannot read the H.265 recordings Macs make), then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy` *(Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
-- **Arch / Omarchy**: `sudo pacman -S --needed ffmpeg whisper-cpp android-tools scrcpy`
-
-> **Beginner Shortcut:** Don't want to run terminal commands? Paste this into your AI coding assistant:
-> *"Check my OS and install the free local tools needed for ReelBrief (desktop briefs / Android / iOS Simulator) using my system package manager."*
-
----
-
-## Quick Start (macOS)
-
-### 1. Prerequisites
-
-- **macOS 15+** (Apple Silicon recommended)
-- macOS 26+: nothing else. macOS 15 only: [Homebrew](https://brew.sh) + `brew install whisper-cpp` (for Feedback modes)
-- To build from source: Xcode 26 (the macOS 26 SDK; the Speech code needs it). The built app still runs on macOS 15 and later.
-
-### 2. Build & Install
+Needs macOS 15 or later. On macOS 26+, nothing else to install.
 
 ```bash
 git clone https://github.com/vokativ/reelbrief.git
 cd reelbrief
 ./scripts/build-app.sh
-```
-
-This builds `~/Applications/ReelBrief.app`, installs the `reelbrief-process` CLI, and, on macOS 15 only, downloads the offline Whisper voice model (~148 MB) plus a small silence detector file (<1 MB) that keeps word timing accurate.
-
-### 3. Open & Record
-
-```bash
 open ~/Applications/ReelBrief.app
 ```
 
-1. The **Setup & How to Use** window opens: allow Screen Recording and the Microphone, pick a mode, and pick your save folder (your project folder, so your AI finds the brief). You can open it again from **Setup & Guide…** in the menu.
-2. Press **`⌘⇧9`** from any app (or **Record** in the menu bar) to start. Talk through what you see.
-3. When something is wrong, press **`⌘⇧8`** (or click **Flag**, or say “flag this”).
-4. Press **`⌘⇧9`** again to stop.
-5. The **Check your notes** window opens: remove anything that isn't feedback, fix words, and optionally sort notes into Bug / Idea / Question / Works well. (Optional: turn off **Show my notes when it's done** to skip it.)
-6. Click **Save & Copy AI Prompt** and paste it into your AI assistant (Antigravity, Claude Code, Cursor, Lovable, v0, Bolt, Codex). The prompt asks the AI to list the issues and check with you before changing code.
+Follow the setup window. Pick your project folder as the save folder, so your AI finds the brief.
 
-On Linux, build and run the desktop app from [`cross-platform/desktop/`](cross-platform/desktop/README.md); the shortcuts are **`Ctrl ⇧ 9`** and **`Ctrl ⇧ 8`**.
-
-*(MacBook notch tip: if the menu bar icon is hidden behind the notch, open `ReelBrief.app` again from Spotlight or Applications; it opens **Setup & How to Use**, where you can check everything and start.)*
+Linux: build the desktop app from [`cross-platform/desktop/`](cross-platform/desktop/README.md).
 
 ---
 
-## What Gets Saved
+# The Details
 
-Every feedback session saves into `<your-folder>/feedback/latest/`:
+<details open>
+<summary><b>Features</b></summary>
 
-- **`FEEDBACK.md`** — Instructions for the AI, a “notes at a glance” table, then one section per note: what you said, where (app/window), the steps you clicked, and its screenshots (plus collapsible device logs for phone/simulator recordings).
-- **`screenshots/`** — `01a-before.png` / `01a-after.png` (zoomed in when the change is small), `01a-context.png` (whole screen with the change outlined in red), or a single `01a.png`. Every image has a label bar with its time. Clicks show as a ring.
-- **`transcript.md`** — Full timestamped transcript with 🚩 flags.
-- **`session.json`** / **`events.json`** — Structured data (notes, words, clicks, flags).
+- **Flagging.** Three ways: **`⌘⇧8`**, the **Flag** button on the recording pill, or saying "flag this". The shortcut is best: clicking the pill closes open menus and dropdowns first. Flagged moments always get a screenshot and go to the top of the AI's list.
+- **Before/after shots.** When a popup opens, a toast flashes, or a layout shifts, ReelBrief saves the frame before and after, zoomed in on the change, plus a whole-screen view with the change outlined.
+- **One note per thought.** Speech is split by topic and pauses, not mid-sentence.
+- **Check your notes.** A review window after each recording: delete noise, fix words. Optionally sort notes into Bug / Idea / Question / Works well. On Macs with Apple Intelligence, the on-device model suggests types; the brief marks them *(suggested)* so your AI treats them as hints. Turn the window off with **Show my notes when it's done**.
+- **Ready right after Stop.** On macOS 26+, speech and screen are processed *while* you record. A 6-minute recording is ready in under a second instead of ~20 s. When live speech can't run (unsupported language, Whisper), that part runs after Stop.
+- **AI-safe prompt.** The brief tells your AI to look at the pictures, list the issues, and ask before changing code.
+- **Clicks as steps (macOS, off by default).** **More settings & devices › Advanced.** Records when and where you clicked and which window was in front, so the AI can repeat your steps. Never records typing or reads text fields. "Name the buttons I click" (needs Accessibility) turns a position into "Clicked the Save button".
+- **Record one app (macOS).** **More settings & devices › What to Record**: "Only Safari" keeps other windows and notifications out.
+- **Phone & Simulator (macOS).** Plug in an Android phone or boot an iOS Simulator, then pick it under **More settings & devices › Screen or Device**. Phone screen, Mac mic and live device logs on one timeline.
+- **Private.** On macOS 26+, speech uses Apple's on-device recognition and video is read with AVFoundation. On Linux and Windows, local whisper.cpp and ffmpeg do the same. Temporary videos are deleted unless you keep them.
 
-`feedback/` gets its own `.gitignore` (`*`), so recordings and screenshots never end up in your repo.
-
----
-
-## Plans & Cross-Platform Engine
-
-- **[System Tools & Dependencies Guide](docs/REQUIREMENTS_AND_SETUP.md)** — Exact per-mode install commands for macOS, Windows, and Linux.
-- **[Windows & Linux Parity Checklist](docs/PLATFORM_PARITY.md)** — Everything the macOS app does that Windows/Linux doesn't yet.
-- **[Linux & Windows Feasibility](docs/LINUX_WINDOWS_FEASIBILITY.md)** — Per-desktop integration matrix (Omarchy, KDE, Mint, GNOME), recorder plan, Windows risks and decisions.
-- **[Can Windows & Linux Be "Nothing to Install"?](docs/NATIVE_TOOLS_RESEARCH.md)** — Which built-in OS tools we can use, per setup and hardware.
-- **[Linux Packaging Plan](docs/LINUX_PACKAGING.md)** — Native .deb/.rpm/AUR, pinned tools, change-driven install check and CI budget.
-- **[Design Lessons](docs/DESIGN_LESSONS.md)** — What we take from Not Boring's apps for macOS, Windows and Linux.
-- **[Signing & Distribution Guide](docs/SIGNING_AND_DISTRIBUTION.md)** — macOS Developer ID notarization, Windows Microsoft Store (MSIX), and Linux packaging.
-- **[Cross-Platform Rust Engine (`cross-platform/`)](cross-platform/README.md)** — Shared pure-Rust core and CLI (`reelbrief-core` + `reelbrief-cli`) for Windows, Linux, and macOS.
-- **[UX & Communication Plan](docs/UX_COMMUNICATION_PLAN.md)** — Plain-English messaging and 3-tier progressive disclosure.
-- **[Cross-Platform Plan (Windows & Linux)](docs/CROSS_PLATFORM_PLAN.md)** — Native GUI vs. Tauri analysis and Rust `iced` + native tray roadmap.
-- **[Mobile Device Mode Plan (iOS & Android)](docs/MOBILE_DEVICE_MODE_PLAN.md)** — Synchronized phone screen + voice + device logs.
-- **[Native NPU & Chipset Acceleration Guide](docs/NPU_ACCELERATION_PLAN.md)** — Local hardware acceleration across Apple Silicon, Windows NPU/GPU, and Linux.
-
----
+</details>
 
 <details>
-<summary>For Developers & CLI Usage</summary>
+<summary><b>Modes</b></summary>
 
-### Standalone CLI (`reelbrief-process`)
+Pick one in the menu bar window (or the Linux panel) before you record:
+
+1. **Brief** *(default)*: notes, pictures, and one prompt for your AI. The video is deleted.
+2. **Brief + Video**: the same brief, and the `.mp4` is kept.
+3. **Video**: a plain `.mp4`, nothing else. On a Mac it saves to `~/Movies/ReelBrief/`.
+
+To choose every time, turn on **Ask which mode to use** in **More settings & devices**.
+
+</details>
+
+<details>
+<summary><b>What gets saved</b></summary>
+
+Each brief goes into `<your-folder>/feedback/latest/`:
+
+- **`FEEDBACK.md`**: instructions for the AI, a "notes at a glance" table, then one section per note: what you said, where (app/window), the steps you clicked, its screenshots, and collapsible device logs for phone/simulator recordings.
+- **`screenshots/`**: `01a-before.png` / `01a-after.png` (zoomed in when the change is small), `01a-context.png` (whole screen, change outlined in red), or a single `01a.png`. Each image has a time label. Clicks show as a ring.
+- **`transcript.md`**: the full timestamped transcript with 🚩 flags.
+- **`session.json`** / **`events.json`**: structured data (notes, words, clicks, flags).
+
+`feedback/` gets its own `.gitignore` (`*`), so recordings never end up in your repo.
+
+</details>
+
+<details>
+<summary><b>What to install, by mode</b></summary>
+
+Everything is free and runs locally. Full commands per OS: [docs/REQUIREMENTS_AND_SETUP.md](docs/REQUIREMENTS_AND_SETUP.md).
+
+| Mode | macOS |
+| :--- | :--- |
+| **Video** | Nothing. Uses ScreenCaptureKit (screen, mic, system audio). |
+| **Brief / Brief + Video** | macOS 26+: nothing. macOS 15: `brew install whisper-cpp` (the ~148 MB voice model downloads on its own). |
+| **Android phone** | `brew install android-platform-tools scrcpy` |
+| **iOS Simulator** | Xcode (provides `xcrun simctl`) |
+
+- **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy`, plus `whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp). The finished app will ship through the Microsoft Store ([details](docs/SIGNING_AND_DISTRIBUTION.md)).
+- **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb`, plus `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+ (otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp)). For Android add `sudo apt install -y scrcpy` on Ubuntu / Mint; Debian has no `scrcpy` package, so use [scrcpy releases](https://github.com/Genymobile/scrcpy/releases).
+- **Fedora**: `sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install -y ffmpeg android-tools --allowerasing` (RPM Fusion's full ffmpeg: Fedora's `ffmpeg-free` can't read the H.265 videos Macs make), then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy`. Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- **Arch / Omarchy**: `sudo pacman -S --needed ffmpeg whisper-cpp android-tools scrcpy`
+
+Don't want to run commands? Paste this into your AI coding assistant:
+*"Check my OS and install the free local tools needed for ReelBrief (desktop briefs / Android / iOS Simulator) using my system package manager."*
+
+</details>
+
+<details>
+<summary><b>macOS build notes</b></summary>
+
+- macOS 15 or later; Apple Silicon recommended.
+- Building from source needs Xcode 26 (the macOS 26 SDK, for the Speech code). The app still runs on macOS 15.
+- `./scripts/build-app.sh` builds `~/Applications/ReelBrief.app` and installs the `reelbrief-process` CLI. On macOS 15 it also downloads the Whisper voice model (~148 MB) and a small silence detector (<1 MB) that keeps word timing accurate.
+- Menu bar icon hidden behind the MacBook notch? Open `ReelBrief.app` again from Spotlight. It opens **Setup & How to Use**.
+
+</details>
+
+<details>
+<summary><b>CLI and tests</b></summary>
 
 ```bash
 reelbrief-process /path/to/recording.mp4 \
@@ -197,29 +200,40 @@ reelbrief-process /path/to/recording.mp4 \
   --sensitivity medium
 ```
 
-Optional flags:
-- `--events <events.json>` — Flags/clicks recorded alongside the video
-- `--engine auto|apple|whisper` — Speech engine (auto = Apple on macOS 26+, else Whisper)
-- `--language <id>` — Spoken language, e.g. `en-US`, `de-DE` (default: the Mac's language)
-- `--model <path>` — Custom `whisper.cpp` GGML model path (Whisper engine only)
-- `--keep-video` — Keep the `.mp4` after processing
-- `--download-model` — Download `ggml-base.en.bin` if missing
-- `--audio <wav>` — Separate microphone audio file (Mobile Device Mode)
-- `--logs <file>` — Device log file (`--log-format android|ios`, `--start-epoch <sec>`)
-
-### Build & Test (macOS Swift)
+- `--events <events.json>`: flags/clicks recorded alongside the video
+- `--engine auto|apple|whisper`: speech engine (auto = Apple on macOS 26+, else Whisper)
+- `--language <id>`: spoken language, e.g. `en-US`, `de-DE` (default: the Mac's language)
+- `--model <path>`: custom `whisper.cpp` GGML model (Whisper only)
+- `--keep-video`: keep the `.mp4` after processing
+- `--download-model`: download `ggml-base.en.bin` if missing
+- `--audio <wav>`: separate microphone audio (phone/simulator)
+- `--logs <file>`: device log file (`--log-format android|ios`, `--start-epoch <sec>`)
 
 ```bash
-swift build
-swift test
+swift build && swift test               # macOS app
+cd cross-platform && cargo test         # shared Rust engine
 ```
 
-### Build & Test (Cross-Platform Rust)
+Linux screenshots come from the running app via `cross-platform/desktop/tools/live-shots.sh` (records nothing, leaves your settings alone).
 
-```bash
-cd cross-platform
-cargo test
-```
+</details>
+
+<details>
+<summary><b>Plans and design docs</b></summary>
+
+- [System tools & dependencies](docs/REQUIREMENTS_AND_SETUP.md): per-mode install commands for macOS, Windows, Linux.
+- [Windows & Linux parity](docs/PLATFORM_PARITY.md): what the Mac app does that Windows/Linux doesn't yet.
+- [Linux & Windows feasibility](docs/LINUX_WINDOWS_FEASIBILITY.md): per-desktop integration, recorder plan, Windows risks.
+- [Can Windows & Linux be "nothing to install"?](docs/NATIVE_TOOLS_RESEARCH.md): built-in OS tools per setup and hardware.
+- [Linux packaging](docs/LINUX_PACKAGING.md): .deb/.rpm/AUR, pinned tools, CI budget.
+- [Design lessons](docs/DESIGN_LESSONS.md): what we take from Not Boring's apps.
+- [Signing & distribution](docs/SIGNING_AND_DISTRIBUTION.md): Developer ID notarization, Microsoft Store (MSIX), Linux packages.
+- [Cross-platform Rust engine](cross-platform/README.md): `reelbrief-core` + `reelbrief-cli`.
+- [UX & communication plan](docs/UX_COMMUNICATION_PLAN.md): plain-English messaging, progressive disclosure.
+- [Cross-platform plan](docs/CROSS_PLATFORM_PLAN.md): native GUI vs. Tauri, tray roadmap.
+- [Mobile device mode](docs/MOBILE_DEVICE_MODE_PLAN.md): phone screen + voice + device logs.
+- [NPU acceleration](docs/NPU_ACCELERATION_PLAN.md): local hardware acceleration per platform.
+- [Windows handoff](docs/WINDOWS_HANDOFF.md): what was checked, and the first run on Windows.
 
 </details>
 
