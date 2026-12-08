@@ -1,6 +1,6 @@
 # License decision (research notes)
 
-Status: **open**. The repo is MIT today (`LICENSE`, `README.md:168`, `cross-platform/Cargo.toml:12`). Nothing has been changed; this branch only records the analysis.
+Status: **decided: Apache-2.0** (applied on this branch). Kept below for the reasoning. Before this change the repo was MIT.
 
 Goal as stated: free app, no revenue plan, publish to help people and build the author's name.
 

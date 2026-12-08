@@ -28,6 +28,8 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Nemanja Grujicic. Licensed under the Apache License 2.0.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>ReelBrief records your voice while you talk through feedback on screen so it can write down your notes privately on your Mac.</string>
     <key>NSScreenCaptureUsageDescription</key>

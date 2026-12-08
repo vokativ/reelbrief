@@ -41,6 +41,8 @@ if (-not (Test-Path $BinaryPath)) {
     throw "Expected release binary not found at $BinaryPath"
 }
 Copy-Item $BinaryPath (Join-Path $StageDir "reelbrief-cli.exe")
+Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE.txt")
+Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE.txt")
 
 # Stage icon assets from Resources/AppIcon.png if custom Windows Store tiles are not present.
 $SourceIcon = Join-Path $RepoRoot "Resources\AppIcon.png"

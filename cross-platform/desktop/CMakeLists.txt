@@ -142,7 +142,8 @@ else()
 endif()
 
 install(TARGETS reelbrief-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES assets/fonts/OFL-BarlowCondensed.txt assets/fonts/OFL-JetBrainsMono.txt
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE
+              assets/fonts/OFL-BarlowCondensed.txt assets/fonts/OFL-JetBrainsMono.txt
         DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/reelbrief-desktop)
 
 # --- Tests ----------------------------------------------------------------------------------

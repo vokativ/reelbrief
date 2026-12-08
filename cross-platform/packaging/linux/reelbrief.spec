@@ -3,7 +3,7 @@ Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Turn local screen and voice recordings into notes and before/after screenshots
 
-License:        MIT
+License:        Apache-2.0
 URL:            https://github.com/vokativ/reelbrief
 Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 
@@ -43,7 +43,7 @@ install -Dm0644 Resources/AppIcon.png \
   %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/com.reelbrief.app.png
 
 %files
-%license LICENSE
+%license LICENSE NOTICE
 %doc cross-platform/README.md
 %{_bindir}/reelbrief-cli
 %{_datadir}/applications/com.reelbrief.app.desktop
