@@ -35,6 +35,7 @@ public final class SessionProcessor: Sendable {
 
         // 2. Speech -> words (Apple on-device speech, or Whisper)
         let audioSourceURL = config.separateAudioURL ?? config.videoURL
+        let speechSource: SpeechTrackSource = config.separateAudioURL == nil ? config.speechTracks : .importedFile
         var words: [TranscriptWord] = []
         var engineName: String?
         var languageUsed: String?
@@ -43,8 +44,14 @@ public final class SessionProcessor: Sendable {
             words = live.words
             engineName = live.engineName
             languageUsed = live.languageIdentifier
-        } else if await MediaReader.hasSpeechAudio(audioSourceURL) {
+        } else if await MediaReader.hasSpeechAudio(audioSourceURL, source: speechSource) {
             onProgress?(.transcribing)
+            // Decoded here, with the rule above, so only the voice track is read; transcribe() reuses this file
+            try await MediaReader.extractAudioWAV(
+                from: audioSourceURL,
+                to: tempWorkDir.appendingPathComponent("audio.wav"),
+                source: speechSource
+            )
             let output = try await SpeechTranscription.transcribe(
                 audioURL: audioSourceURL,
                 engine: config.engine,

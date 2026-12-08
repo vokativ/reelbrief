@@ -1,7 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import CoreVideo
-import FeedbackCore
+@testable import FeedbackCore
 import Foundation
 import XCTest
 
@@ -165,9 +165,11 @@ final class MediaTests: XCTestCase {
         return try XCTUnwrap(sample)
     }
 
-    /// Writes an MP4 with one 1 s AAC audio track per frequency, in that order.
-    private func makeAudioTracksFile(at url: URL, frequencies: [Double]) async throws {
+    /// Writes an MP4 with one 1 s AAC audio track per frequency, in that order. Track `k` starts at
+    /// `startChunks[k]` tenths of a second (its first sample's time stamp), default 0.
+    private func makeAudioTracksFile(at url: URL, frequencies: [Double], startChunks: [Int] = []) async throws {
         let sampleRate = 44_100.0
+        let starts = frequencies.indices.map { $0 < startChunks.count ? startChunks[$0] : 0 }
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         var inputs: [AVAssetWriterInput] = []
         for _ in frequencies {
@@ -184,9 +186,10 @@ final class MediaTests: XCTestCase {
         XCTAssertTrue(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
 
+        // Appended in time order, so no input waits for another that has not been fed yet
         let chunk = 4_410
-        for index in 0..<10 {
-            for (input, frequency) in zip(inputs, frequencies) {
+        for index in 0..<(10 + (starts.max() ?? 0)) {
+            for (track, (input, frequency)) in zip(inputs, frequencies).enumerated() where (starts[track]..<(starts[track] + 10)).contains(index) {
                 while !input.isReadyForMoreMediaData {
                     try await Task.sleep(for: .milliseconds(5))
                 }
@@ -278,5 +281,199 @@ final class MediaTests: XCTestCase {
         } catch {
             // expected: there is no microphone audio
         }
+    }
+
+    // MARK: - Trusted track identity (labels missing or unreliable)
+
+    func testRecordedLanesPickTheMicrophoneWithoutLabels() {
+        let mic = AudioTrackNames.microphone
+        let sound = AudioTrackNames.computerSound
+        // Labels could not be written: the recorder's own lane list decides
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [nil, nil], source: .recordedLanes([.microphone, .computerSound])), 0)
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [nil, nil], source: .recordedLanes([.computerSound, .microphone])), 1)
+        // Microphone off, or its lane failed: a lone unlabeled track is computer sound, never the voice
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [nil], source: .recordedLanes([.computerSound])))
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [], source: .recordedLanes([])))
+        // The file does not hold what the recorder wrote
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [nil], source: .recordedLanes([.microphone, .computerSound])))
+        // A label that contradicts the recorder rejects the file
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [sound, mic], source: .recordedLanes([.microphone, .computerSound])))
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [mic, sound], source: .recordedLanes([.microphone, .computerSound])), 0)
+        // Strict rule: only a labeled microphone
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [nil], source: .labeledMicrophone))
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [sound], source: .labeledMicrophone))
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [sound, mic], source: .labeledMicrophone), 1)
+        // Imported files keep the legacy guess
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [nil], source: .importedFile), 0)
+    }
+
+    func testUnlabeledComputerSoundIsNotTranscribedWhenTheRecorderKnowsWhatItWrote() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-tracks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Naming failed: one unlabeled track. The legacy guess would take it; the recorder knows it is computer sound
+        let url = dir.appendingPathComponent("unlabeled-sound.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [1_000])
+        let guessed = await MediaReader.hasSpeechAudio(url, source: .importedFile)
+        XCTAssertTrue(guessed)
+        let trustedSound = await MediaReader.hasSpeechAudio(url, source: .recordedLanes([.computerSound]))
+        XCTAssertFalse(trustedSound)
+        let strict = await MediaReader.hasSpeechAudio(url, source: .labeledMicrophone)
+        XCTAssertFalse(strict)
+        do {
+            try await MediaReader.extractAudioWAV(from: url, to: dir.appendingPathComponent("a.wav"), source: .recordedLanes([.computerSound]))
+            XCTFail("Computer sound must not be extracted")
+        } catch {
+            // expected
+        }
+    }
+
+    func testUnlabeledTracksUseTheRecordedMicrophoneLane() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-tracks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Computer sound (1000 Hz) first, microphone (440 Hz) second, no labels at all
+        let url = dir.appendingPathComponent("unlabeled-two.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [1_000, 440])
+        let wav = dir.appendingPathComponent("audio.wav")
+        try await MediaReader.extractAudioWAV(from: url, to: wav, source: .recordedLanes([.computerSound, .microphone]))
+        XCTAssertEqual(try toneFrequency(ofWAV: wav), 440, accuracy: 440 * 0.05)
+    }
+
+    func testProcessingDefaultsToTheStrictSpeechRule() {
+        let config = ProcessingConfig(videoURL: URL(fileURLWithPath: "/tmp/x.mp4"), projectDirectory: URL(fileURLWithPath: "/tmp"))
+        XCTAssertEqual(config.speechTracks, .labeledMicrophone)
+    }
+
+    // MARK: - Timeline of the microphone WAV
+
+    func testSilenceFramesFillGapsButNotJitter() {
+        let rate = 16_000.0
+        // Starts 1 s late: 16 000 frames of silence first
+        XCTAssertEqual(MediaReader.silenceFrames(before: 1.0, writtenFrames: 0, sampleRate: rate), 16_000)
+        // A 0.5 s hole after 2 s of audio
+        XCTAssertEqual(MediaReader.silenceFrames(before: 2.5, writtenFrames: 32_000, sampleRate: rate), 8_000)
+        // Time stamp jitter of a couple of frames, overlaps, and nonsense are left alone
+        XCTAssertEqual(MediaReader.silenceFrames(before: 1.0001, writtenFrames: 16_000, sampleRate: rate), 0)
+        XCTAssertEqual(MediaReader.silenceFrames(before: 0.5, writtenFrames: 16_000, sampleRate: rate), 0)
+        XCTAssertEqual(MediaReader.silenceFrames(before: 0, writtenFrames: 0, sampleRate: rate), 0)
+        XCTAssertEqual(MediaReader.silenceFrames(before: -0.02, writtenFrames: 0, sampleRate: rate), 0)
+        XCTAssertEqual(MediaReader.silenceFrames(before: .infinity, writtenFrames: 0, sampleRate: rate), 0)
+        XCTAssertEqual(MediaReader.silenceFrames(before: 1e12, writtenFrames: 0, sampleRate: rate), 0)
+    }
+
+    /// The microphone track starts 1.0 s into the recording: the WAV must start with 1.0 s of silence.
+    func testWavKeepsTheMicrophoneStartOffset() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-offset-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Computer sound speaks from 0 s, the microphone (440 Hz) only from 1.0 s
+        let url = dir.appendingPathComponent("late-microphone.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [1_000, 440], startChunks: [0, 10])
+        let wav = dir.appendingPathComponent("audio.wav")
+        try await MediaReader.extractAudioWAV(from: url, to: wav, source: .recordedLanes([.computerSound, .microphone]))
+
+        let file = try AVAudioFile(forReading: wav)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        let rate = file.processingFormat.sampleRate
+        let first = try XCTUnwrap((0..<Int(buffer.frameLength)).first { abs(samples[$0]) > 0.1 })
+        XCTAssertEqual(Double(first) / rate, 1.0, accuracy: 0.1)
+        XCTAssertEqual(Double(file.length) / rate, 2.0, accuracy: 0.15)
+    }
+
+    // MARK: - Malformed MP4 boxes
+
+    private func box(_ type: String, _ payload: [UInt8] = []) -> [UInt8] {
+        let size = UInt32(8 + payload.count)
+        return withUnsafeBytes(of: size.bigEndian) { Array($0) } + Array(type.utf8) + payload
+    }
+
+    /// A box that says its (64-bit) size is the largest possible number.
+    private func boxWithHugeSize(_ type: String) -> [UInt8] {
+        [0, 0, 0, 1] + Array(type.utf8) + [UInt8](repeating: 0xFF, count: 8)
+    }
+
+    func testOutOfRangeBoxSizesAreRejectedWithoutTrapping() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-boxes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Top level: a box whose extended size is 2^64 - 1
+        let topLevel = dir.appendingPathComponent("top.mp4")
+        try Data(box("ftyp", Array("isom".utf8) + [0, 0, 0, 0]) + boxWithHugeSize("moov")).write(to: topLevel)
+        XCTAssertEqual(AudioTrackNames.audioHandlerNames(in: topLevel), [])
+        XCTAssertThrowsError(try AudioTrackNames.setAudioHandlerNames(["Microphone"], in: topLevel))
+
+        // Inside moov: a trak whose extended size is 2^64 - 1
+        let nested = dir.appendingPathComponent("nested.mp4")
+        try Data(box("ftyp", Array("isom".utf8) + [0, 0, 0, 0]) + box("moov", boxWithHugeSize("trak"))).write(to: nested)
+        XCTAssertEqual(AudioTrackNames.audioHandlerNames(in: nested), [])
+
+        // The nested parser itself, also with a 32-bit size beyond the end and an extended size smaller than its header
+        XCTAssertEqual(AudioTrackNames.boxes(in: boxWithHugeSize("trak"), range: 0..<16).count, 0)
+        XCTAssertEqual(AudioTrackNames.boxes(in: [0xFF, 0xFF, 0xFF, 0xFF] + Array("trak".utf8), range: 0..<8).count, 0)
+        XCTAssertEqual(AudioTrackNames.boxes(in: [0, 0, 0, 1] + Array("trak".utf8) + [0, 0, 0, 0, 0, 0, 0, 4], range: 0..<16).count, 0)
+        // A well-formed box is still found
+        XCTAssertEqual(AudioTrackNames.boxes(in: box("trak", [1, 2, 3]), range: 0..<11).map { $0.type }, ["trak"])
+    }
+
+    // MARK: - Which requested lanes made it into the recording
+
+    func testRecordedAudioReportsMissingLanes() {
+        let all = RecordedAudio(outcomes: [(.microphone, .written), (.computerSound, .written)])
+        XCTAssertEqual(all.lanes, [.microphone, .computerSound])
+        XCTAssertNil(all.missingNotice)
+        XCTAssertEqual(all.speechTracks, .recordedLanes([.microphone, .computerSound]))
+
+        // Nothing arrived from the microphone: not a failure, but the user is told
+        let silent = RecordedAudio(outcomes: [(.microphone, .noAudio), (.computerSound, .written)])
+        XCTAssertEqual(silent.lanes, [.computerSound])
+        XCTAssertEqual(silent.missing, [MissingAudioLane(lane: .microphone, outcome: .noAudio)])
+        XCTAssertTrue(silent.failedLanes.isEmpty)
+        XCTAssertEqual(silent.missingNotice, "No microphone was picked up.")
+        // ...and what is left is never read as speech
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [nil], source: silent.speechTracks))
+
+        // A write error is a failure, kept apart from "nothing arrived"
+        let broken = RecordedAudio(outcomes: [(.microphone, .failed("disk full")), (.computerSound, .noAudio)])
+        XCTAssertEqual(broken.failedLanes.map(\.lane), [.microphone])
+        XCTAssertEqual(broken.missingNotice, "The microphone could not be saved and no computer sound was picked up.")
+        XCTAssertTrue(broken.lanes.isEmpty)
+    }
+
+    func testRecoveryKeepsTheVideoAndSoundFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-recover-\(UUID().uuidString)")
+        let root = dir.appendingPathComponent("recovered")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = dir.appendingPathComponent("rec.mp4")
+        let mic = dir.appendingPathComponent("mic.m4a")
+        try Data([1]).write(to: video)
+        try Data([2]).write(to: mic)
+
+        let kept = RecordingRecovery.preserve(video: video, audioFiles: [(.microphone, mic)], in: root)
+        XCTAssertTrue(kept.leftBehind.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: kept.video), Data([1]))
+        XCTAssertEqual(kept.video.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL, root.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: kept.video.deletingLastPathComponent().appendingPathComponent("Microphone.m4a")), Data([2]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: video.path))
+
+        // A second recovery with the same name gets its own folder
+        try Data([3]).write(to: video)
+        let again = RecordingRecovery.preserve(video: video, audioFiles: [], in: root)
+        XCTAssertNotEqual(again.video.deletingLastPathComponent(), kept.video.deletingLastPathComponent())
+
+        // A folder that cannot be created leaves everything where it was
+        try Data([4]).write(to: video)
+        try Data([5]).write(to: mic)
+        let blocked = RecordingRecovery.preserve(video: video, audioFiles: [(.microphone, mic)], in: dir.appendingPathComponent("rec.mp4"))
+        XCTAssertEqual(blocked.video, video)
+        XCTAssertEqual(blocked.leftBehind, [mic])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
     }
 }

@@ -122,7 +122,7 @@ final class ReportTests: XCTestCase {
             .contains("`/tmp/proj/feedback/latest/FEEDBACK.md`"))
     }
 
-    func testReviewEditsAreAppliedAndUnusedImagesDeleted() throws {
+    func testReviewEditsAreApplied() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rb-review-\(UUID().uuidString)")
         let session = root.appendingPathComponent("feedback/2026-12-07_10-00-00")
         let shots = session.appendingPathComponent("screenshots")
@@ -144,7 +144,8 @@ final class ReportTests: XCTestCase {
         XCTAssertTrue(md.contains("Originally transcribed as: “When I click save nothing happens.”"))
         XCTAssertFalse(md.contains("let me go back"))
         XCTAssertTrue(md.contains("The reviewer checked these notes"))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: shots.appendingPathComponent("02a.png").path))
+        // A removed note's pictures stay until the brief is deleted, so Restore can bring them back.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: shots.appendingPathComponent("02a.png").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: shots.appendingPathComponent("01a-after.png").path))
 
         let reloaded = try SessionMetadata.load(from: session.appendingPathComponent("session.json"))
@@ -152,6 +153,29 @@ final class ReportTests: XCTestCase {
         XCTAssertTrue(reloaded.notes[1].isRemoved)
         XCTAssertNotNil(reloaded.reviewedAt)
         XCTAssertEqual(reloaded.schemaVersion, 2)
+    }
+
+    func testRemoveSaveRestoreSaveKeepsPictureLinksAlive() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rb-restore-\(UUID().uuidString)")
+        let session = root.appendingPathComponent("feedback/2026-12-07_10-00-00")
+        let shots = session.appendingPathComponent("screenshots")
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["01a-after.png", "01a-before.png", "01a-context.png", "02a.png", "03a.png"] {
+            FileManager.default.createFile(atPath: shots.appendingPathComponent(name).path, contents: Data([1]))
+        }
+
+        var meta = sampleMetadata()
+        meta.notes[1].isRemoved = true
+        try MarkdownReportWriter.saveReviewedSession(meta, sessionDirectory: session)
+        meta.notes[1].isRemoved = false
+        try MarkdownReportWriter.saveReviewedSession(meta, sessionDirectory: session)
+
+        let md = try String(contentsOf: session.appendingPathComponent("FEEDBACK.md"), encoding: .utf8)
+        for path in meta.notes.flatMap({ $0.shots.flatMap(\.imagePaths) }) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: session.appendingPathComponent(path).path), path)
+        }
+        XCTAssertTrue(md.contains("02a.png"))
     }
 
     func testWriteReportsCreatesGitIgnoreAndLatestLink() throws {

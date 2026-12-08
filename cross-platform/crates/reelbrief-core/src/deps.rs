@@ -4,6 +4,8 @@ use std::env;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Plain-words name of ffmpeg lacking the HEVC/H.264 decoders in missing-item lists.
+const VIDEO_CODECS_LABEL: &str = "video codecs (H.265)";
 /// Plain-words name of the voice model in missing-item lists.
 const VOICE_MODEL_LABEL: &str = "voice model";
 const VOICE_MODEL_URL: &str =
@@ -58,10 +60,17 @@ impl fmt::Display for PackageManager {
 pub struct DependencyStatus {
     pub os: HostOs,
     pub package_manager: PackageManager,
+    /// Lowercase `ID` and `ID_LIKE` words from `/etc/os-release` (Linux only; empty when unknown).
+    #[serde(default)]
+    pub distro_ids: Vec<String>,
     pub has_ffmpeg: bool,
     pub has_ffprobe: bool,
+    /// ffmpeg can decode H.265 (HEVC) and H.264 screen recordings. Fedora's own `ffmpeg-free` cannot.
+    /// Only checked when ffmpeg is found.
+    pub has_video_decoders: bool,
     pub has_whisper_cli: bool,
-    /// The voice model file (`ggml-base.en.bin`) exists at `whisper::default_model_path()`.
+    /// A usable voice model (`ggml-base.en.bin`) exists at `whisper::default_model_path()`: a
+    /// complete ggml file, not an empty or half-downloaded one.
     pub has_whisper_model: bool,
     pub has_adb: bool,
     pub has_scrcpy: bool,
@@ -70,7 +79,16 @@ pub struct DependencyStatus {
 impl DependencyStatus {
     /// True when core local feedback processing (`ffmpeg`, `ffprobe`, `whisper-cli` and the voice model) is ready.
     pub fn is_feedback_ready(&self) -> bool {
-        self.has_ffmpeg && self.has_ffprobe && self.has_whisper_cli && self.has_whisper_model
+        self.has_ffmpeg
+            && self.has_ffprobe
+            && self.has_video_decoders
+            && self.has_whisper_cli
+            && self.has_whisper_model
+    }
+
+    /// ffmpeg is installed but cannot read H.265/H.264 recordings.
+    fn lacks_video_decoders(&self) -> bool {
+        self.has_ffmpeg && !self.has_video_decoders
     }
 
     /// True when Android USB screen + log capture (`adb`, `scrcpy`) is ready.
@@ -83,6 +101,9 @@ impl DependencyStatus {
         let mut missing = Vec::new();
         if !self.has_ffmpeg || !self.has_ffprobe {
             missing.push("ffmpeg");
+        }
+        if self.lacks_video_decoders() {
+            missing.push(VIDEO_CODECS_LABEL);
         }
         if !self.has_whisper_cli {
             missing.push("whisper-cli");
@@ -158,6 +179,8 @@ impl DependencyStatus {
                 }
             }
             PackageManager::Apt => {
+                // Debian's main repositories do not carry scrcpy (Ubuntu's do)
+                let scrcpy_in_main = self.distro_ids.iter().any(|id| id == "ubuntu");
                 let mut pkgs = Vec::new();
                 if missing_ffmpeg {
                     pkgs.push("ffmpeg");
@@ -165,11 +188,17 @@ impl DependencyStatus {
                 if missing_adb {
                     pkgs.push("adb");
                 }
-                if missing_scrcpy {
+                if missing_scrcpy && scrcpy_in_main {
                     pkgs.push("scrcpy");
                 }
                 if !pkgs.is_empty() {
                     lines.push(format!("sudo apt install -y {}", pkgs.join(" ")));
+                }
+                if missing_scrcpy && !scrcpy_in_main {
+                    lines.push(
+                        "# scrcpy: Debian's own repositories may not have it; on Ubuntu run sudo apt install scrcpy, otherwise see https://github.com/Genymobile/scrcpy/blob/master/doc/linux.md"
+                            .to_string(),
+                    );
                 }
                 if missing_whisper {
                     lines.push(
@@ -203,6 +232,18 @@ impl DependencyStatus {
                             .to_string(),
                     );
                 }
+                if self.lacks_video_decoders() {
+                    // Fedora's ffmpeg-free is built without H.265 (and H.264) decoders
+                    lines.push(
+                        "# Fedora's ffmpeg-free cannot read H.265 recordings. Switch to the full ffmpeg from RPM Fusion:"
+                            .to_string(),
+                    );
+                    lines.push(
+                        "sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+                            .to_string(),
+                    );
+                    lines.push("sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing".to_string());
+                }
             }
             PackageManager::Pacman => {
                 let mut pkgs = Vec::new();
@@ -226,7 +267,7 @@ impl DependencyStatus {
                 let mut missing: Vec<&str> = self
                     .missing_feedback_tools()
                     .into_iter()
-                    .filter(|tool| *tool != VOICE_MODEL_LABEL)
+                    .filter(|tool| *tool != VOICE_MODEL_LABEL && *tool != VIDEO_CODECS_LABEL)
                     .collect();
                 if include_android {
                     missing.extend(self.missing_android_tools());
@@ -240,6 +281,13 @@ impl DependencyStatus {
             }
         }
 
+        if self.lacks_video_decoders() && self.package_manager != PackageManager::Dnf {
+            lines.push(
+                "# Your ffmpeg cannot read H.265 or H.264 recordings. Install a full ffmpeg build (one that includes the HEVC and H.264 decoders)."
+                    .to_string(),
+            );
+        }
+
         if missing_model {
             lines.push(self.model_download_command());
         }
@@ -251,23 +299,28 @@ impl DependencyStatus {
         }
     }
 
-    /// Copy-paste command that downloads the voice model to `whisper::default_model_path()`.
+    /// Copy-paste command that downloads the voice model to `whisper::default_model_path()`. It saves
+    /// to a temporary `.part` file first and only moves it into place when the download worked, so an
+    /// error page or a half-finished download is never mistaken for the model.
     pub fn model_download_command(&self) -> String {
         let path = whisper::default_model_path();
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let part = PathBuf::from(format!("{}.part", path.display()));
         if self.os == HostOs::Windows {
             format!(
-                "New-Item -ItemType Directory -Force \"{}\"; Invoke-WebRequest -Uri {} -OutFile \"{}\"",
-                dir.display(),
-                VOICE_MODEL_URL,
-                path.display()
+                "New-Item -ItemType Directory -Force \"{dir}\"; try {{ Invoke-WebRequest -Uri {url} -OutFile \"{part}\" -ErrorAction Stop; Move-Item -Force \"{part}\" \"{path}\" }} catch {{ Remove-Item -Force \"{part}\" -ErrorAction SilentlyContinue; throw }}",
+                dir = dir.display(),
+                url = VOICE_MODEL_URL,
+                part = part.display(),
+                path = path.display()
             )
         } else {
             format!(
-                "mkdir -p \"{}\" && curl -L -o \"{}\" {}",
-                dir.display(),
-                path.display(),
-                VOICE_MODEL_URL
+                "mkdir -p \"{dir}\" && curl -fL -o \"{part}\" {url} && mv \"{part}\" \"{path}\"",
+                dir = dir.display(),
+                part = part.display(),
+                url = VOICE_MODEL_URL,
+                path = path.display()
             )
         }
     }
@@ -312,6 +365,12 @@ impl DependencyStatus {
         out.push_str("Tools:\n");
         out.push_str(&format!("  {} ffmpeg\n", check_mark(self.has_ffmpeg)));
         out.push_str(&format!("  {} ffprobe\n", check_mark(self.has_ffprobe)));
+        if self.has_ffmpeg {
+            out.push_str(&format!(
+                "  {} ffmpeg can read H.265 and H.264 recordings\n",
+                check_mark(self.has_video_decoders)
+            ));
+        }
         out.push_str(&format!(
             "  {} whisper-cli\n",
             check_mark(self.has_whisper_cli)
@@ -421,17 +480,100 @@ pub fn detect_package_manager(os: HostOs) -> PackageManager {
 pub fn check_dependencies() -> DependencyStatus {
     let os = detect_host_os();
     let package_manager = detect_package_manager(os);
+    let ffmpeg = find_tool("ffmpeg", &["ffmpeg"]);
 
     DependencyStatus {
         os,
         package_manager,
-        has_ffmpeg: find_tool("ffmpeg", &["ffmpeg"]).is_some(),
+        distro_ids: if os == HostOs::Linux {
+            std::fs::read_to_string("/etc/os-release")
+                .map(|text| distro_ids(&text))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        has_ffmpeg: ffmpeg.is_some(),
         has_ffprobe: find_tool("ffprobe", &["ffprobe"]).is_some(),
+        has_video_decoders: ffmpeg.as_deref().is_some_and(ffmpeg_reads_screen_video),
         has_whisper_cli: find_whisper_cli().is_some(),
-        has_whisper_model: whisper::default_model_path().is_file(),
+        has_whisper_model: is_valid_model_file(&whisper::default_model_path()),
         has_adb: find_tool("adb", &["adb"]).is_some(),
         has_scrcpy: find_tool("scrcpy", &["scrcpy"]).is_some(),
     }
+}
+
+/// Lowercase `ID` and `ID_LIKE` words of an `/etc/os-release` file.
+fn distro_ids(os_release: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in os_release.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "ID" || key.trim() == "ID_LIKE" {
+            ids.extend(
+                value
+                    .trim()
+                    .trim_matches(['"', '\''])
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase),
+            );
+        }
+    }
+    ids
+}
+
+/// Smallest size a real voice model can have (the smallest whisper.cpp model is ~75 MB).
+const MIN_MODEL_BYTES: u64 = 1_000_000;
+
+/// A whisper.cpp model file: big enough and starting with the ggml (`ggml` written little-endian,
+/// so `lmgg` on disk) or GGUF magic. An HTML error page or a partial download fails this.
+pub fn is_valid_model_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() <= MIN_MODEL_BYTES {
+        return false;
+    }
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).is_ok() && (&magic == b"lmgg" || &magic == b"GGUF")
+}
+
+/// Whether `ffmpeg -decoders` lists H.265 (HEVC) and H.264 video decoders.
+fn ffmpeg_reads_screen_video(ffmpeg: &Path) -> bool {
+    let Ok(output) = std::process::Command::new(ffmpeg)
+        .args(["-hide_banner", "-decoders"])
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    output.status.success()
+        && decoder_list_covers_screen_video(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Parses `ffmpeg -decoders` lines like ` V....D hevc    HEVC (High Efficiency Video Coding)`.
+fn decoder_list_covers_screen_video(list: &str) -> bool {
+    let mut hevc = false;
+    let mut h264 = false;
+    for line in list.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(flags), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if !flags.starts_with('V') || flags.len() != 6 {
+            continue;
+        }
+        match name {
+            "hevc" => hevc = true,
+            "h264" | "libopenh264" => h264 = true,
+            _ => {}
+        }
+    }
+    hevc && h264
 }
 
 /// Find `whisper-cli` (or its older `whisper-cpp` name) the same way doctor and the engine both do.
@@ -456,7 +598,7 @@ pub fn find_tool(primary: &str, aliases: &[&str]) -> Option<PathBuf> {
         for dir in env::split_paths(&path_var) {
             for name in &names {
                 let candidate = dir.join(name);
-                if candidate.is_file() {
+                if is_executable_file(&candidate) {
                     return Some(candidate);
                 }
             }
@@ -466,13 +608,33 @@ pub fn find_tool(primary: &str, aliases: &[&str]) -> Option<PathBuf> {
     for dir in common_search_dirs() {
         for name in &names {
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if is_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
     }
 
     None
+}
+
+/// A regular file the user can run (on Unix: with an execute bit; a stray data file named like a tool
+/// does not count).
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn common_search_dirs() -> Vec<PathBuf> {
@@ -541,6 +703,8 @@ mod tests {
             package_manager,
             has_ffmpeg: false,
             has_ffprobe: false,
+            distro_ids: Vec::new(),
+            has_video_decoders: false,
             has_whisper_cli: false,
             has_whisper_model: false,
             has_adb: false,
@@ -605,7 +769,9 @@ mod tests {
             cmd.lines().next(),
             Some("sudo pacman -S --needed ffmpeg whisper-cpp")
         );
-        assert!(cmd.contains("curl -L -o"));
+        assert!(cmd.contains("curl -fL -o"));
+        assert!(cmd.contains(".part"));
+        assert!(cmd.contains("&& mv "));
 
         let prompt = status.ai_install_prompt().expect("should emit prompt");
         assert!(prompt.contains("pacman"));
@@ -629,6 +795,8 @@ mod tests {
             package_manager: PackageManager::Brew,
             has_ffmpeg: true,
             has_ffprobe: true,
+            distro_ids: Vec::new(),
+            has_video_decoders: true,
             has_whisper_cli: true,
             has_whisper_model: true,
             has_adb: true,
@@ -648,6 +816,8 @@ mod tests {
             package_manager: PackageManager::Pacman,
             has_ffmpeg: true,
             has_ffprobe: true,
+            distro_ids: Vec::new(),
+            has_video_decoders: true,
             has_whisper_cli: true,
             has_whisper_model: false,
             has_adb: true,
@@ -664,5 +834,96 @@ mod tests {
         let report = status.format_doctor_report();
         assert!(report.contains("[!!] voice model"));
         assert!(report.contains("Missing voice model"));
+    }
+
+    fn fedora_with_ffmpeg_free() -> DependencyStatus {
+        DependencyStatus {
+            os: HostOs::Linux,
+            package_manager: PackageManager::Dnf,
+            distro_ids: vec!["fedora".into()],
+            has_ffmpeg: true,
+            has_ffprobe: true,
+            has_video_decoders: false,
+            has_whisper_cli: true,
+            has_whisper_model: true,
+            has_adb: true,
+            has_scrcpy: true,
+        }
+    }
+
+    #[test]
+    fn fedora_ffmpeg_free_without_hevc_is_not_ready_and_gets_rpm_fusion_steps() {
+        let status = fedora_with_ffmpeg_free();
+        assert!(!status.is_feedback_ready());
+        let cmd = status.install_command().expect("should emit command");
+        assert!(cmd.contains("rpmfusion-free-release"));
+        assert!(cmd.contains("sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing"));
+        assert!(status
+            .format_doctor_report()
+            .contains("[!!] ffmpeg can read H.265 and H.264"));
+    }
+
+    #[test]
+    fn decoder_list_needs_hevc_and_h264() {
+        let full = " V....D h264                 H.264 / AVC\n V....D hevc                 HEVC\n A....D aac AAC\n";
+        assert!(decoder_list_covers_screen_video(full));
+        let free = " V....D libopenh264          OpenH264 H.264\n V....D av1 Alliance for Open Media AV1\n";
+        assert!(!decoder_list_covers_screen_video(free));
+        let not_video = " V....D libopenh264 x\n A....D hevc AudioNamedHevc\n";
+        assert!(!decoder_list_covers_screen_video(not_video));
+    }
+
+    #[test]
+    fn debian_gets_scrcpy_on_its_own_line_ubuntu_in_the_main_line() {
+        let mut status = status_missing_all(HostOs::Linux, PackageManager::Apt);
+        status.has_ffmpeg = true;
+        status.has_ffprobe = true;
+        status.has_video_decoders = true;
+        status.distro_ids = distro_ids("ID=debian\nVERSION_ID=\"13\"\n");
+        let cmd = status.install_command_for(true).unwrap();
+        let apt = cmd.lines().find(|l| l.starts_with("sudo apt")).unwrap();
+        assert_eq!(apt, "sudo apt install -y adb");
+        assert!(cmd.contains("# scrcpy:"));
+
+        status.distro_ids = distro_ids("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n");
+        let cmd = status.install_command_for(true).unwrap();
+        assert!(cmd.contains("sudo apt install -y adb scrcpy"));
+    }
+
+    #[test]
+    fn model_file_must_be_big_enough_and_have_the_ggml_magic() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-model-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, head: &[u8], len: usize| {
+            let path = dir.join(name);
+            let mut bytes = head.to_vec();
+            bytes.resize(len, 0);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert!(is_valid_model_file(&write("good.bin", b"lmgg", 2_000_000)));
+        assert!(!is_valid_model_file(&write(
+            "html.bin",
+            b"<!DOCTYPE html>",
+            2_000_000
+        )));
+        assert!(!is_valid_model_file(&write("short.bin", b"lmgg", 1000)));
+        assert!(!is_valid_model_file(&dir.join("missing.bin")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_tool_skips_files_without_the_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("reelbrief-find-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("reelbrief-fake-tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&tool));
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&tool));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

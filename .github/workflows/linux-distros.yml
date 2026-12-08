@@ -61,9 +61,12 @@ jobs:
       - name: Plan
         id: plan
         env:
-          FORCE: ${{ github.event_name == 'schedule' && '' || (github.event.inputs.force || 'all') }}
+          EVENT: ${{ github.event_name }}
+          INPUT_FORCE: ${{ github.event.inputs.force }}
         run: |
           mkdir -p .ci-state
+          # Scheduled runs force nothing; manual runs default to all; PRs and tags test every distro.
+          if [ "$EVENT" = schedule ]; then FORCE=""; else FORCE="${INPUT_FORCE:-all}"; fi
           python3 -I .github/scripts/distro_watch.py plan --state .ci-state/distros.json --force "$FORCE" --out plan.json
           {
             echo "### Linux distro plan"
@@ -111,6 +114,9 @@ jobs:
         if: steps.pkgcache.outputs.cache-hit != 'true'
         working-directory: cross-platform
         run: |
+          # The media tests run real ffmpeg/ffprobe
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
           cargo install cargo-deb@3.8.0 cargo-generate-rpm@0.21.1 --locked
           cargo test --workspace --locked
           cargo build --release --locked -p reelbrief-cli

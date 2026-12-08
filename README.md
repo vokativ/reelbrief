@@ -49,7 +49,7 @@ You only need the tools for the modes you use. Everything is free and runs local
 
 **Windows & Linux quick commands**:
 - **Windows (`winget`)**: `winget install Gyan.FFmpeg Google.PlatformTools Genymobile.scrcpy` *(+ `whisper-cli` from `ggml-org/whisper.cpp`)*. The finished Windows app will ship through the Microsoft Store ([details](docs/SIGNING_AND_DISTRIBUTION.md)).
-- **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb scrcpy` *(+ `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+; otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
+- **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb` *(+ `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+; otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*. For Android Mobile Mode add `sudo apt install -y scrcpy` on Ubuntu / Mint (Debian's main archive has no `scrcpy` package; get it from [scrcpy releases](https://github.com/Genymobile/scrcpy/releases)).
 - **Fedora**: `sudo dnf install -y ffmpeg-free android-tools`, then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy` *(Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp))*
 - **Arch / Omarchy**: `sudo pacman -S --needed ffmpeg whisper-cpp android-tools scrcpy`
 
@@ -64,7 +64,7 @@ You only need the tools for the modes you use. Everything is free and runs local
 
 - **macOS 15+** (Apple Silicon recommended)
 - macOS 26+: nothing else. macOS 15 only: [Homebrew](https://brew.sh) + `brew install whisper-cpp` (for Feedback modes)
-- Xcode Command Line Tools (`xcode-select --install`) to build from source
+- To build from source: Xcode 26 (the macOS 26 SDK; the Speech code needs it). The built app still runs on macOS 15 and later.
 
 ### 2. Build & Install
 

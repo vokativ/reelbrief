@@ -37,7 +37,8 @@ ensure_image() {
 
 # run_container <id> <script> <timeout>: source read-only, results writable, build dir inside the container.
 run_container() {
-    local id=$1 script=$2 limit=$3 name="$PREFIX-$1" dev=()
+    # Unique per invocation: two checkouts (or two runs) must not remove each other's containers.
+    local id=$1 script=$2 limit=$3 name="$PREFIX-$1-$$" dev=()
     # KWin and mutter need a DRM render node even when headless. Only the compositor containers get it; the build
     # matrix and the offscreen tests never touch a GPU.
     if [ "$script" = compositor.sh ] && [ -e /dev/dri/renderD128 ]; then dev=(--device /dev/dri/renderD128); fi

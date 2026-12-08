@@ -75,32 +75,35 @@ pub struct AudioStream {
     pub title: Option<String>,
 }
 
-/// Lists the file's audio streams. A file ffprobe cannot read has none.
-pub fn audio_streams(path: &Path) -> Vec<AudioStream> {
-    let output = Command::new(tool_path("ffprobe"))
-        .args(["-v", "error", "-select_streams", "a"])
-        .args([
-            "-show_entries",
-            "stream=index:stream_tags=title,handler_name",
-        ])
-        .args(["-of", "json"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output();
-    match output {
-        Ok(o) if o.status.success() => parse_audio_streams(&o.stdout),
-        _ => Vec::new(),
-    }
+/// Lists the file's audio streams. Fails when ffprobe is missing or cannot read the file, so a broken
+/// setup or a wrong path is never mistaken for "this recording has no audio"; a readable file with no
+/// audio gives an empty list.
+pub fn audio_streams(path: &Path) -> Result<Vec<AudioStream>, MediaError> {
+    let output = run(
+        "ffprobe",
+        Command::new(tool_path("ffprobe"))
+            .args(["-v", "error", "-select_streams", "a"])
+            .args([
+                "-show_entries",
+                "stream=index:stream_tags=title,handler_name",
+            ])
+            .args(["-of", "json"])
+            .arg(path),
+    )?;
+    parse_audio_streams(&output.stdout)
 }
 
-fn parse_audio_streams(json: &[u8]) -> Vec<AudioStream> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return Vec::new();
+fn parse_audio_streams(json: &[u8]) -> Result<Vec<AudioStream>, MediaError> {
+    let unreadable = || MediaError::Failed {
+        tool: "ffprobe",
+        message: "could not read the audio tracks of the recording".to_string(),
     };
-    let Some(streams) = value.get("streams").and_then(|s| s.as_array()) else {
-        return Vec::new();
-    };
-    streams
+    let value = serde_json::from_slice::<serde_json::Value>(json).map_err(|_| unreadable())?;
+    let streams = value
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .ok_or_else(unreadable)?;
+    Ok(streams
         .iter()
         .enumerate()
         .map(|(index_in_audio, stream)| {
@@ -119,7 +122,22 @@ fn parse_audio_streams(json: &[u8]) -> Vec<AudioStream> {
                 title: tag("title").or_else(|| tag("handler_name")),
             }
         })
-        .collect()
+        .collect())
+}
+
+/// How many streams of one kind (`v` video, `a` audio) the file has.
+fn stream_count(path: &Path, kind: &str) -> Result<usize, MediaError> {
+    let output = run(
+        "ffprobe",
+        Command::new(tool_path("ffprobe"))
+            .args(["-v", "error", "-select_streams", kind])
+            .args(["-show_entries", "stream=index", "-of", "csv=p=0"])
+            .arg(path),
+    )?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count())
 }
 
 fn title_words(title: &str) -> Vec<String> {
@@ -286,18 +304,64 @@ pub fn frame(video: &Path, time_sec: f64) -> Result<RgbaImage, MediaError> {
     Ok(image::load_from_memory(&output.stdout)?.to_rgba8())
 }
 
-/// Combines a silent screen video with a separately recorded microphone track without re-encoding.
+/// Combines a screen video with a separately recorded microphone track without re-encoding the video:
+/// `Microphone` comes first, then every audio track the video already had (e.g. `Computer sound`) with
+/// its name kept, and the video is never cut short. The result is probed before this returns `Ok`, so
+/// the caller can safely delete the source.
 pub fn mux(video: &Path, audio: &Path, output: &Path) -> Result<(), MediaError> {
-    run(
-        "ffmpeg",
-        Command::new(tool_path("ffmpeg"))
-            .args(["-y", "-v", "error", "-i"])
+    let embedded = audio_streams(video)?;
+    let source_duration = duration(video)?;
+
+    let attempt = |reencode_microphone: bool| {
+        let mut cmd = Command::new(tool_path("ffmpeg"));
+        cmd.args(["-y", "-v", "error", "-i"])
             .arg(video)
             .arg("-i")
             .arg(audio)
-            .args(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-shortest"])
-            .arg(output),
-    )?;
+            .args(["-map", "1:a:0", "-map", "0:v", "-map", "0:a?", "-c", "copy"])
+            .args(["-metadata:s:a:0", "title=Microphone"])
+            .args(["-metadata:s:a:0", "handler_name=Microphone"]);
+        if reencode_microphone {
+            // The microphone file's codec may not fit in the output container: AAC always does
+            cmd.args(["-c:a:0", "aac"]);
+        }
+        for (i, stream) in embedded.iter().enumerate() {
+            if let Some(title) = &stream.title {
+                cmd.arg(format!("-metadata:s:a:{}", i + 1))
+                    .arg(format!("handler_name={title}"));
+            }
+        }
+        cmd.arg(output);
+        run("ffmpeg", &mut cmd)
+    };
+    if attempt(false).is_err() {
+        attempt(true)?;
+    }
+
+    let fail = |message: String| MediaError::Failed {
+        tool: "ffprobe",
+        message,
+    };
+    let combined = audio_streams(output)?;
+    let first_is_microphone = combined
+        .first()
+        .and_then(|s| s.title.as_deref())
+        .is_some_and(is_microphone);
+    if combined.len() != embedded.len() + 1 || !first_is_microphone {
+        return Err(fail(
+            "the combined recording does not have the microphone first and the other sound after it"
+                .to_string(),
+        ));
+    }
+    if stream_count(output, "v")? == 0 {
+        return Err(fail("the combined recording has no video".to_string()));
+    }
+    let combined_duration = duration(output)?;
+    if combined_duration + 0.5 < source_duration {
+        return Err(fail(format!(
+            "the combined recording is shorter ({combined_duration:.1}s) than the video ({source_duration:.1}s)"
+        )));
+    }
     Ok(())
 }
 
@@ -384,12 +448,17 @@ mod tests {
             {"index":1,"tags":{"TITLE":"Computer sound","handler_name":"SoundHandler"}},
             {"index":2,"tags":{"handler_name":"Microphone"}},
             {"index":3}]}"#;
-        let parsed = parse_audio_streams(json);
+        let parsed = parse_audio_streams(json).unwrap();
         assert_eq!(
             parsed,
             streams(&[Some("Computer sound"), Some("Microphone"), None])
         );
-        assert!(parse_audio_streams(b"{}").is_empty());
+        assert!(parse_audio_streams(br#"{"streams":[]}"#)
+            .unwrap()
+            .is_empty());
+        // Output that is not ffprobe's JSON is an error, never "no audio"
+        assert!(parse_audio_streams(b"{}").is_err());
+        assert!(parse_audio_streams(b"").is_err());
     }
 
     fn run_ffmpeg(args: &[&str]) {
@@ -488,7 +557,7 @@ mod tests {
             args.push(video.to_str().unwrap());
             run_ffmpeg(&args);
 
-            let found = audio_streams(&video);
+            let found = audio_streams(&video).unwrap();
             assert_eq!(found.len(), 2, "{name}: {found:?}");
             let voice = transcription_stream(&found).unwrap_or_else(|| panic!("{name}: {found:?}"));
             assert_eq!(voice, 1, "{name}: {found:?}");
@@ -507,6 +576,109 @@ mod tests {
                 "{name}: extracted audio is {hz:.0} Hz, expected the 440 Hz microphone track"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_file_is_an_error_not_no_audio() {
+        let missing = std::env::temp_dir().join("reelbrief-no-such-file-for-test.mp4");
+        assert!(audio_streams(&missing).is_err());
+    }
+
+    #[test]
+    fn mux_puts_microphone_first_keeps_computer_sound_and_never_cuts_the_video() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-mux-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mic_short = dir.join("mic-short.wav");
+        let mic_long = dir.join("mic-long.wav");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            mic_short.to_str().unwrap(),
+        ]);
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=6",
+            mic_long.to_str().unwrap(),
+        ]);
+
+        for ext in ["mkv", "mp4"] {
+            // 3 s of video with Computer sound (1 kHz) already inside it
+            let video = dir.join(format!("screen.{ext}"));
+            let mut args = vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=10:d=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:duration=3",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-metadata:s:a:0",
+                "title=Computer sound",
+                "-metadata:s:a:0",
+                "handler_name=Computer sound",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+            ];
+            args.push(video.to_str().unwrap());
+            run_ffmpeg(&args);
+
+            for (mic, label) in [(&mic_short, "short-mic"), (&mic_long, "long-mic")] {
+                let out = dir.join(format!("{ext}-{label}.mov"));
+                mux(&video, mic, &out).unwrap_or_else(|e| panic!("{ext} {label}: {e}"));
+                let found = audio_streams(&out).unwrap();
+                assert_eq!(
+                    found,
+                    streams(&[Some("Microphone"), Some("Computer sound")]),
+                    "{ext} {label}"
+                );
+                assert!(
+                    duration(&out).unwrap() >= 2.8,
+                    "{ext} {label}: video was cut short"
+                );
+                assert!(stream_count(&out, "v").unwrap() >= 1);
+
+                let hz_of = |stream: usize| {
+                    let wav = dir.join(format!("{ext}-{label}-{stream}.wav"));
+                    extract_audio_wav(&out, &wav, stream).unwrap();
+                    frequency_hz(&wav_samples(&std::fs::read(&wav).unwrap()))
+                };
+                assert!(
+                    (400.0..480.0).contains(&hz_of(0)),
+                    "{ext} {label}: first track is not the microphone"
+                );
+                assert!(
+                    (900.0..1100.0).contains(&hz_of(1)),
+                    "{ext} {label}: Computer sound was lost"
+                );
+            }
+        }
+
+        // A silent screen video just gains the microphone
+        let silent = dir.join("silent.mp4");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=3",
+            "-c:v",
+            "mpeg4",
+            silent.to_str().unwrap(),
+        ]);
+        let out = dir.join("silent.mov");
+        mux(&silent, &mic_short, &out).unwrap();
+        assert_eq!(audio_streams(&out).unwrap(), streams(&[Some("Microphone")]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

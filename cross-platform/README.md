@@ -30,7 +30,7 @@ another tool, then turn the video into a brief. About 15 minutes the first time.
 
 ## What You Need
 
-1. **Rust toolchain** (`cargo` and `rustc` 1.82+): [rustup.rs](https://rustup.rs)
+1. **Rust toolchain via [rustup.rs](https://rustup.rs)**: the repo pins the exact version (1.100.1) in `rust-toolchain.toml` and rustup installs it on the first `cargo` run. Do not use a distro's older `rustc` package: the dependency lock needs Rust 1.88 or newer.
 2. **`ffmpeg` and `ffprobe`** in your `PATH`:
    - **Windows**: `winget install Gyan.FFmpeg`
    - **Ubuntu / Debian**: `sudo apt install ffmpeg`
@@ -114,7 +114,7 @@ reelbrief-cli phone.mp4 \
 | `--log-format android\|ios` | Override automatic log format detection. |
 | `--start-epoch <sec>` | Recording start time (Unix epoch seconds) for exact log alignment. |
 | `--sensitivity low\|medium\|high` | How small a screen change counts (default: `medium`). |
-| `--keep-video` | Move the video into `feedback/<session>/recording.<ext>` (`recording.mov` when combined with `--audio`). Without it, your input file is left untouched. |
+| `--keep-video` | Move the video into `feedback/<session>/ReelBrief_<session>.<ext>` (same stem as the session folder; `.mov` when combined with `--audio`). A move across drives is a copy, and the original stays. With `--audio` the two files are combined into the `.mov` and the input video is deleted once that succeeds; the `--audio` file stays. Without `--keep-video`, your input file is left untouched. |
 | `--model <path>` | Use a custom `whisper.cpp` GGML model file. |
 | `--whisper-bin <path>` | Use a specific `whisper-cli` binary. |
 | `--source-label <text>` (alias `--source`) | Label shown in `FEEDBACK.md` (default `Desktop`). |
@@ -153,7 +153,7 @@ How notes and pictures are chosen:
 4. **Shot plan per note.** Flags first (the nearest change just before the flag, else a still), then up to 2 more screen changes around the note (changes right after a click rank highest), else one still. Max 3 per note and 40 per session.
 5. **Rendering.** Changes smaller than 35% of the visible area are zoomed (crops ≤1600 px) plus a `-context` image; full screens are downscaled to ≤1920 px. Single-app recordings (black around the app) are cropped to the app.
 
-Differences from the macOS app: speech is always whisper.cpp (no Apple speech engine); thumbnails are decoded by ffmpeg as RGB and converted to luma + chroma (`|Cb| + |Cr|`, counted double) like the app's YCbCr scan; label bars use a small built-in bitmap font (uppercase) instead of Menlo; and the input video, `--audio` and `--logs` files are never deleted (the app deletes its own temporary recordings).
+Differences from the macOS app: speech is always whisper.cpp (no Apple speech engine); thumbnails are decoded by ffmpeg as RGB and converted to luma + chroma (`|Cb| + |Cr|`, counted double) like the app's YCbCr scan; label bars use a small built-in bitmap font (uppercase) instead of Menlo; and the `--audio` and `--logs` files are never deleted. The input video is only touched with `--keep-video` (moved, or deleted after being combined with `--audio`, see above). The app deletes its own temporary recordings.
 
 The CLI prints a ready-to-paste prompt that asks your AI assistant to turn the notes into a numbered issue list and check it with you **before** fixing anything.
 

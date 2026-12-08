@@ -27,7 +27,20 @@ enum ScreenRecorderError: LocalizedError {
     case alreadyRecording
     case notRecording
     case noDisplayAvailable
+    /// The app chosen under "Only this app" is not open (or has no window to capture). Nothing was started:
+    /// recording the whole screen instead is the user's explicit choice (call again with `onlyAppBundleID: nil`).
+    case selectedAppNotRunning(bundleID: String)
     case recordingFailed(String)
+    /// The screen was recorded, but the finished recording could not be put together (a sound track could not be
+    /// saved, the final file could not be written, or it took too long). The video, with whatever sound files
+    /// were saved next to it, is kept at `recoveredRecording`. It must NOT be processed as a brief: its sound is not labeled.
+    case finishingFailed(reason: String, recoveredRecording: URL)
+
+    /// Where the kept video is, when there is one.
+    var recoveredRecording: URL? {
+        if case .finishingFailed(_, let url) = self { return url }
+        return nil
+    }
 
     var errorDescription: String? {
         switch self {
@@ -37,10 +50,61 @@ enum ScreenRecorderError: LocalizedError {
             return "No active recording to stop."
         case .noDisplayAvailable:
             return "No shareable display was found. Check Screen Recording permissions in System Settings."
+        case .selectedAppNotRunning:
+            return "The app you chose to record isn't open. Open it again, or choose what to record."
         case .recordingFailed(let message):
             return "Recording failed: \(message)"
+        case .finishingFailed(let reason, let url):
+            return "ReelBrief couldn't finish your recording (\(reason)). Your video is saved at \(url.path)."
         }
     }
+}
+
+/// What `ScreenRecorder.stopRecording()` returns.
+struct RecordingStopResult: Sendable {
+    let videoURL: URL
+    /// Which of the requested sound tracks are in the video (in file order), and which are missing and why.
+    let audio: RecordedAudio
+    /// Whether the tracks carry their titles ("Microphone", "Computer sound") in the file.
+    let tracksLabeled: Bool
+
+    /// For `ProcessingConfig.speechTracks`: the recorder knows which track is the microphone, labeled or not.
+    var speechTracks: SpeechTrackSource { audio.speechTracks }
+}
+
+/// Resumes a continuation exactly once, from whichever of several callbacks (a result or a timeout) comes first.
+private final class OneShot<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, any Error>?
+
+    init(_ continuation: CheckedContinuation<T, any Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: T) { take()?.resume(returning: value) }
+    func resume(throwing error: any Error) { take()?.resume(throwing: error) }
+
+    private func take() -> CheckedContinuation<T, any Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        let result = continuation
+        continuation = nil
+        return result
+    }
+}
+
+/// Finishes `writer`; `false` when it did not complete within `timeout` seconds (the writer is then cancelled).
+private func finishWriting(_ writer: AVAssetWriter, timeout: TimeInterval) async -> Bool {
+    let completed = try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
+        let once = OneShot(continuation)
+        writer.finishWriting { once.resume(returning: true) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { once.resume(returning: false) }
+    }
+    guard completed == true else {
+        if writer.status == .writing { writer.cancelWriting() }
+        return false
+    }
+    return writer.status == .completed
 }
 
 private final class RecordingDelegate: NSObject, SCRecordingOutputDelegate, SCStreamDelegate, @unchecked Sendable {
@@ -52,7 +116,8 @@ private final class RecordingDelegate: NSObject, SCRecordingOutputDelegate, SCSt
     var onUnexpectedFailure: (@Sendable (any Error) -> Void)?
     var onDidStartRecording: (@Sendable (Date) -> Void)?
 
-    func waitForFinish() async throws {
+    /// Waits until ScreenCaptureKit has finished the video file; fails after `timeout` seconds.
+    func waitForFinish(timeout: TimeInterval) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             lock.lock()
             if let error = failureError {
@@ -67,6 +132,13 @@ private final class RecordingDelegate: NSObject, SCRecordingOutputDelegate, SCSt
             }
             finishContinuation = continuation
             lock.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [self] in
+                lock.lock()
+                let pending = finishContinuation
+                finishContinuation = nil
+                lock.unlock()
+                pending?.resume(throwing: ScreenRecorderError.recordingFailed("The screen recorder did not finish saving the video in time."))
+            }
         }
     }
 
@@ -111,6 +183,15 @@ private final class RecordingDelegate: NSObject, SCRecordingOutputDelegate, SCSt
     }
 }
 
+/// How one audio file ended.
+private enum AudioTrackResult {
+    /// No audio ever arrived.
+    case empty
+    case written(url: URL, firstSampleTime: CMTime)
+    /// Audio arrived but the file could not be written; the reason is for the user.
+    case failed(String)
+}
+
 /// One audio stream (microphone or computer sound) written to its own AAC file while recording.
 /// ScreenCaptureKit's own recording mixes the two into a single track, so each one is kept here instead.
 private final class AudioTrackWriter: @unchecked Sendable {
@@ -120,7 +201,8 @@ private final class AudioTrackWriter: @unchecked Sendable {
     private var input: AVAssetWriterInput?
     private var firstSampleTime: CMTime?
     private var closed = false
-    private var failed = false
+    /// Why writing stopped, once it did. Audio had arrived by then: this is a failure, not an empty lane.
+    private var failureReason: String?
 
     init(url: URL) {
         self.url = url
@@ -131,24 +213,34 @@ private final class AudioTrackWriter: @unchecked Sendable {
     func append(_ sample: CMSampleBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        guard !closed, !failed,
+        guard !closed, failureReason == nil,
               CMSampleBufferGetNumSamples(sample) > 0,
               CMSampleBufferDataIsReady(sample) else { return }
-        if writer == nil, !start(with: sample) {
-            failed = true
+        if writer == nil, let reason = start(with: sample) {
+            failureReason = reason
+            NSLog("ReelBrief: audio track writer failed to start: \(reason)")
             return
         }
-        guard let writer, let input, input.isReadyForMoreMediaData else { return }
+        guard let writer, let input else { return }
+        if writer.status == .failed {
+            failureReason = writer.error?.localizedDescription ?? "unknown error"
+            NSLog("ReelBrief: audio track write failed: \(failureReason ?? "")")
+            return
+        }
+        guard input.isReadyForMoreMediaData else { return }
         if !input.append(sample) {
-            failed = true
-            NSLog("ReelBrief: audio track write failed: \(writer.error?.localizedDescription ?? "unknown error")")
+            failureReason = writer.error?.localizedDescription ?? "unknown error"
+            NSLog("ReelBrief: audio track write failed: \(failureReason ?? "")")
         }
     }
 
-    /// Creates the file from the first buffer's format (the two streams differ in rate and channels). Lock held.
-    private func start(with sample: CMSampleBuffer) -> Bool {
+    /// Creates the file from the first buffer's format (the two streams differ in rate and channels).
+    /// Returns why it could not, `nil` when it is ready. Lock held.
+    private func start(with sample: CMSampleBuffer) -> String? {
         guard let format = CMSampleBufferGetFormatDescription(sample),
-              let description = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return false }
+              let description = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else {
+            return "the audio format is not known"
+        }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: description.mSampleRate,
@@ -158,11 +250,10 @@ private final class AudioTrackWriter: @unchecked Sendable {
             let writer = try AVAssetWriter(outputURL: url, fileType: .m4a)
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings, sourceFormatHint: format)
             input.expectsMediaDataInRealTime = true
-            guard writer.canAdd(input) else { return false }
+            guard writer.canAdd(input) else { return "the audio file could not be set up" }
             writer.add(input)
             guard writer.startWriting() else {
-                NSLog("ReelBrief: audio track writer failed to start: \(writer.error?.localizedDescription ?? "unknown error")")
-                return false
+                return writer.error?.localizedDescription ?? "the audio file could not be started"
             }
             // The file's time 0 is this buffer; the offset to the video is worked out when recording stops
             let start = CMSampleBufferGetPresentationTimeStamp(sample)
@@ -170,32 +261,56 @@ private final class AudioTrackWriter: @unchecked Sendable {
             self.writer = writer
             self.input = input
             self.firstSampleTime = start
-            return true
+            return nil
         } catch {
-            NSLog("ReelBrief: audio track writer failed: \(error.localizedDescription)")
-            return false
+            return error.localizedDescription
         }
     }
 
-    private func close() -> (AVAssetWriter, AVAssetWriterInput, CMTime)? {
+    private enum Closed {
+        case empty
+        case failed(String)
+        case open(AVAssetWriter, AVAssetWriterInput, CMTime)
+    }
+
+    private func close() -> Closed {
         lock.lock()
         defer { lock.unlock() }
         closed = true
-        guard !failed, let writer, let input, let firstSampleTime else { return nil }
-        return (writer, input, firstSampleTime)
+        if let failureReason {
+            if let writer, writer.status == .writing { writer.cancelWriting() }
+            return .failed(failureReason)
+        }
+        guard let writer, let input, let firstSampleTime else { return .empty }
+        return .open(writer, input, firstSampleTime)
     }
 
-    /// Closes the file. `nil` when no audio arrived or the file could not be written.
-    func finish() async -> (url: URL, firstSampleTime: CMTime)? {
-        guard let (writer, input, firstSampleTime) = close() else { return nil }
-        input.markAsFinished()
-        await writer.finishWriting()
-        guard writer.status == .completed else {
-            NSLog("ReelBrief: audio track not saved: \(writer.error?.localizedDescription ?? "unknown error")")
-            return nil
+    /// Closes the file and says how it ended.
+    func finish() async -> AudioTrackResult {
+        switch close() {
+        case .empty:
+            return .empty
+        case .failed(let reason):
+            return .failed(reason)
+        case .open(let writer, let input, let firstSampleTime):
+            input.markAsFinished()
+            guard await finishWriting(writer, timeout: 30) else {
+                let reason = writer.error?.localizedDescription ?? "saving it took too long"
+                NSLog("ReelBrief: audio track not saved: \(reason)")
+                return .failed(reason)
+            }
+            return .written(url: url, firstSampleTime: firstSampleTime)
         }
-        return (url, firstSampleTime)
     }
+}
+
+/// The audio files closed at the end of a recording.
+private struct FinishedAudio {
+    let tracks: [AudioTrackMuxer.Track]
+    /// One entry per requested lane, in file order (microphone first).
+    let outcomes: [(lane: AudioLane, outcome: AudioLaneOutcome)]
+    /// The completed audio files, for keeping next to a recovered video.
+    let files: [(lane: AudioLane, url: URL)]
 }
 
 /// Receives what the stream delivers besides the video file ScreenCaptureKit records itself:
@@ -245,28 +360,51 @@ private final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable
     }
 
     /// Closes the audio files. Microphone first, so it is the first audio track of the recording.
-    func finishAudioTracks() async -> [AudioTrackMuxer.Track] {
+    func finishAudioTracks() async -> FinishedAudio {
         let start = videoStart
         var tracks: [AudioTrackMuxer.Track] = []
-        for (writer, title) in [(microphone, AudioTrackNames.microphone), (computerSound, AudioTrackNames.computerSound)] {
-            guard let writer, let done = await writer.finish() else { continue }
-            var offset = start.map { CMTimeSubtract(done.firstSampleTime, $0) } ?? .zero
-            // The streams share one clock; an offset of many seconds means a stream's timestamps are not on it
-            if abs(offset.seconds) > 10 {
-                NSLog("ReelBrief: \(title) starts \(offset.seconds) s from the video; not shifting it")
-                offset = .zero
+        var outcomes: [(lane: AudioLane, outcome: AudioLaneOutcome)] = []
+        var files: [(lane: AudioLane, url: URL)] = []
+        for (writer, lane) in [(microphone, AudioLane.microphone), (computerSound, AudioLane.computerSound)] {
+            guard let writer else { continue }
+            switch await writer.finish() {
+            case .empty:
+                outcomes.append((lane, .noAudio))
+            case .failed(let reason):
+                outcomes.append((lane, .failed(reason)))
+            case .written(let url, let firstSampleTime):
+                var offset = start.map { CMTimeSubtract(firstSampleTime, $0) } ?? .zero
+                // The streams share one clock; an offset of many seconds means a stream's timestamps are not on it
+                if abs(offset.seconds) > 10 {
+                    NSLog("ReelBrief: \(lane.title) starts \(offset.seconds) s from the video; not shifting it")
+                    offset = .zero
+                }
+                tracks.append(AudioTrackMuxer.Track(url: url, title: lane.title, offset: offset))
+                outcomes.append((lane, .written))
+                files.append((lane, url))
             }
-            tracks.append(AudioTrackMuxer.Track(url: done.url, title: title, offset: offset))
         }
-        return tracks
+        return FinishedAudio(tracks: tracks, outcomes: outcomes, files: files)
     }
 
     /// Whether microphone or computer sound is being recorded (and so needs its own track).
     var recordsAudio: Bool { microphone != nil || computerSound != nil }
 
+    private var keptFiles: Set<URL> = []
+
+    /// Files that `removeTemporaryFiles` must leave alone (a recording that could not be finished keeps them).
+    func keepTemporaryFiles(_ urls: [URL]) {
+        lock.lock()
+        keptFiles.formUnion(urls)
+        lock.unlock()
+    }
+
     func removeTemporaryFiles() {
+        lock.lock()
+        let kept = keptFiles
+        lock.unlock()
         for writer in [microphone, computerSound] {
-            if let url = writer?.url { try? FileManager.default.removeItem(at: url) }
+            if let url = writer?.url, !kept.contains(url) { try? FileManager.default.removeItem(at: url) }
         }
     }
 }
@@ -282,7 +420,9 @@ private enum AudioTrackMuxer {
     }
 
     /// Replaces the audio of `videoURL` (ScreenCaptureKit's mixed track) with `tracks`. Video is copied, not re-encoded.
-    static func replaceAudio(in videoURL: URL, with tracks: [Track]) async throws {
+    /// The original file is only replaced after the new one has been checked (one video track, all the audio tracks,
+    /// about the same length); if anything fails it is left as it was. Returns whether the tracks carry their titles.
+    static func replaceAudio(in videoURL: URL, with tracks: [Track]) async throws -> Bool {
         let combinedURL = videoURL.deletingLastPathComponent()
             .appendingPathComponent("reelbrief-tracks-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: combinedURL) }
@@ -294,15 +434,39 @@ private enum AudioTrackMuxer {
         }
         try await MuxJob(writer: writer, lanes: lanes).run()
 
+        var labeled = true
         if !tracks.isEmpty {
+            let titles = tracks.map(\.title)
             do {
-                try AudioTrackNames.setAudioHandlerNames(tracks.map(\.title), in: combinedURL)
+                try AudioTrackNames.setAudioHandlerNames(titles, in: combinedURL)
+                labeled = AudioTrackNames.audioHandlerNames(in: combinedURL) == titles
             } catch {
-                // The order (microphone first) still tells the tracks apart
-                NSLog("ReelBrief: could not name the audio tracks: \(error.localizedDescription)")
+                labeled = false
+            }
+            if !labeled {
+                // Reading the recording does not depend on the names: the recorder passes on which track is which
+                NSLog("ReelBrief: could not name the audio tracks")
             }
         }
+        try await verify(combinedURL, against: videoURL, audioTrackCount: tracks.count)
         _ = try FileManager.default.replaceItemAt(videoURL, withItemAt: combinedURL)
+        return labeled
+    }
+
+    /// Checks the new file before it takes the place of the original.
+    private static func verify(_ combinedURL: URL, against sourceURL: URL, audioTrackCount: Int) async throws {
+        let sourceVideo = try await AVURLAsset(url: sourceURL).loadTracks(withMediaType: .video).first
+        let sourceSeconds = try await sourceVideo?.load(.timeRange).duration.seconds ?? 0
+        let combined = AVURLAsset(url: combinedURL)
+        let video = try await combined.loadTracks(withMediaType: .video)
+        let audio = try await combined.loadTracks(withMediaType: .audio)
+        guard video.count == 1, audio.count == audioTrackCount, let outputVideo = video.first else {
+            throw ScreenRecorderError.recordingFailed("The finished file does not have the expected tracks")
+        }
+        let seconds = try await outputVideo.load(.timeRange).duration.seconds
+        guard seconds.isFinite, seconds > 0, seconds >= sourceSeconds * 0.98 - 0.1 else {
+            throw ScreenRecorderError.recordingFailed("The finished file is shorter than the recording")
+        }
     }
 
     private static func makeLane(source: URL, mediaType: AVMediaType, offset: CMTime, writer: AVAssetWriter) async throws -> MuxLane {
@@ -357,6 +521,11 @@ private final class MuxJob: @unchecked Sendable {
         self.lanes = lanes
     }
 
+    /// A copy that makes no progress for this long is given up on.
+    private static let stallLimit: TimeInterval = 30
+    /// Writing the end of the file (the index of the tracks) is given this long.
+    private static let finishLimit: TimeInterval = 60
+
     func run() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -364,6 +533,8 @@ private final class MuxJob: @unchecked Sendable {
                     try self.copyAll()
                     continuation.resume(returning: ())
                 } catch {
+                    for lane in self.lanes where lane.reader.status == .reading { lane.reader.cancelReading() }
+                    if self.writer.status == .writing { self.writer.cancelWriting() }
                     continuation.resume(throwing: error)
                 }
             }
@@ -380,6 +551,7 @@ private final class MuxJob: @unchecked Sendable {
         writer.startSession(atSourceTime: .zero)
 
         var pending = Array(lanes.indices)
+        var lastProgress = Date()
         while !pending.isEmpty {
             var progressed = false
             for index in pending.reversed() {
@@ -392,9 +564,7 @@ private final class MuxJob: @unchecked Sendable {
                         break
                     }
                     guard let shifted = Self.shifted(sample, by: lane.offset), lane.input.append(shifted) else {
-                        let message = writer.error?.localizedDescription ?? "Could not write a sample"
-                        writer.cancelWriting()
-                        throw ScreenRecorderError.recordingFailed(message)
+                        throw ScreenRecorderError.recordingFailed(writer.error?.localizedDescription ?? "Could not write a sample")
                     }
                     progressed = true
                 }
@@ -402,16 +572,24 @@ private final class MuxJob: @unchecked Sendable {
             if writer.status == .failed {
                 throw ScreenRecorderError.recordingFailed(writer.error?.localizedDescription ?? "Could not write the recording")
             }
-            if !progressed { Thread.sleep(forTimeInterval: 0.005) }
+            if progressed {
+                lastProgress = Date()
+            } else {
+                if Date().timeIntervalSince(lastProgress) > Self.stallLimit {
+                    throw ScreenRecorderError.recordingFailed("Putting the sound tracks together stopped making progress.")
+                }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
         }
 
         for lane in lanes where lane.reader.status == .failed {
-            writer.cancelWriting()
             throw ScreenRecorderError.recordingFailed(lane.reader.error?.localizedDescription ?? "Could not read the recording")
         }
         let finished = DispatchSemaphore(value: 0)
         writer.finishWriting { finished.signal() }
-        finished.wait()
+        guard finished.wait(timeout: .now() + Self.finishLimit) == .success else {
+            throw ScreenRecorderError.recordingFailed("Finishing the file took too long.")
+        }
         guard writer.status == .completed else {
             throw ScreenRecorderError.recordingFailed(writer.error?.localizedDescription ?? "Could not finish the recording")
         }
@@ -516,10 +694,16 @@ final class ScreenRecorder {
         let excludedWindows = content.windows.filter { excludedWindowIDs.contains($0.windowID) }
         let filter: SCContentFilter
         var onlyAppName: String?
-        if let bundleID = onlyAppBundleID,
-           let app = content.applications.first(where: { $0.bundleIdentifier == bundleID }) {
-            // Only this app's windows (including its dialogs and menus); everything else stays black
-            filter = SCContentFilter(display: display, including: [app], exceptingWindows: excludedWindows)
+        if let bundleID = onlyAppBundleID {
+            // Never fall back to the whole display: that would record windows the user did not choose
+            guard let app = content.applications.first(where: { $0.bundleIdentifier == bundleID }) else {
+                throw ScreenRecorderError.selectedAppNotRunning(bundleID: bundleID)
+            }
+            // Only this app's windows (including its dialogs and menus); everything else stays black.
+            // For `including:` the exceptions are windows of the included apps, so windows of other apps
+            // (ReelBrief's own pill) must not be passed: they are left out already, and listing them would bring them in.
+            let exceptions = excludedWindows.filter { $0.owningApplication?.processID == app.processID }
+            filter = SCContentFilter(display: display, including: [app], exceptingWindows: exceptions)
             onlyAppName = app.applicationName
         } else {
             filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
@@ -609,7 +793,7 @@ final class ScreenRecorder {
         )
     }
 
-    func stopRecording() async throws -> URL {
+    func stopRecording() async throws -> RecordingStopResult {
         guard let captureStream = stream,
               let recDelegate = delegate,
               let outputURL = currentOutputURL else {
@@ -620,20 +804,60 @@ final class ScreenRecorder {
             cleanupState()
         }
 
-        try await captureStream.stopCapture()
-        try await recDelegate.waitForFinish()
+        try await Self.stopCapture(captureStream)
+        try await recDelegate.waitForFinish(timeout: 60)
 
         // ScreenCaptureKit's file holds microphone and computer sound mixed into one track.
         // Swap that for the two separately recorded tracks (microphone first).
-        if let output = captureOutput, output.recordsAudio {
-            let tracks = await output.finishAudioTracks()
-            do {
-                try await AudioTrackMuxer.replaceAudio(in: outputURL, with: tracks)
-            } catch {
-                throw ScreenRecorderError.recordingFailed(error.localizedDescription)
+        guard let output = captureOutput, output.recordsAudio else {
+            return RecordingStopResult(videoURL: outputURL, audio: RecordedAudio(outcomes: []), tracksLabeled: true)
+        }
+        let finished = await output.finishAudioTracks()
+        let audio = RecordedAudio(outcomes: finished.outcomes)
+
+        // A sound track that could not be saved is not dropped quietly: the original (with its mixed sound)
+        // stays untouched and is handed back to the user
+        if let failed = audio.failedLanes.first {
+            let what = failed.lane == .microphone ? "the microphone" : "the computer sound"
+            throw keepRecording(outputURL, files: finished.files, output: output, reason: "\(what) could not be saved")
+        }
+        do {
+            let labeled = try await AudioTrackMuxer.replaceAudio(in: outputURL, with: finished.tracks)
+            return RecordingStopResult(videoURL: outputURL, audio: audio, tracksLabeled: labeled)
+        } catch {
+            let reason: String
+            if case ScreenRecorderError.recordingFailed(let message) = error {
+                reason = message
+            } else {
+                reason = error.localizedDescription
+            }
+            throw keepRecording(outputURL, files: finished.files, output: output, reason: reason)
+        }
+    }
+
+    /// Moves the recording that could not be finished (and the sound files saved for it) to a folder the user can find.
+    private func keepRecording(
+        _ videoURL: URL,
+        files: [(lane: AudioLane, url: URL)],
+        output: CaptureOutput,
+        reason: String
+    ) -> ScreenRecorderError {
+        let kept = RecordingRecovery.preserve(video: videoURL, audioFiles: files, in: RecordingRecovery.defaultFolder)
+        output.keepTemporaryFiles(kept.leftBehind)
+        return .finishingFailed(reason: reason, recoveredRecording: kept.video)
+    }
+
+    /// Stops the stream; gives up waiting after 20 seconds.
+    private static func stopCapture(_ stream: SCStream) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            let once = OneShot(continuation)
+            stream.stopCapture { error in
+                if let error { once.resume(throwing: error) } else { once.resume(returning: ()) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+                once.resume(throwing: ScreenRecorderError.recordingFailed("The screen recorder did not stop in time."))
             }
         }
-        return outputURL
     }
 
     private func cleanupState() {

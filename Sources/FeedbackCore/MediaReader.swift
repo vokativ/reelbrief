@@ -34,24 +34,44 @@ public enum MediaReader {
         return CGSize(width: abs(rect.width), height: abs(rect.height))
     }
 
-    /// Whether the file has audio that can be transcribed: a microphone track (see `speechTrackIndex`).
-    /// A recording with only computer sound has none.
-    public static func hasSpeechAudio(_ url: URL) async -> Bool {
+    /// Whether the file has audio that can be transcribed: the voice track chosen by `source`
+    /// (see `SpeechTrackSource`). A recording with only computer sound has none.
+    public static func hasSpeechAudio(_ url: URL, source: SpeechTrackSource = .importedFile) async -> Bool {
         let asset = AVURLAsset(url: url)
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else { return false }
-        return speechTrackIndex(names: audioTrackNames(of: url, trackCount: tracks.count)) != nil
+        return speechTrackIndex(names: audioTrackNames(of: url, trackCount: tracks.count), source: source) != nil
     }
 
     // MARK: - Audio
 
-    /// Which audio track holds the voice. Tracks are named by the recorder (see `AudioTrackNames`):
-    /// the track named `Microphone` wins; otherwise the first track that is not named `Computer sound`
-    /// (a file with one unnamed track, e.g. a phone-mode WAV, uses that one). `nil` when nothing qualifies,
-    /// e.g. the Microphone switch was off and only computer sound was recorded. Computer sound is never transcribed.
+    /// Which audio track holds the voice in a file that was not written by the recorder (an imported video,
+    /// a phone-mode WAV): the track named `Microphone` wins; otherwise the first track that is not named
+    /// `Computer sound` (a file with one unnamed track uses that one). `nil` when nothing qualifies.
+    /// Computer sound is never transcribed. This guesses for unlabeled files, so it is NOT used for ReelBrief's
+    /// own captures: those go through `speechTrackIndex(names:source:)` with what the recorder knows.
     public static func speechTrackIndex(names: [String?]) -> Int? {
         let normalized = names.map { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         if let index = normalized.firstIndex(of: AudioTrackNames.microphone.lowercased()) { return index }
         return normalized.firstIndex { $0 != AudioTrackNames.computerSound.lowercased() }
+    }
+
+    /// Which audio track holds the voice, for the given way of knowing (`SpeechTrackSource`).
+    /// `names` are the tracks' handler names in file order (`nil` = unnamed). `nil` result = nothing may be transcribed.
+    public static func speechTrackIndex(names: [String?], source: SpeechTrackSource) -> Int? {
+        let microphone = AudioTrackNames.microphone.lowercased()
+        let normalized = names.map { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        switch source {
+        case .importedFile:
+            return speechTrackIndex(names: names)
+        case .labeledMicrophone:
+            return normalized.firstIndex(of: microphone)
+        case .recordedLanes(let lanes):
+            // The file must hold exactly the tracks the recorder wrote, or its order tells nothing
+            guard lanes.count == names.count, let index = lanes.firstIndex(of: .microphone) else { return nil }
+            // A label that contradicts what the recorder knows means this is not the file it wrote
+            if let label = normalized[index], label != microphone { return nil }
+            return index
+        }
     }
 
     /// Names of the audio tracks in file order (`nil` = unnamed). Only MP4/MOV files carry them.
@@ -61,15 +81,32 @@ public enum MediaReader {
         return names.map { $0.isEmpty ? nil : $0 }
     }
 
-    /// Decodes the microphone track of `url` into a 16 kHz mono 16-bit WAV (what Whisper expects).
+    /// How many silent frames to write before a buffer that starts at `pts` seconds (asset time), when
+    /// `writtenFrames` frames are already in the output. Decoder timestamps jitter by a frame or two, so only
+    /// real gaps (over 10 ms) are filled; overlaps and timestamps that make no sense are ignored.
+    static func silenceFrames(before pts: Double, writtenFrames: Int64, sampleRate: Double) -> Int64 {
+        guard pts.isFinite, pts > 0, pts < 86_400 else { return 0 }
+        let gap = (pts * sampleRate).rounded() - Double(writtenFrames)
+        guard gap > sampleRate * 0.01 else { return 0 }
+        return Int64(gap)
+    }
+
+    /// Decodes the voice track of `url` into a 16 kHz mono 16-bit WAV (what Whisper expects), keeping its
+    /// timeline: audio that starts late, or has gaps, is preceded by silence so word times match the video.
     /// Computer sound is not read, so videos, music and calls that played during recording are not transcribed.
-    public static func extractAudioWAV(from url: URL, to wavURL: URL, sampleRate: Double = 16_000) async throws {
+    /// `source` says how the voice track is found; the default only suits imported files.
+    public static func extractAudioWAV(
+        from url: URL,
+        to wavURL: URL,
+        sampleRate: Double = 16_000,
+        source: SpeechTrackSource = .importedFile
+    ) async throws {
         let asset = AVURLAsset(url: url)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard !audioTracks.isEmpty else {
             throw FeedbackError.mediaFailed("The recording has no audio. Was the microphone on?")
         }
-        guard let index = speechTrackIndex(names: audioTrackNames(of: url, trackCount: audioTracks.count)) else {
+        guard let index = speechTrackIndex(names: audioTrackNames(of: url, trackCount: audioTracks.count), source: source) else {
             throw FeedbackError.mediaFailed("The recording has no microphone audio. Was the microphone on?")
         }
 
@@ -116,6 +153,21 @@ public enum MediaReader {
             interleaved: true
         )
 
+        var writtenFrames: Int64 = 0
+        func writeSilence(_ frames: Int64) throws {
+            var remaining = frames
+            let chunk = AVAudioFrameCount(max(1, min(Int64(sampleRate), remaining)))
+            guard let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk),
+                  let data = silence.int16ChannelData?[0] else { return }
+            data.update(repeating: 0, count: Int(chunk))
+            while remaining > 0 {
+                silence.frameLength = AVAudioFrameCount(min(Int64(chunk), remaining))
+                try file.write(from: silence)
+                remaining -= Int64(silence.frameLength)
+            }
+            writtenFrames += frames
+        }
+
         while let sample = output.copyNextSampleBuffer() {
             guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
             let length = CMBlockBufferGetDataLength(block)
@@ -125,8 +177,15 @@ public enum MediaReader {
                   let dest = buffer.int16ChannelData?[0] else { continue }
             let status = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: Int(frameCount) * 2, destination: dest)
             guard status == kCMBlockBufferNoErr else { continue }
+            // Where this buffer sits on the recording's timeline (time 0 = the video's first frame)
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if pts.isNumeric {
+                let gap = silenceFrames(before: pts.seconds, writtenFrames: writtenFrames, sampleRate: sampleRate)
+                if gap > 0 { try writeSilence(gap) }
+            }
             buffer.frameLength = frameCount
             try file.write(from: buffer)
+            writtenFrames += Int64(frameCount)
         }
 
         if reader.status == .failed {
@@ -342,6 +401,125 @@ public struct LumaFrame: Sendable, Equatable {
     }
 }
 
+/// One of the two audio streams the recorder keeps as separate tracks.
+public enum AudioLane: String, Sendable, Equatable, CaseIterable {
+    case microphone
+    case computerSound
+
+    /// The track's title in the file (see `AudioTrackNames`).
+    public var title: String {
+        switch self {
+        case .microphone: return AudioTrackNames.microphone
+        case .computerSound: return AudioTrackNames.computerSound
+        }
+    }
+}
+
+/// How the voice track of a recording is identified. Never guesses for ReelBrief's own captures.
+public enum SpeechTrackSource: Sendable, Equatable {
+    /// Only a track labeled `Microphone` counts. An unlabeled file has no voice track.
+    case labeledMicrophone
+    /// The recorder knows what it wrote: the file's audio tracks are exactly these lanes, in this order, whatever
+    /// their labels say (a label that contradicts this still rejects the file). Without a microphone lane, nothing is transcribed.
+    case recordedLanes([AudioLane])
+    /// A file ReelBrief did not write (command-line import, phone-mode WAV): the labeled microphone,
+    /// else the first track that is not computer sound.
+    case importedFile
+}
+
+/// What became of one requested audio lane when the recording stopped.
+public enum AudioLaneOutcome: Sendable, Equatable {
+    /// Its track was saved.
+    case written
+    /// Nothing arrived for it (e.g. no permission, or the device was silent): there is no track.
+    case noAudio
+    /// Audio arrived but could not be saved (encoder or disk error).
+    case failed(String)
+}
+
+/// A requested lane that is not in the finished recording.
+public struct MissingAudioLane: Sendable, Equatable {
+    public let lane: AudioLane
+    public let outcome: AudioLaneOutcome
+}
+
+/// Which of the requested audio lanes are in the finished recording, in file order.
+public struct RecordedAudio: Sendable, Equatable {
+    /// Lanes that have a track, in the order the tracks are in the file.
+    public let lanes: [AudioLane]
+    /// Requested lanes without a track, and why.
+    public let missing: [MissingAudioLane]
+
+    /// `outcomes` are the requested lanes in the order their tracks belong in the file (microphone first).
+    public init(outcomes: [(lane: AudioLane, outcome: AudioLaneOutcome)]) {
+        lanes = outcomes.filter { $0.outcome == .written }.map { $0.lane }
+        missing = outcomes.filter { $0.outcome != .written }.map { MissingAudioLane(lane: $0.lane, outcome: $0.outcome) }
+    }
+
+    /// Lanes whose audio arrived but could not be saved.
+    public var failedLanes: [MissingAudioLane] {
+        missing.filter { if case .failed = $0.outcome { return true } else { return false } }
+    }
+
+    /// What to give `ProcessingConfig.speechTracks`: the recorder's own knowledge of which track is the voice.
+    public var speechTracks: SpeechTrackSource { .recordedLanes(lanes) }
+
+    /// Plain-language note about requested sound that is not in the recording; `nil` when nothing is missing.
+    public var missingNotice: String? {
+        guard !missing.isEmpty else { return nil }
+        let parts = missing.map { entry -> String in
+            let what = entry.lane == .microphone ? "microphone" : "computer sound"
+            if case .failed = entry.outcome { return "the \(what) could not be saved" }
+            return "no \(what) was picked up"
+        }
+        let text = parts.joined(separator: " and ")
+        return text.prefix(1).uppercased() + text.dropFirst() + "."
+    }
+}
+
+
+/// Keeps a recording that could not be finished where the user can find it.
+public enum RecordingRecovery {
+    /// `~/Movies/ReelBrief Recovered` (the temporary folder if there is no Movies folder).
+    public static var defaultFolder: URL {
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return movies.appendingPathComponent("ReelBrief Recovered", isDirectory: true)
+    }
+
+    /// Moves `video` and the finished audio files into their own new folder under `root` (audio files are named
+    /// after their lane, e.g. `Microphone.m4a`). Whatever cannot be moved stays where it is: the video is then
+    /// returned at its old location, and the audio files that stayed are in `leftBehind`. Nothing is ever deleted.
+    public static func preserve(
+        video: URL,
+        audioFiles: [(lane: AudioLane, url: URL)],
+        in root: URL
+    ) -> (video: URL, leftBehind: [URL]) {
+        let fm = FileManager.default
+        let stem = video.deletingPathExtension().lastPathComponent
+        var folder = root.appendingPathComponent(stem, isDirectory: true)
+        var attempt = 2
+        while fm.fileExists(atPath: folder.path) {
+            folder = root.appendingPathComponent("\(stem) \(attempt)", isDirectory: true)
+            attempt += 1
+        }
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            return (video, audioFiles.map { $0.url })
+        }
+        var keptVideo = video
+        let target = folder.appendingPathComponent(video.lastPathComponent)
+        if (try? fm.moveItem(at: video, to: target)) != nil { keptVideo = target }
+        var leftBehind: [URL] = []
+        for file in audioFiles {
+            let target = folder.appendingPathComponent("\(file.lane.title).m4a")
+            if (try? fm.moveItem(at: file.url, to: target)) == nil { leftBehind.append(file.url) }
+        }
+        return (keptVideo, leftBehind)
+    }
+}
+
 /// How recordings name their audio tracks. The name is the track's handler name in the MP4/MOV file
 /// (`hdlr` atom: what `ffprobe` shows as the stream's `handler_name`), so every reader finds it.
 public enum AudioTrackNames {
@@ -427,7 +605,7 @@ public enum AudioTrackNames {
     private static func readMoov(_ handle: FileHandle) throws -> ([UInt8], UInt64)? {
         let end = try handle.seekToEnd()
         var position: UInt64 = 0
-        while position + 8 <= end {
+        while end - position >= 8 {
             try handle.seek(toOffset: position)
             guard let data = try handle.read(upToCount: 16), data.count >= 8 else { return nil }
             let header = [UInt8](data)
@@ -440,7 +618,8 @@ public enum AudioTrackNames {
             } else if size == 0 {
                 size = end - position
             }
-            guard size >= headerSize, position + size <= end else { return nil }
+            // Sizes come from the file: compare against what is left instead of adding to the position
+            guard size >= headerSize, size <= end - position else { return nil }
             if String(decoding: header[4..<8], as: UTF8.self) == "moov" {
                 let length = Int(size - headerSize)
                 try handle.seek(toOffset: position + headerSize)
@@ -453,20 +632,21 @@ public enum AudioTrackNames {
     }
 
     /// The atoms directly inside `range`, with the range of each one's content.
-    private static func boxes(in bytes: [UInt8], range: Range<Int>) -> [(type: String, payload: Range<Int>)] {
+    static func boxes(in bytes: [UInt8], range: Range<Int>) -> [(type: String, payload: Range<Int>)] {
         var result: [(type: String, payload: Range<Int>)] = []
         var position = range.lowerBound
-        while position + 8 <= range.upperBound {
+        while range.upperBound - position >= 8 {
             var size = Int(bigEndian(bytes, position, 4))
             var headerSize = 8
             if size == 1 {
-                guard position + 16 <= range.upperBound else { break }
+                guard range.upperBound - position >= 16 else { break }
                 size = Int(clamping: bigEndian(bytes, position + 8, 8))
                 headerSize = 16
             } else if size == 0 {
                 size = range.upperBound - position
             }
-            guard size >= headerSize, position + size <= range.upperBound else { break }
+            // Sizes come from the file: compare against what is left instead of adding to the position
+            guard size >= headerSize, size <= range.upperBound - position else { break }
             let type = String(decoding: bytes[position + 4..<position + 8], as: UTF8.self)
             result.append((type: type, payload: position + headerSize..<position + size))
             position += size

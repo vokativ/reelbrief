@@ -246,7 +246,7 @@ do {
         try RecordingEventLog.load(from: URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath))
     }
 
-    let config = ProcessingConfig(
+    var config = ProcessingConfig(
         videoURL: videoURL,
         projectDirectory: projectURL,
         modelPath: resolvedModelURL,
@@ -261,6 +261,9 @@ do {
         sourceLabel: sourceLabel,
         eventLog: eventLog
     )
+    // A video handed to the command line was not necessarily recorded by ReelBrief: labeled microphone,
+    // else the first track that is not computer sound (the app itself never guesses)
+    config.speechTracks = .importedFile
 
     let processor = SessionProcessor()
     let result = try await processor.process(config: config) { stage in

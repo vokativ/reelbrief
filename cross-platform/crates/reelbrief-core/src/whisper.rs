@@ -227,13 +227,14 @@ pub fn resolve_whisper_binary(explicit: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Run local `whisper-cli` on a 16kHz mono WAV file with one word per segment (`-ml 1 -sow`) so every
-/// word gets its own timestamp, and return the words.
+/// word gets its own timestamp. Returns the words and the language Whisper actually used (the detected
+/// one when the language was left on auto-detect).
 pub fn transcribe_words(
     wav_path: &Path,
     config: &WhisperConfig,
-) -> Result<Vec<TranscriptWord>, WhisperError> {
-    let segments = run_whisper(wav_path, config, true)?;
-    Ok(words_from_word_segments(&segments))
+) -> Result<(Vec<TranscriptWord>, Option<String>), WhisperError> {
+    let (segments, language) = run_whisper(wav_path, config, true)?;
+    Ok((words_from_word_segments(&segments), language))
 }
 
 /// Run local `whisper-cli` on a 16kHz mono WAV file and parse the JSON segments (sentence-level).
@@ -241,7 +242,7 @@ pub fn transcribe_wav(
     wav_path: &Path,
     config: &WhisperConfig,
 ) -> Result<Vec<TranscriptSegment>, WhisperError> {
-    run_whisper(wav_path, config, false)
+    run_whisper(wav_path, config, false).map(|(segments, _)| segments)
 }
 
 /// The `whisper-cli` arguments (without the binary) for one run.
@@ -277,7 +278,7 @@ fn run_whisper(
     wav_path: &Path,
     config: &WhisperConfig,
     word_level: bool,
-) -> Result<Vec<TranscriptSegment>, WhisperError> {
+) -> Result<(Vec<TranscriptSegment>, Option<String>), WhisperError> {
     let binary = resolve_whisper_binary(config.binary_path.as_deref())
         .ok_or(WhisperError::BinaryNotFound)?;
     if !config.model_path.is_file() {
@@ -304,7 +305,18 @@ fn run_whisper(
 
     let raw_json = fs::read_to_string(&json_path)?;
     let _ = fs::remove_file(&json_path);
-    parse_whisper_json(&raw_json)
+    let language = parse_whisper_language(&raw_json).or_else(|| {
+        let requested = config.language_arg();
+        (requested != "auto").then_some(requested)
+    });
+    Ok((parse_whisper_json(&raw_json)?, language))
+}
+
+/// The language whisper reports in `-oj` output (`result.language`, e.g. `en`).
+pub fn parse_whisper_language(json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let code = value.get("result")?.get("language")?.as_str()?.trim();
+    (!code.is_empty()).then(|| code.to_ascii_lowercase())
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,6 +473,13 @@ mod tests {
         assert_eq!(words[1].start_sec, 0.4);
         assert_eq!(words[1].end_sec, 1.0);
         assert_eq!(words[2].start_sec, 2.0);
+    }
+
+    #[test]
+    fn language_comes_from_whisper_output() {
+        let json = r#"{"result":{"language":"DE"},"transcription":[]}"#;
+        assert_eq!(parse_whisper_language(json).as_deref(), Some("de"));
+        assert_eq!(parse_whisper_language(r#"{"transcription":[]}"#), None);
     }
 
     #[test]

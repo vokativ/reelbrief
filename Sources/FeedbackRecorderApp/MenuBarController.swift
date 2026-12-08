@@ -598,7 +598,7 @@ final class MenuBarController: NSObject {
         beginRecording(mode: settings.lastRecordingMode, source: source)
     }
 
-    private func beginRecording(mode: RecordingMode, source: CaptureSource) {
+    private func beginRecording(mode: RecordingMode, source: CaptureSource, wholeScreenThisTime: Bool = false) {
         activeRecordingMode = mode
         activeRecordingStartedAt = Date()   // refined when the first frame is written
         activeCaptureSource = source
@@ -615,7 +615,8 @@ final class MenuBarController: NSObject {
             targetDisplayID = nil
         }
         let allowsFlags = mode != .videoOnly
-        let onlyApp = (mode == .videoOnly) ? nil : settings.onlyAppBundleID
+        // The What to Record choice applies to every kind of recording, Video Only included
+        let onlyApp = wholeScreenThisTime ? nil : settings.onlyAppBundleID
         let hudWindowID = recordingHUD.show(
             onDisplayID: targetDisplayID,
             sourceLabel: onlyApp != nil ? (settings.onlyAppName ?? source.shortLabel) : source.shortLabel,
@@ -655,12 +656,6 @@ final class MenuBarController: NSObject {
                         onlyAppBundleID: onlyApp,
                         liveAnalyzer: live
                     )
-                    if onlyApp != nil && info.onlyAppName == nil {
-                        self.notifications.notify(
-                            title: "Recording Whole Screen",
-                            body: "\(self.settings.onlyAppName ?? "The chosen app") isn't open, so ReelBrief is recording the whole screen."
-                        )
-                    }
                     if allowsFlags {
                         self.eventRecorder.start(
                             startDate: requestedAt,
@@ -684,6 +679,17 @@ final class MenuBarController: NSObject {
                 self.state = .recording(startedAt: Date(), sourceLabel: source.shortLabel)
                 SoundPlayer.shared.play(.recStart)
                 self.startTimer()
+            } catch ScreenRecorderError.selectedAppNotRunning(let bundleID) {
+                self.liveAnalyzer = nil
+                self.recordingHUD.hide()
+                _ = self.eventRecorder.stop()
+                self.hotKeys.setFlagShortcutEnabled(false)
+                self.state = .idle
+                let name = self.settings.onlyAppBundleID == bundleID ? (self.settings.onlyAppName ?? "The app you picked") : "The app you picked"
+                self.lastSummary = "\(name) isn't open"
+                if self.confirmRecordWholeScreen(appName: name) {
+                    self.beginRecording(mode: mode, source: source, wholeScreenThisTime: true)
+                }
             } catch {
                 self.liveAnalyzer = nil
                 self.recordingHUD.hide()
@@ -710,6 +716,17 @@ final class MenuBarController: NSObject {
         return hints
     }
 
+    /// The app picked in What to Record isn't open. Nothing was recorded; the user decides.
+    private func confirmRecordWholeScreen(appName: String) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "\(appName) isn't open"
+        alert.informativeText = "Open it and record again, or record the whole screen this time."
+        alert.addButton(withTitle: "Record Whole Screen")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     private func stopRecordingAndProcess() {
         SoundPlayer.shared.play(.recStop)
         stopTimer()
@@ -725,6 +742,7 @@ final class MenuBarController: NSObject {
         let live = liveAnalyzer
         liveAnalyzer = nil
         let startedAt = activeRecordingStartedAt
+        let wantsSubtitles = settings.saveSubtitles
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -734,6 +752,8 @@ final class MenuBarController: NSObject {
             var deviceLogURL: URL?
             var deviceLogPlatform: DeviceLogPlatform?
             var recordingStartEpoch: Double?
+            var speechTracks: SpeechTrackSource = .labeledMicrophone
+            var audioNotice: String?
             let sourceLabel = source.sourceLabel
 
             do {
@@ -745,8 +765,22 @@ final class MenuBarController: NSObject {
                     deviceLogPlatform = output.logPlatform
                     recordingStartEpoch = output.recordingStartEpoch
                 } else {
-                    videoURL = try await self.recorder.stopRecording()
+                    let result = try await self.recorder.stopRecording()
+                    videoURL = result.videoURL
+                    speechTracks = result.speechTracks
+                    audioNotice = result.audio.missingNotice
                 }
+            } catch let error as ScreenRecorderError where error.recoveredRecording != nil {
+                // The screen was recorded but the finished file couldn't be put together; the video is kept
+                if let live { Task.detached { _ = await live.finish(durationSec: 0) } }
+                self.state = .idle
+                self.lastSummary = "Recording kept, not finished"
+                SoundPlayer.shared.play(.problem)
+                self.notifications.notify(title: "Recording Saved, Not Finished", body: error.localizedDescription)
+                if let kept = error.recoveredRecording {
+                    NSWorkspace.shared.activateFileViewerSelecting([kept])
+                }
+                return
             } catch {
                 if let live { Task.detached { _ = await live.finish(durationSec: 0) } }   // stop listening
                 self.state = .idle
@@ -764,7 +798,28 @@ final class MenuBarController: NSObject {
                     self.state = .processing(status: "Saving subtitles...")
                     subtitleWords = await live.finish(durationSec: 0).transcript?.words ?? []
                 }
+                var subtitleNote: String?
+                let subtitleSource: SpeechTrackSource = separateAudioURL != nil ? .importedFile : speechTracks
+                if subtitleWords.isEmpty, wantsSubtitles {
+                    // Live speech wasn't available (older macOS, or the language isn't installed yet):
+                    // write the words from the microphone track after recording instead
+                    self.state = .processing(status: "Writing subtitles...")
+                    let audioSource = separateAudioURL ?? videoURL
+                    if await MediaReader.hasSpeechAudio(audioSource, source: subtitleSource) {
+                        do {
+                            subtitleWords = try await self.transcribeMicrophoneForSubtitles(audioURL: audioSource, source: subtitleSource, language: self.settings.speechLanguage)
+                        } catch {
+                            subtitleNote = "The video was saved, but subtitles could not be written: \(error.localizedDescription)"
+                        }
+                    }
+                }
                 self.saveVideoOnly(videoURL: videoURL, outputDir: videoOnlyDir, startedAt: startedAt, subtitleWords: subtitleWords)
+                if let subtitleNote {
+                    self.notifications.notify(title: "Subtitles Not Saved", body: subtitleNote)
+                }
+                if let audioNotice {
+                    self.notifications.notify(title: "Some Sound Is Missing", body: audioNotice)
+                }
                 if let separateAudioURL { try? FileManager.default.removeItem(at: separateAudioURL) }
                 if let deviceLogURL { try? FileManager.default.removeItem(at: deviceLogURL) }
                 return
@@ -774,32 +829,44 @@ final class MenuBarController: NSObject {
             try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
 
             let language = self.settings.speechLanguage
-            let appleCanTranscribe = await SpeechTranscription.appleSupports(languageIdentifier: language)
-            if !appleCanTranscribe && !DependencyChecker.check().hasWhisperCLI {
-                self.state = .idle
-                self.lastSummary = "Needs speech-to-text"
-                self.notifications.notify(
-                    title: "Speech Recognition Missing",
-                    body: "This Mac has no built-in speech recognition for this language. Install Whisper (see ReelBrief › Setup), then record again."
-                )
-                return
+            self.state = .processing(status: "Processing...")
+            var liveResults: LiveSessionAnalyzer.Results?
+            if let live, let duration = try? await MediaReader.duration(of: videoURL) {
+                // What was already done while recording; anything missing is done now, as before
+                liveResults = await live.finish(durationSec: duration)
             }
-            if !appleCanTranscribe && !ModelDownloader.isModelInstalled() {
-                self.state = .downloadingModel(progress: 0)
-                do {
-                    _ = try await ModelDownloader.ensureModelInstalled { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.state = .downloadingModel(progress: progress)
-                        }
-                    }
-                } catch {
+
+            // Speech tools are only needed when there is microphone audio that live listening didn't already cover
+            let needsSpeechTools = (liveResults?.transcript?.words.isEmpty ?? true)
+                && (await MediaReader.hasSpeechAudio(separateAudioURL ?? videoURL, source: separateAudioURL != nil ? .importedFile : speechTracks))
+            if needsSpeechTools {
+                let appleCanTranscribe = await SpeechTranscription.appleSupports(languageIdentifier: language)
+                if !appleCanTranscribe && !DependencyChecker.check().hasWhisperCLI {
                     self.state = .idle
-                    self.lastSummary = "Download failed: \(error.localizedDescription)"
+                    self.lastSummary = "Needs speech-to-text"
                     self.notifications.notify(
-                        title: "Voice Model Download Failed",
-                        body: error.localizedDescription
+                        title: "Speech Recognition Missing",
+                        body: "This Mac has no built-in speech recognition for this language. Install Whisper (see ReelBrief › Setup), then record again."
                     )
                     return
+                }
+                if !appleCanTranscribe && !ModelDownloader.isModelInstalled() {
+                    self.state = .downloadingModel(progress: 0)
+                    do {
+                        _ = try await ModelDownloader.ensureModelInstalled { [weak self] progress in
+                            Task { @MainActor [weak self] in
+                                self?.state = .downloadingModel(progress: progress)
+                            }
+                        }
+                    } catch {
+                        self.state = .idle
+                        self.lastSummary = "Download failed: \(error.localizedDescription)"
+                        self.notifications.notify(
+                            title: "Voice Model Download Failed",
+                            body: error.localizedDescription
+                        )
+                        return
+                    }
                 }
             }
 
@@ -821,10 +888,9 @@ final class MenuBarController: NSObject {
                 eventLog: eventLog
             )
             config.writeSubtitles = self.settings.saveSubtitles
+            config.speechTracks = speechTracks
             config.recordingStartedAt = startedAt
-            if let live, let duration = try? await MediaReader.duration(of: videoURL) {
-                // What was already done while recording; anything missing is done now, as before
-                let results = await live.finish(durationSec: duration)
+            if let results = liveResults {
                 config.liveTranscript = results.transcript
                 config.liveFrames = results.frames.isEmpty ? nil : results.frames
             }
@@ -876,6 +942,9 @@ final class MenuBarController: NSObject {
                     title: "Brief Ready",
                     body: "\(notes) note\(notes == 1 ? "" : "s")\(flagged > 0 ? " (\(flagged) flagged)" : "") and \(meta.imageCount) screenshots saved in \(projectURL.lastPathComponent)."
                 )
+                if let audioNotice {
+                    self.notifications.notify(title: "Some Sound Is Missing", body: audioNotice)
+                }
                 if self.settings.reviewAfterRecording {
                     self.showReview(sessionDirectory: result.sessionDirectory)
                 }
@@ -889,6 +958,31 @@ final class MenuBarController: NSObject {
                 )
             }
         }
+    }
+
+    /// Subtitles for Video Only when live listening produced nothing. Never downloads a voice model:
+    /// without a usable engine the video is simply saved without subtitles.
+    private func transcribeMicrophoneForSubtitles(audioURL: URL, source: SpeechTrackSource, language: String?) async throws -> [TranscriptWord] {
+        let appleCanTranscribe = await SpeechTranscription.appleSupports(languageIdentifier: language)
+        let whisperPath = DependencyChecker.findExecutable("whisper-cli")
+        guard appleCanTranscribe || (whisperPath != nil && ModelDownloader.isModelInstalled()) else {
+            throw FeedbackError.speechUnavailable("This computer has no speech recognition set up for this language.")
+        }
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("reelbrief-subtitles-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        // Only the microphone track is decoded; transcribe() reuses this file
+        try await MediaReader.extractAudioWAV(from: audioURL, to: workDir.appendingPathComponent("audio.wav"), source: source)
+        let output = try await SpeechTranscription.transcribe(
+            audioURL: audioURL,
+            engine: .automatic,
+            languageIdentifier: language,
+            vocabularyHints: [],
+            whisperPath: whisperPath ?? "",
+            whisperModelURL: nil,
+            workingDir: workDir
+        )
+        return output.words
     }
 
     private func saveVideoOnly(videoURL: URL, outputDir: URL, startedAt: Date?, subtitleWords: [TranscriptWord] = []) {

@@ -9,7 +9,8 @@ and compares it with the fingerprint of the last *passing* test. A distro is tes
   * it was never tested, or a run was forced (manual run, packaging change), or
   * its fingerprint changed AND at least `min_days` passed since its last test
     (stops fast-moving distros from running every day), or
-  * `max_days` passed since its last test (heartbeat, catches things we don't fingerprint).
+  * `max_days` passed since its last test (heartbeat, catches things we don't fingerprint), or
+  * its last test failed and `min_days` passed since (a failure is retried, not left until the heartbeat).
 
 Cadence per distro reflects how its users update:
   * Arch: rolling, users update within days → test soon after changes.
@@ -140,6 +141,8 @@ def plan(args):
             reason = "never tested"
         elif changed and days >= d["min_days"]:
             reason = "dependencies changed"
+        elif prev.get("last_failure") and days >= d["min_days"]:
+            reason = "retry after failure"
         elif days >= d["max_days"]:
             reason = f"heartbeat ({d['max_days']} days)"
         else:

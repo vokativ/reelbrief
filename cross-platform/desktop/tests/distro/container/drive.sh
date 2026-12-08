@@ -63,7 +63,7 @@ drive_app() {
         watcher_pid=$!
         wait_for 10 grep -q 'watcher up' "$OUT/tray-$p.log" || issue "$p: mock tray watcher did not start: $(head -3 "$OUT/tray-$p.out" | tr '\n' ' ')"
     fi
-    "$APP" 2> "$err" > "$OUT/app-$p.stdout" &
+    REELBRIEF_FAKE_RECORDER=1 "$APP" 2> "$err" > "$OUT/app-$p.stdout" &
     local pid=$!
     if ! wait_for 20 "$APP" --status; then
         put "${p}_START" "FAIL (no control socket after 20 s: $(head -c 300 "$err" | tr '\n' ' '))"

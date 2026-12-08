@@ -308,19 +308,14 @@ public enum MarkdownReportWriter {
         return (feedbackMD, transcriptMD, sessionJSON)
     }
 
-    /// Applies review edits: saves `metadata`, rewrites FEEDBACK.md, and deletes images no remaining note uses.
+    /// Applies review edits: saves `metadata` and rewrites FEEDBACK.md. Images of removed notes stay on disk,
+    /// because Restore only flips `isRemoved`; deleting them would leave dead image links after Restore + Save.
     public static func saveReviewedSession(_ metadata: SessionMetadata, sessionDirectory: URL) throws {
         var updated = metadata
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
         updated.reviewedAt = iso.string(from: Date())
         try writeSessionFiles(metadata: updated, sessionDirectory: sessionDirectory)
-
-        let keep = Set(updated.activeNotes.flatMap { $0.shots.flatMap(\.imagePaths) })
-        let all = Set(updated.notes.flatMap { $0.shots.flatMap(\.imagePaths) })
-        for path in all.subtracting(keep) {
-            try? FileManager.default.removeItem(at: sessionDirectory.appendingPathComponent(path))
-        }
     }
 
     /// Keeps screenshots and transcripts out of git: writes `feedback/.gitignore` containing `*`.

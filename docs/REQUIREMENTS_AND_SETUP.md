@@ -119,9 +119,13 @@ winget install Google.PlatformTools Genymobile.scrcpy
 ```
 
 ### Linux
-- **Ubuntu / Debian / Mint**:
+- **Ubuntu / Linux Mint**:
   ```bash
   sudo apt update && sudo apt install -y adb scrcpy
+  ```
+- **Debian** (`scrcpy` is not in Debian's main archive, so `apt install scrcpy` fails there; install `adb` with apt and get `scrcpy` from its [releases page](https://github.com/Genymobile/scrcpy/releases)):
+  ```bash
+  sudo apt update && sudo apt install -y adb
   ```
 - **Fedora** (`scrcpy` is not in Fedora's own repositories, so it comes from a COPR):
   ```bash

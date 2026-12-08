@@ -12,6 +12,14 @@ MODEL_FILE="$MODELS_DIR/ggml-base.en.bin"
 LEGACY_MODEL_FILE="$HOME/Library/Application Support/FeedbackRecorder/models/ggml-base.en.bin"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
 
+SDK_VERSION="$(xcrun --show-sdk-version 2>/dev/null || true)"
+if [[ -z "$SDK_VERSION" || "${SDK_VERSION%%.*}" -lt 26 ]]; then
+    echo "error: building ReelBrief needs Xcode 26 (the macOS 26 SDK); found SDK '${SDK_VERSION:-none}'." >&2
+    echo "       Install Xcode 26, then run: sudo xcode-select -s /Applications/Xcode.app" >&2
+    echo "       The built app still runs on macOS 15 and later." >&2
+    exit 1
+fi
+
 echo "==> Building ReelBrief (release)..."
 cd "$REPO_ROOT"
 swift build -c release

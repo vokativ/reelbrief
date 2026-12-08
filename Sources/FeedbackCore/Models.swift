@@ -488,6 +488,11 @@ public struct ProcessingConfig: Sendable {
     public var liveFrames: [LumaFrame]?
     /// Save subtitles (`.srt`, same name) next to a kept video.
     public var writeSubtitles: Bool = true
+    /// How the voice is found in `videoURL`. Defaults to the strictest rule: only a track labeled `Microphone`.
+    /// ReelBrief's desktop recorder sets this from what it wrote (`RecordedAudio.speechTracks`), so a recording whose
+    /// labels could not be written is still read correctly; command-line imports of arbitrary videos use `.importedFile`.
+    /// Ignored for `separateAudioURL` (a phone-mode audio file is the voice by definition).
+    public var speechTracks: SpeechTrackSource = .labeledMicrophone
     /// When Record was pressed: names the brief folder and the kept video.
     /// nil = worked out from the video file (last write time minus its length).
     public var recordingStartedAt: Date?

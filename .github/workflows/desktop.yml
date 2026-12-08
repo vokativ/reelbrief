@@ -161,6 +161,10 @@ jobs:
           foreach ($v in 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH') {
             Remove-Item "Env:$v" -ErrorAction SilentlyContinue
           }
+          # Drop every PATH entry under the Qt install, so the staged exe can only find the DLLs that were staged.
+          $qt = (Resolve-Path $env:QT_ROOT_DIR).Path.TrimEnd('\')
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -and -not ((Resolve-Path -LiteralPath $_ -ErrorAction SilentlyContinue).Path -like "$qt*") }) -join ';'
+          if (Get-Command Qt6Core.dll -ErrorAction SilentlyContinue) { throw 'Qt is still on PATH' }
           # A missing plugin makes Qt show a blocking message box, so never wait without a limit.
           $p = Start-Process -FilePath "$PWD\stage\reelbrief-desktop.exe" -ArgumentList '--screenshot', 'staged-shots' -PassThru
           if (-not $p.WaitForExit(120000)) {
@@ -170,8 +174,9 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "staged reelbrief-desktop --screenshot exited with $($p.ExitCode)" }
           if (@(Get-ChildItem staged-shots -Filter *.png).Count -ne 6) { throw 'staged exe did not render all six screenshots' }
 
+      # Only a staged folder that was deployed and smoke-tested is worth packaging.
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('stage/reelbrief-desktop.exe') != '' }}
+        if: ${{ success() }}
         with:
           name: reelbrief-desktop-windows-x64
           path: stage/

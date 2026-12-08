@@ -9,6 +9,9 @@ Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
 BuildRequires:  rust >= 1.78
+# `%check` runs tests that build and read small videos with ffmpeg / ffprobe
+BuildRequires:  /usr/bin/ffmpeg
+BuildRequires:  /usr/bin/ffprobe
 Requires:       /usr/bin/ffmpeg
 Requires:       /usr/bin/ffprobe
 Recommends:     scrcpy

@@ -44,6 +44,8 @@ use thiserror::Error;
 pub enum CoreError {
     #[error("input video not found: {0}")]
     VideoNotFound(PathBuf),
+    #[error("the separate microphone recording was not found: {0}")]
+    AudioNotFound(PathBuf),
     #[error(transparent)]
     Media(#[from] MediaError),
     #[error(transparent)]
@@ -184,8 +186,14 @@ fn run_pipeline(
     let mut words: Vec<TranscriptWord> = Vec::new();
     let mut engine_name = None;
     let mut language_used = None;
-    // Speech comes from the microphone track only; computer sound is never transcribed
-    let audio_streams = media::audio_streams(audio_source);
+    // Speech comes from the microphone track only; computer sound is never transcribed. If the tracks
+    // cannot be read, that is an error: skipping silently would hide a missing ffprobe or a wrong path.
+    if let Some(audio) = config.separate_audio_path.as_deref() {
+        if !audio.is_file() {
+            return Err(CoreError::AudioNotFound(audio.to_path_buf()));
+        }
+    }
+    let audio_streams = media::audio_streams(audio_source)?;
     let voice_stream = media::transcription_stream(&audio_streams);
     if voice_stream.is_none() && !audio_streams.is_empty() {
         eprintln!(
@@ -203,9 +211,10 @@ fn run_pipeline(
                 whisper_config.prompt = Some(hints.join(", "));
             }
         }
-        words = whisper::transcribe_words(&wav_path, &whisper_config)?;
+        let (spoken, detected_language) = whisper::transcribe_words(&wav_path, &whisper_config)?;
+        words = spoken;
         engine_name = Some(whisper_config.engine_name());
-        language_used = whisper_config.language_code();
+        language_used = detected_language;
     }
 
     // 3. Scan the whole video once for screen changes
@@ -382,7 +391,7 @@ fn run_pipeline(
     // 7. Keep the raw recording (moved into the session folder)
     on_progress(ProcessingStage::CleaningUp);
     let kept_video_path = if config.keep_video {
-        let kept = keep_recording(config, session_dir);
+        let kept = keep_recording(config, session_dir)?;
         if config.write_subtitles {
             // Subtitles next to the kept video, like macOS (players, YouTube, a starting point for the AI)
             let _ = subtitles::write_next_to(&metadata.words, &kept);
@@ -409,19 +418,28 @@ fn run_pipeline(
 
 /// Moves the recording into the session folder as `ReelBrief_<session>.<ext>` (same stem as the folder,
 /// so a copied video still says when it was made). With a separate microphone track, the two are combined
-/// into `.mov` (no re-encoding).
-fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> PathBuf {
+/// into `.mov` (video not re-encoded): `Microphone` first, then the sound the video already had. The
+/// original is deleted only after the combined file has been checked.
+fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> Result<PathBuf, CoreError> {
     if let Some(audio) = config
         .separate_audio_path
         .as_deref()
         .filter(|a| a.is_file())
     {
         let muxed = session_dir.join(video_file_name(session_dir, "mov"));
-        if media::mux(&config.video_path, audio, &muxed).is_ok() {
-            let _ = fs::remove_file(&config.video_path);
-            return muxed;
+        match media::mux(&config.video_path, audio, &muxed) {
+            Ok(()) => {
+                let _ = fs::remove_file(&config.video_path);
+                return Ok(muxed);
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&muxed);
+                eprintln!(
+                    "[reelbrief] Could not add the microphone to the saved video ({err}); keeping the video as recorded. The microphone recording stays at {}.",
+                    audio.display()
+                );
+            }
         }
-        let _ = fs::remove_file(&muxed);
     }
     let ext = config
         .video_path
@@ -432,9 +450,12 @@ fn keep_recording(config: &ProcessConfig, session_dir: &Path) -> PathBuf {
     let kept = session_dir.join(video_file_name(session_dir, &ext));
     if fs::rename(&config.video_path, &kept).is_err() {
         // Different volume: copy instead (the original stays where it was)
-        let _ = fs::copy(&config.video_path, &kept);
+        if let Err(err) = fs::copy(&config.video_path, &kept) {
+            let _ = fs::remove_file(&kept);
+            return Err(CoreError::Io(err));
+        }
     }
-    kept
+    Ok(kept)
 }
 
 /// The prompt the user pastes into their AI coding assistant (triage first, then fix).
@@ -624,5 +645,70 @@ mod tests {
             .unwrap()
             .with_timezone(&chrono::Local);
         assert_eq!(session_id_for(&recording_start(&config)), session_id_for(&expected));
+    }
+
+    fn ffmpeg_ok(args: &[&str]) -> bool {
+        std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn kept_recording_has_microphone_first_and_original_goes_only_after_it_is_verified() {
+        let base = env::temp_dir().join(format!("reelbrief-keep-{}", unique_suffix()));
+        let session = base.join("2026-12-08_10-00-00");
+        fs::create_dir_all(&session).unwrap();
+        let video = base.join("screen.mp4");
+        let mic = base.join("mic.wav");
+        assert!(ffmpeg_ok(&[
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
+            "-map", "0:v", "-map", "1:a", "-metadata:s:a:0", "handler_name=Computer sound",
+            "-c:v", "mpeg4", "-c:a", "aac", video.to_str().unwrap(),
+        ]));
+        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+
+        let mut config = ProcessConfig::new(video.clone(), base.clone());
+        config.separate_audio_path = Some(mic.clone());
+        let kept = keep_recording(&config, &session).unwrap();
+        assert_eq!(kept.extension().unwrap(), "mov");
+        assert!(!video.exists(), "the original is removed once the combined file is verified");
+        let titles: Vec<_> = media::audio_streams(&kept)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.title.unwrap_or_default())
+            .collect();
+        assert_eq!(titles, vec!["Microphone", "Computer sound"]);
+
+        // A microphone file that cannot be combined leaves the video intact
+        let video2 = base.join("screen2.mp4");
+        fs::copy(&kept, &video2).unwrap();
+        let bad_mic = base.join("bad.wav");
+        fs::write(&bad_mic, b"not audio").unwrap();
+        config.video_path = video2.clone();
+        config.separate_audio_path = Some(bad_mic);
+        let session2 = base.join("2026-12-08_11-00-00");
+        fs::create_dir_all(&session2).unwrap();
+        let kept2 = keep_recording(&config, &session2).unwrap();
+        assert!(kept2.is_file());
+        assert_eq!(kept2.extension().unwrap(), "mp4");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_microphone_file_is_reported() {
+        let base = env::temp_dir().join(format!("reelbrief-noaudio-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let video = base.join("v.mp4");
+        fs::write(&video, b"x").unwrap();
+        let mut config = ProcessConfig::new(video, base.clone());
+        config.separate_audio_path = Some(base.join("nope.wav"));
+        let result = process_session(&config);
+        assert!(matches!(result, Err(CoreError::AudioNotFound(_))), "{result:?}");
+        let _ = fs::remove_dir_all(&base);
     }
 }
