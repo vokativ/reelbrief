@@ -10,23 +10,6 @@ No typing. No manual screenshots. No uploads. No API fees.
 
 ---
 
-## Why Not Just Send a Screen Recording?
-
-A video makes someone else do the work. They have to watch all of it, scrub back, pause, and write down what you meant. An AI has it worse.
-
-| | Screen recording (QuickTime, OBS, Loom) | ReelBrief |
-| :--- | :--- | :--- |
-| **What they get** | One long video | Numbered notes, each with a before/after screenshot |
-| **Time to understand it** | As long as the video, or longer | A minute of reading |
-| **For an AI** | Many coding assistants can't open video at all. Gemini, which can, reads 6,000–18,000 tokens per minute of video ([source](https://ai.google.dev/gemini-api/docs/tokens)) | Text and a few pictures. Any assistant can read it |
-| **Short-lived things** (a toast, a flicker) | Easy to miss when scrubbing, or between the AI's 1-per-second frames | Caught and saved as their own before/after pair |
-| **Your words** | Buried in the audio | Written out, where you said them |
-| **Privacy** | Often uploaded to a cloud | Stays on your computer |
-
-You still get a video when you want one: **Brief + Video** keeps it, and **Video** is a plain screen recorder.
-
----
-
 ## How It Works
 
 1. **Talk.** Press **`⌘⇧9`** and talk through what you see.
@@ -94,6 +77,23 @@ The panel opens from the tray. It follows your light or dark setting.
 ### Windows
 
 Coming next: the same app as Linux. Screenshots once it has run on real machines. See [where it stands](docs/WINDOWS_HANDOFF.md).
+
+---
+
+## Why Not Just Send a Screen Recording?
+
+A video makes someone else do the work. They have to watch all of it, scrub back, pause, and write down what you meant. An AI has it worse.
+
+| | Screen recording (QuickTime, OBS, Loom) | ReelBrief |
+| :--- | :--- | :--- |
+| **What they get** | One long video | Numbered notes, each with a before/after screenshot |
+| **Time to understand it** | As long as the video, or longer | A minute of reading |
+| **For an AI** | Many coding assistants can't open video at all. Gemini, which can, reads 6,000–18,000 tokens per minute of video ([source](https://ai.google.dev/gemini-api/docs/tokens)) | Text and a few pictures. Any assistant can read it |
+| **Short-lived things** (a toast, a flicker) | Easy to miss when scrubbing, or between the AI's 1-per-second frames | Caught and saved as their own before/after pair |
+| **Your words** | Buried in the audio | Written out, where you said them |
+| **Privacy** | Often uploaded to a cloud | Stays on your computer |
+
+You still get a video when you want one: **Brief + Video** keeps it, and **Video** is a plain screen recorder.
 
 ---
 
