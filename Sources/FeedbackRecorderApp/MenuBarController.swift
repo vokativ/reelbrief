@@ -1547,7 +1547,6 @@ final class MenuBarController: NSObject {
             credits.append(NSAttributedString(string: text, attributes: attributes))
         }
 
-        append("Licensed under the Apache License 2.0.\n")
         append("See ")
         append("LICENSE", link: licenseFileURL("LICENSE"))
         append(" and ")
