@@ -969,11 +969,15 @@ final class MenuBarController: NSObject {
                 }
                 self.lastSummary = "Last: \(notes) note\(notes == 1 ? "" : "s")" + (flagged > 0 ? " · \(flagged) flagged" : "") + " · \(meta.imageCount) images"
                 self.state = .idle
-                SoundPlayer.shared.play(.briefReady)
                 self.notifications.notify(
                     title: "Brief Ready",
                     body: "\(notes) note\(notes == 1 ? "" : "s")\(flagged > 0 ? " (\(flagged) flagged)" : "") and \(meta.imageCount) screenshots saved in \(projectURL.lastPathComponent)."
                 )
+                // After the notification's own sound, not on top of it
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1))
+                    SoundPlayer.shared.play(.briefReady)
+                }
                 if let audioNotice {
                     self.notifications.notify(title: "Some Sound Is Missing", body: audioNotice)
                 }

@@ -42,7 +42,7 @@ final class SoundPlayer {
             return
         }
         if sound.isPlaying { sound.stop() }
-        sound.volume = 0.7
+        sound.volume = cue == .flag ? 1.0 : 0.7
         sound.play()
     }
 

@@ -80,11 +80,12 @@ def sounds():
     low, high = note("G5"), note("D6")
     yield "rec-start", normalize(tail(mix(0.42, (0.00, mallet(low, 0.30)), (0.09, mallet(high, 0.32)))), -10)
     yield "rec-stop", normalize(tail(mix(0.42, (0.00, mallet(high, 0.30)), (0.09, mallet(low, 0.34)))), -10)
-    # Flag: one bright "pin" + a quieter octave-down body, with small pitch/timing differences per variant
+    # Flag: one bright "pin" + a quieter octave-down body, with small pitch/timing differences per variant.
+    # Louder than the rest: it is short and has to be heard over music while recording.
     for i, (cents, delay, bright) in enumerate([(0, 0.020, 1.0), (-35, 0.024, 0.9), (30, 0.018, 1.1), (-15, 0.026, 1.0), (45, 0.022, 0.85)]):
         pin = mallet(note("A6"), 0.16, 1.0, bright, cents)
         body = mallet(note("A5"), 0.20, 0.45, 0.6, cents)
-        yield f"flag-{i + 1}", normalize(tail(mix(0.26, (0.0, pin), (delay, body))), -11)
+        yield f"flag-{i + 1}", normalize(tail(mix(0.26, (0.0, pin), (delay, body))), -6)
     # Brief ready: a gentle rising major triad
     yield "brief-ready", normalize(tail(mix(0.95,
         (0.00, mallet(note("C6"), 0.55, 0.9)),
