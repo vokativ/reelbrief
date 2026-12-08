@@ -1,0 +1,22 @@
+[package]
+name = "reelbrief-slint"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+slint = "1.19.1"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
+
+[workspace]

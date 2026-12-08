@@ -7,15 +7,19 @@ License:        MIT
 URL:            https://github.com/vokativ/reelbrief
 Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 
-BuildRequires:  cargo
-BuildRequires:  rust >= 1.78
-Requires:       ffmpeg-free
+BuildRequires:  cargo >= 1.88
+BuildRequires:  rust >= 1.88
+# `%check` runs tests that build and read small videos with ffmpeg / ffprobe
+BuildRequires:  /usr/bin/ffmpeg
+BuildRequires:  /usr/bin/ffprobe
+Requires:       /usr/bin/ffmpeg
+Requires:       /usr/bin/ffprobe
 Recommends:     scrcpy
 Recommends:     android-tools
 
 %description
 ReelBrief turns local screen and phone recordings into timestamped feedback
-notes, side-by-side before/after screenshots, and synced mobile device logs.
+notes, before/after screenshots of what changed, and synced mobile device logs.
 Everything runs locally with zero cloud uploads.
 
 %prep
@@ -23,11 +27,11 @@ Everything runs locally with zero cloud uploads.
 
 %build
 cd cross-platform
-cargo build --release -p reelbrief-cli
+cargo build --release --locked -p reelbrief-cli
 
 %check
 cd cross-platform
-cargo test --workspace
+cargo test --workspace --locked
 
 %install
 install -Dm0755 cross-platform/target/release/reelbrief-cli %{buildroot}%{_bindir}/reelbrief-cli

@@ -2,14 +2,17 @@
 name = "reelbrief-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "100% local, cross-platform post-processing engine for ReelBrief."
 
 [dependencies]
+chrono.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = { version = "0.11", default-features = false }
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -37,7 +37,7 @@ Use **Apple Developer ID + Notarization** instead. Users download a `.dmg` or `.
      --sign "$SIGN_IDENTITY" \
      ~/Applications/ReelBrief.app
    ```
-   Then `release-macos.sh` builds `ReelBrief.dmg` (`hdiutil`), submits to Apple (`xcrun notarytool submit --wait`), staples the ticket (`xcrun stapler staple`), and verifies with `spctl --assess --type execute --verbose`. When `spctl` prints `accepted (source=Notarized Developer ID)`, the `.dmg` is ready to ship anywhere.
+  Then `release-macos.sh` builds `ReelBrief.dmg` (`hdiutil`), submits to Apple (`xcrun notarytool submit --wait`), staples the ticket to the `.dmg` (`xcrun stapler staple`), and checks it with `spctl -a -vv -t open --context context:primary-signature`. When `spctl` prints `accepted` and `source=Notarized Developer ID`, the `.dmg` is ready to ship anywhere. The ticket on the `.dmg` covers the app inside it, so the app itself is not stapled separately.
 
 ### Bonus: No More Permission Resets on Updates
 Ad-hoc signed builds (`--sign -`) change their code-directory hash (`cdhash`) every time you recompile. macOS TCC treats each new build as a stranger and forgets your Screen Recording and Microphone permissions.
@@ -58,6 +58,11 @@ On macOS 15 (Sequoia) and newer, the first time ReelBrief records directly, macO
 
 ## 2. Windows (Beating Microsoft SmartScreen)
 
+> **Decision (2026-12-07):** Windows ships **only through the Microsoft Store (MSIX)**. The publisher is an individual
+> outside the US/Canada, so Azure Artifact Signing isn't available, and a paid OV certificate isn't worth it while the
+> Store signs for free. No direct `.msi`/`.exe` downloads for now. MSIX also gives toasts an app identity (AUMID) and
+> allows the borderless-capture capability.
+
 Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** SmartScreen blocker. You have three ways to solve it:
 
 | Path | Cost (2026) | Eligibility | SmartScreen Trust | Best For |
@@ -77,7 +82,7 @@ If you already have a **Microsoft Partner Center** account (for example, from Ed
    This compiles the release binary, stages `AppxManifest.xml` and icons, and packs `ReelBrief.msix` using `makeappx.exe`.
 4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run local `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps.
 5. **Submit `ReelBrief.msix`**: Microsoft reviews and **signs the MSIX automatically** — users install with one click, zero SmartScreen popups, and automatic background updates.
-6. *(Optional)* For direct GitHub Releases `.msi`/`.exe` downloads outside the Store, add **Azure Artifact Signing** (`$9.99/mo`) if eligible, or point Windows users to the Store listing for the frictionless install.
+6. *(Not planned)* Direct GitHub Releases `.msi`/`.exe` downloads would need an OV certificate (Azure Artifact Signing is US/Canada-only for individuals). Point Windows users to the Store listing.
 
 ---
 
@@ -90,7 +95,7 @@ Linux has **no OS-level Gatekeeper or SmartScreen blocker** that stops unsigned 
 | Channel | File / Recipe in This Repo | Distros Reached | Why It Matters |
 | :--- | :--- | :--- | :--- |
 | **AppStream Metadata** | `cross-platform/packaging/linux/com.reelbrief.app.metainfo.xml` | All modern desktops | Required for GNOME Software, KDE Discover, Flathub, and AppImageHub to display ReelBrief's name, icon, summary, and screenshots. |
-| **Flathub (Flatpak)** | Manifest + `metainfo.xml` + `.desktop` | Ubuntu, Fedora, Arch, SteamOS, Linux Mint, Pop!_OS | **Best single submission.** Appears natively in Software Centers, integrates cleanly with `xdg-desktop-portal` (`ScreenCast` + `GlobalShortcuts`), and Flathub signs the OSTree repo automatically. |
+| **Flathub (Flatpak)** | — | Ubuntu, Fedora, Arch, SteamOS, Linux Mint, Pop!_OS | **Not planned** — native packages instead, see [LINUX_PACKAGING.md](LINUX_PACKAGING.md). Kept for reference: appears in Software Centers and integrates with `xdg-desktop-portal`. |
 | **Arch AUR** | `cross-platform/packaging/linux/PKGBUILD` | Arch, Manjaro, EndeavourOS, CachyOS | Lets Arch users install and update with `yay -S reelbrief`. |
 | **Fedora COPR / RPM** | `cross-platform/packaging/linux/reelbrief.spec` + `cargo generate-rpm` | Fedora, RHEL, openSUSE | Native `.rpm` packages and auto-built COPR repos (`dnf copr enable`). |
 | **Debian / Ubuntu `.deb`** | `[package.metadata.deb]` (`cargo deb`) · Ubuntu PPA / openSUSE Build Service (OBS) | Ubuntu, Debian, Mint, Pop!_OS | Native `.deb` downloads on GitHub Releases; publish to a PPA or OBS for `apt upgrade` updates with GPG-signed repo metadata. |

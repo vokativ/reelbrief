@@ -1,0 +1,57 @@
+name: macOS app (Swift)
+
+# Builds the Mac app and runs the FeedbackCore tests (Package.swift: macOS 15+, Swift 6 tools).
+# Building needs Xcode 26 (the macOS 26 SDK, for the Speech APIs); the app itself runs on macOS 15+.
+# The tests need no Screen Recording or Microphone permission: they work on generated media. The one test that
+# needs Apple on-device speech skips itself when that is not available on the runner.
+
+on:
+  push:
+    # main only: other branches are tested by their pull request (or "Run workflow"), so CI runs once per push
+    branches: ["main"]
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Package.swift"
+      - ".github/workflows/macos.yml"
+      - "cross-platform/fixtures/macos-session.json"
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Package.swift"
+      - ".github/workflows/macos.yml"
+      - "cross-platform/fixtures/macos-session.json"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
+          sw_vers
+          xcodebuild -version
+          swift --version
+          SDK="$(xcrun --show-sdk-version)"
+          echo "macOS SDK: $SDK"
+          test "${SDK%%.*}" -ge 26 || { echo "::error::The macOS 26 SDK (Xcode 26) is required"; exit 1; }
+      - name: Build
+        run: swift build
+
+      - name: Test
+        run: swift test

@@ -25,7 +25,7 @@ $OutPath = Join-Path $WorkspaceDir $OutputDir
 Write-Host "==> Building reelbrief-cli (release)..."
 Push-Location $WorkspaceDir
 try {
-    cargo build --release -p reelbrief-cli
+    cargo build --release --locked -p reelbrief-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
     Pop-Location
@@ -58,7 +58,8 @@ foreach ($tile in $TileNames) {
 $ManifestSrc = Join-Path $ScriptDir "AppxManifest.xml"
 $ManifestDst = Join-Path $StageDir "AppxManifest.xml"
 $ManifestXml = Get-Content -Raw $ManifestSrc
-$ManifestXml = $ManifestXml -replace 'Version="[^"]+"', "Version=`"$Version`""
+# Case-sensitive and whole-attribute only: a plain -replace also hit `<?xml version="1.0"` and `MinVersion="…"`.
+$ManifestXml = $ManifestXml -creplace '(?<=\s)Version="[^"]+"', "Version=`"$Version`""
 $ManifestXml = $ManifestXml -replace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$Arch`""
 if (-not [string]::IsNullOrWhiteSpace($Publisher)) {
     $ManifestXml = $ManifestXml -replace 'Publisher="[^"]+"', "Publisher=`"$Publisher`""

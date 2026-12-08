@@ -1,5 +1,7 @@
 import Foundation
 
+/// whisper.cpp fallback (used on macOS < 26, for languages Apple's speech engine does not support,
+/// and by the cross-platform CLI). Produces word-level timings.
 public struct WhisperRunner: Sendable {
     private struct WhisperJSONOutput: Decodable {
         struct Segment: Decodable {
@@ -13,53 +15,63 @@ public struct WhisperRunner: Sendable {
         let transcription: [Segment]
     }
 
-    public static func extractAudio(
-        from videoURL: URL,
-        to wavURL: URL,
-        ffmpegPath: String = "/opt/homebrew/bin/ffmpeg"
-    ) async throws {
-        let result = try await ProcessRunner.run(
-            executablePath: ffmpegPath,
-            arguments: [
-                "-nostdin",
-                "-y",
-                "-i", videoURL.path,
-                "-vn",
-                "-acodec", "pcm_s16le",
-                "-ar", "16000",
-                "-ac", "1",
-                wavURL.path
-            ]
-        )
-        guard result.exitCode == 0 else {
-            throw FeedbackError.processFailed(
-                command: "ffmpeg (extract audio)",
-                exitCode: result.exitCode,
-                stderr: result.stderr
-            )
-        }
-    }
-
-    public static func transcribe(
+    /// Runs `whisper-cli` with one word per segment (`-ml 1 -sow`) so every word gets its own timestamp.
+    public static func transcribeWords(
         wavURL: URL,
         modelURL: URL,
-        whisperPath: String = "/opt/homebrew/bin/whisper-cli",
-        workingDir: URL
-    ) async throws -> [TranscriptSegment] {
+        whisperPath: String,
+        workingDir: URL,
+        languageCode: String? = nil,
+        prompt: String? = nil
+    ) async throws -> [TranscriptWord] {
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
             throw FeedbackError.missingModel(modelURL)
         }
 
         let outPrefix = workingDir.appendingPathComponent("whisper_out")
-        let result = try await ProcessRunner.run(
-            executablePath: whisperPath,
-            arguments: [
-                "-m", modelURL.path,
-                "-f", wavURL.path,
-                "-oj",
-                "-of", outPrefix.path
-            ]
+
+        // Silence detector keeps word times right when the recording has pauses. Optional: skipped if
+        // the file is missing or this whisper-cli is too old to know the flag. Never downloaded here.
+        let supportsVAD = await whisperSupportsVAD(whisperPath: whisperPath)
+
+        let baseArguments = transcriptionArgumentsWithoutVAD(
+            wavURL: wavURL,
+            modelURL: modelURL,
+            outPrefix: outPrefix,
+            languageCode: languageCode,
+            prompt: prompt
         )
+        let arguments = transcriptionArguments(
+            wavURL: wavURL,
+            modelURL: modelURL,
+            outPrefix: outPrefix,
+            languageCode: languageCode,
+            prompt: prompt,
+            vadModelURL: supportsVAD ? ModelDownloader.defaultVADModelURL : nil
+        )
+        let usedVAD = arguments.count > baseArguments.count
+
+        do {
+            return try await runWhisper(whisperPath: whisperPath, arguments: arguments, outPrefix: outPrefix)
+        } catch where usedVAD {
+            // A damaged silence detector file must never break transcription: try once more without it.
+            FileHandle.standardError.write(Data(
+                "[reelbrief] whisper-cli failed with the silence detector; retrying without it.\n".utf8
+            ))
+            return try await runWhisper(whisperPath: whisperPath, arguments: baseArguments, outPrefix: outPrefix)
+        }
+    }
+
+    private static func runWhisper(
+        whisperPath: String,
+        arguments: [String],
+        outPrefix: URL
+    ) async throws -> [TranscriptWord] {
+        let jsonURL = URL(fileURLWithPath: outPrefix.path + ".json")
+        // Drop output from an earlier attempt so a failed run cannot be mistaken for a good one.
+        try? FileManager.default.removeItem(at: jsonURL)
+
+        let result = try await ProcessRunner.run(executablePath: whisperPath, arguments: arguments)
         guard result.exitCode == 0 else {
             throw FeedbackError.processFailed(
                 command: "whisper-cli",
@@ -68,13 +80,95 @@ public struct WhisperRunner: Sendable {
             )
         }
 
-        let jsonURL = URL(fileURLWithPath: outPrefix.path + ".json")
         guard FileManager.default.fileExists(atPath: jsonURL.path) else {
             throw FeedbackError.invalidWhisperOutput("Expected JSON file not found at \(jsonURL.path)")
         }
-
         let data = try Data(contentsOf: jsonURL)
-        return try parseWhisperJSON(data)
+        let segments = try parseWhisperJSON(data)
+        return words(fromWordSegments: segments)
+    }
+
+    /// Builds the `whisper-cli` arguments. `--vad -vm <file>` is added only when a silence detector file
+    /// is given and exists (whisper-cli exits with an error if the file is missing).
+    static func transcriptionArguments(
+        wavURL: URL,
+        modelURL: URL,
+        outPrefix: URL,
+        languageCode: String?,
+        prompt: String?,
+        vadModelURL: URL?
+    ) -> [String] {
+        var arguments = transcriptionArgumentsWithoutVAD(
+            wavURL: wavURL,
+            modelURL: modelURL,
+            outPrefix: outPrefix,
+            languageCode: languageCode,
+            prompt: prompt
+        )
+        if let vadModelURL, ModelDownloader.isVADModelInstalled(at: vadModelURL) {
+            arguments += ["--vad", "-vm", vadModelURL.path]
+        }
+        return arguments
+    }
+
+    /// The `whisper-cli` arguments without the silence detector (also used for the retry).
+    static func transcriptionArgumentsWithoutVAD(
+        wavURL: URL,
+        modelURL: URL,
+        outPrefix: URL,
+        languageCode: String?,
+        prompt: String?
+    ) -> [String] {
+        var arguments = [
+            "-m", modelURL.path,
+            "-f", wavURL.path,
+            "-oj",
+            "-ml", "1",
+            "-sow",
+            "-of", outPrefix.path
+        ]
+        let isEnglishOnlyModel = modelURL.lastPathComponent.contains(".en.")
+        if isEnglishOnlyModel {
+            arguments += ["-l", "en"]
+        } else if let languageCode, !languageCode.isEmpty {
+            arguments += ["-l", languageCode]
+        } else {
+            arguments += ["-l", "auto"]
+        }
+        if let prompt, !prompt.isEmpty {
+            arguments += ["--prompt", prompt]
+        }
+        return arguments
+    }
+
+    /// Whether this `whisper-cli` knows `--vad`. Asked once per process and remembered; a failed check counts as "no".
+    private static func whisperSupportsVAD(whisperPath: String) async -> Bool {
+        if let cached = vadState.cachedSupport(for: whisperPath) {
+            return cached
+        }
+        let result = try? await ProcessRunner.run(executablePath: whisperPath, arguments: ["--help"])
+        let supported = result.map { $0.stdout.contains("--vad") || $0.stderr.contains("--vad") } ?? false
+        vadState.store(support: supported, for: whisperPath)
+        return supported
+    }
+
+    private static let vadState = VADState()
+
+    private final class VADState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var support: [String: Bool] = [:]
+
+        func cachedSupport(for path: String) -> Bool? {
+            lock.lock()
+            defer { lock.unlock() }
+            return support[path]
+        }
+
+        func store(support supported: Bool, for path: String) {
+            lock.lock()
+            support[path] = supported
+            lock.unlock()
+        }
     }
 
     public static func parseWhisperJSON(_ data: Data) throws -> [TranscriptSegment] {
@@ -91,7 +185,9 @@ public struct WhisperRunner: Sendable {
             "[SILENCE]",
             "(SILENCE)",
             "[MUSIC]",
-            "(MUSIC)"
+            "(MUSIC)",
+            "[INAUDIBLE]",
+            "(INAUDIBLE)"
         ]
 
         return decoded.transcription.compactMap { seg -> TranscriptSegment? in
@@ -108,57 +204,24 @@ public struct WhisperRunner: Sendable {
         }
     }
 
-    /// Coalesces tightly-spaced speech fragments into coherent feedback moments so we don't spam screenshots every second.
-    public static func coalesceSegments(
-        _ segments: [TranscriptSegment],
-        maxGapSec: Double = 2.0,
-        maxWindowSec: Double = 12.0
-    ) -> [TranscriptSegment] {
-        let valid = segments
-            .map {
-                TranscriptSegment(
-                    startSec: $0.startSec,
-                    endSec: max($0.startSec, $0.endSec),
-                    text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-            }
-            .filter { !$0.text.isEmpty }
-            .sorted { $0.startSec < $1.startSec }
-
-        guard !valid.isEmpty else { return [] }
-
-        var coalesced: [TranscriptSegment] = []
-        var currentStart = valid[0].startSec
-        var currentEnd = valid[0].endSec
-        var currentTexts = [valid[0].text]
-
-        for segment in valid.dropFirst() {
-            let gap = segment.startSec - currentEnd
-            let proposedSpan = max(currentEnd, segment.endSec) - currentStart
-            if gap < maxGapSec && proposedSpan <= maxWindowSec {
-                currentEnd = max(currentEnd, segment.endSec)
-                currentTexts.append(segment.text)
-            } else {
-                coalesced.append(
-                    TranscriptSegment(
-                        startSec: currentStart,
-                        endSec: currentEnd,
-                        text: currentTexts.joined(separator: " ")
-                    )
-                )
-                currentStart = segment.startSec
-                currentEnd = segment.endSec
-                currentTexts = [segment.text]
+    /// Converts one-word-per-segment output into words. Punctuation-only tokens (e.g. a lone ".") are
+    /// attached to the previous word so sentence detection still works.
+    public static func words(fromWordSegments segments: [TranscriptSegment]) -> [TranscriptWord] {
+        var words: [TranscriptWord] = []
+        for seg in segments {
+            let pieces = seg.text.split(separator: " ").map(String.init)
+            guard !pieces.isEmpty else { continue }
+            let span = max(0.01, seg.endSec - seg.startSec) / Double(pieces.count)
+            for (i, piece) in pieces.enumerated() {
+                let isPunctuationOnly = piece.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+                if isPunctuationOnly, let last = words.last {
+                    words[words.count - 1] = TranscriptWord(startSec: last.startSec, endSec: max(last.endSec, seg.endSec), text: last.text + piece)
+                    continue
+                }
+                let start = seg.startSec + Double(i) * span
+                words.append(TranscriptWord(startSec: start, endSec: start + span, text: piece))
             }
         }
-
-        coalesced.append(
-            TranscriptSegment(
-                startSec: currentStart,
-                endSec: currentEnd,
-                text: currentTexts.joined(separator: " ")
-            )
-        )
-        return coalesced
+        return words
     }
 }

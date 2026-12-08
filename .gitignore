@@ -23,3 +23,9 @@ feedback/
 *.mp4
 *.mov
 *.wav
+
+# Personal build settings (e.g. code-signing identity)
+.local/
+
+# Python caches (CI helper scripts)
+__pycache__/

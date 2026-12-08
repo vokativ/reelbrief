@@ -1,0 +1,33 @@
+libmutter-Message: 17:41:53.404: Running GNOME Shell (using mutter 50.6) as a Wayland display server
+libmutter-Message: 17:41:53.452: Added device '/dev/dri/renderD128' (xe) using no mode setting.
+libmutter-Message: 17:41:53.463: Created gbm renderer for '/dev/dri/renderD128'
+libmutter-Message: 17:41:53.463: Boot VGA GPU /dev/dri/renderD128 selected as primary
+** Message: 17:41:53.471: Obtained a high priority EGL context
+libmutter-Message: 17:41:53.492: Added virtual monitor Meta-0
+libmutter-Message: 17:41:53.510: Using Wayland display name 'wayland-0'
+GNOME Shell-Message: 17:41:53.841: Registering session with GDM
+GNOME Shell-Message: 17:41:53.853: Error registering session with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
+GNOME Shell-Message: 17:41:53.912: Failed to launch ibus-daemon: Failed to execute child process “ibus-daemon” (No such file or directory)
+
+(gnome-shell:902): GNOME Shell-CRITICAL **: 17:41:54.019: Could not get a proxy for user 0: Gio.IOErrorEnum: GDBus.Error:org.freedesktop.login1.NoSuchUser: User ID 0 is not logged in or lingering
+
+Stack trace:
+  asyncCallback@resource:///org/gnome/gjs/modules/core/overrides/Gio.js:115:23
+  @resource:///org/gnome/shell/ui/init.js:20:20
+  
+
+(gnome-shell:902): GNOME Shell-WARNING **: 17:41:54.020: Failed to start state machine: can't access property "connectObject", this._loginUser is null
+WARNING: Glycin running without sandbox.
+GNOME Shell-Message: 17:41:54.069: Error looking up permission: GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for geolocation
+
+(gnome-shell:902): GNOME Shell-WARNING **: 17:41:54.248: Failed to record usage: GDBus.Error:org.freedesktop.DBus.Error.Spawn.ChildExited: Launch helper exited with unknown return code 64
+GNOME Shell-Message: 17:41:54.254: Failed to register AuthenticationAgent
+GNOME Shell-Message: 17:41:54.423: No permission to control network connections: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.NetworkManager.network-control is not registered
+** Message: 17:41:54.436: Failed to start camera monitor
+GNOME Shell-Message: 17:41:54.491: Failed to get PolKit permission: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.bolt.enroll is not registered
+GNOME Shell-Message: 17:41:55.360: GNOME Shell started at Mon Dec 07 2026 17:41:53 GMT+0000 (Coordinated Universal Time)
+GNOME Shell-Message: 17:41:55.378: Registering display with GDM
+GNOME Shell-Message: 17:41:55.389: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
+WARNING: Glycin running without sandbox.
+** Message: 17:42:07.595: Shutting down GNOME Shell
+libmutter-Message: 17:42:07.719: Removed virtual monitor Meta-0

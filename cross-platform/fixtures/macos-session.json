@@ -1,0 +1,134 @@
+{
+  "createdAt": "2026-12-07T10:48:51Z",
+  "durationSec": 4,
+  "events": [
+    {
+      "flagSource": "voice",
+      "kind": "flag",
+      "timeSec": 1.56
+    }
+  ],
+  "notes": [
+    {
+      "endSec": 1.44,
+      "flagTimesSec": [
+        1.56
+      ],
+      "index": 1,
+      "isFlagged": true,
+      "isRemoved": false,
+      "shots": [
+        {
+          "imagePath": "screenshots/01a.png",
+          "isZoomedCrop": false,
+          "kind": "still",
+          "reason": "flag",
+          "reusesEarlierImage": false,
+          "timeSec": 1.56
+        }
+      ],
+      "startSec": 0,
+      "steps": [],
+      "text": "The save button does nothing."
+    },
+    {
+      "endSec": 3.96,
+      "flagTimesSec": [],
+      "index": 2,
+      "isFlagged": false,
+      "isRemoved": false,
+      "shots": [
+        {
+          "imagePath": "screenshots/01a.png",
+          "isZoomedCrop": false,
+          "kind": "still",
+          "reason": "context",
+          "reusesEarlierImage": true,
+          "timeSec": 3.1799999999999997
+        }
+      ],
+      "startSec": 2.4,
+      "steps": [],
+      "text": "maybe add a dark mode."
+    }
+  ],
+  "rawTranscript": [
+    {
+      "endSec": 1.44,
+      "startSec": 0,
+      "text": "The save button does nothing."
+    },
+    {
+      "endSec": 3.96,
+      "startSec": 2.4,
+      "text": "maybe add a dark mode."
+    }
+  ],
+  "schemaVersion": 2,
+  "sensitivity": "medium",
+  "sessionId": "2026-12-07_18-48-40",
+  "transcriptionEngine": "Apple on-device speech",
+  "transcriptionLanguage": "en_US",
+  "words": [
+    {
+      "endSec": 0.24,
+      "startSec": 0,
+      "text": "The"
+    },
+    {
+      "endSec": 0.42,
+      "startSec": 0.24,
+      "text": "save"
+    },
+    {
+      "endSec": 0.66,
+      "startSec": 0.42,
+      "text": "button"
+    },
+    {
+      "endSec": 1.02,
+      "startSec": 0.66,
+      "text": "does"
+    },
+    {
+      "endSec": 1.44,
+      "startSec": 1.02,
+      "text": "nothing."
+    },
+    {
+      "endSec": 1.98,
+      "startSec": 1.56,
+      "text": "Flag"
+    },
+    {
+      "endSec": 2.4,
+      "startSec": 1.98,
+      "text": "this,"
+    },
+    {
+      "endSec": 2.76,
+      "startSec": 2.4,
+      "text": "maybe"
+    },
+    {
+      "endSec": 3.06,
+      "startSec": 2.76,
+      "text": "add"
+    },
+    {
+      "endSec": 3.24,
+      "startSec": 3.06,
+      "text": "a"
+    },
+    {
+      "endSec": 3.42,
+      "startSec": 3.24,
+      "text": "dark"
+    },
+    {
+      "endSec": 3.96,
+      "startSec": 3.42,
+      "text": "mode."
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gtk.vfs.Daemon' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gtk.vfs.Daemon'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.a11y.Bus' requested by ':1.2' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.a11y.Bus'
+dbus-daemon[382]: Activating service name='org.a11y.atspi.Registry' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[382]: Successfully activated service 'org.a11y.atspi.Registry'
+SpiRegistry daemon is running with well-known name - org.a11y.atspi.Registry
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.Shell.Screencast' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.freedesktop.impl.portal.PermissionStore' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.Shell.CalendarServer' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.PermissionStore'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.evolution.dataserver.Sources5' requested by ':1.8' (uid=0 pid=412 comm="/usr/libexec/gnome-shell-calendar-server")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='ca.desrt.dconf' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'ca.desrt.dconf'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.Shell.Notifications' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.Shell.Notifications'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gtk.vfs.Metadata' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gtk.vfs.UDisks2VolumeMonitor' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gtk.vfs.Metadata'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.OnlineAccounts' requested by ':1.9' (uid=0 pid=432 comm="/usr/libexec/evolution-source-registry")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.evolution.dataserver.Sources5'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.evolution.dataserver.Calendar8' requested by ':1.8' (uid=0 pid=412 comm="/usr/libexec/gnome-shell-calendar-server")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gtk.vfs.UDisks2VolumeMonitor'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gtk.vfs.GoaVolumeMonitor' requested by ':1.0' (uid=0 pid=341 comm="gnome-shell --headless --wayland --no-x11 --unsafe")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.Shell.CalendarServer'
+goa-daemon-Message: 17:41:39.516: goa-daemon version 3.58.1 starting
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.Identity' requested by ':1.17' (uid=0 pid=536 comm="/usr/libexec/goa-daemon")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.OnlineAccounts'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gtk.vfs.GoaVolumeMonitor'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.Identity'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.freedesktop.portal.Desktop' requested by ':1.6' (uid=0 pid=395 comm="/usr/bin/gjs -m /usr/share/gnome-shell/org.gnome.S")
+
+(process:564): libgoaidentity-WARNING **: 17:41:39.530: GoaKerberosIdentityManager: Could not monitor credentials: Invalid UID in persistent keyring name
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.freedesktop.portal.Documents' requested by ':1.19' (uid=0 pid=572 comm="/usr/libexec/xdg-desktop-portal")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.freedesktop.portal.Documents'
+fuse: device /dev/fuse not found. Kernel module not loaded?
+error: fuse init failed: Can't mount path /tmp/xdg-runtime/doc
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.evolution.dataserver.Calendar8'
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.550: Document portal fuse mount point unknown: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name :1.20 was not provided by any .service files
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.550: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.freedesktop.impl.portal.desktop.gtk' requested by ':1.19' (uid=0 pid=572 comm="/usr/libexec/xdg-desktop-portal")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Activating service name='org.gnome.evolution.dataserver.AddressBook10' requested by ':1.16' (uid=0 pid=547 comm="/usr/libexec/evolution-calendar-factory")
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.evolution.dataserver.AddressBook10'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.desktop.gtk'
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.830: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.NoReply: Message recipient disconnected from message bus without replying
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.834: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.NoReply: Message recipient disconnected from message bus without replying
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.838: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.NoReply: Message recipient disconnected from message bus without replying
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.838: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.839: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.839: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.840: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.841: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.842: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.844: Failed to connect to PipeWire: Couldn't connect to PipeWire
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.844: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.845: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
+
+(/usr/libexec/xdg-desktop-portal:572): xdg-desktop-portal-WARNING **: 17:41:39.847: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.freedesktop.portal.Desktop'
+dbus-daemon[329]: [session uid=0 pid=329 pidfd=5] Successfully activated service 'org.gnome.Shell.Screencast'
+Gdk-Message: 17:41:51.885: Error reading events from display: Broken pipe
+A connection to the bus can't be made
+gnome-shell-calendar-server[412]: Lost (or failed to acquire) the name org.gnome.Shell.CalendarServer - exiting
+
+(evolution-calendar-factory:547): libedbus-private-WARNING **: 17:41:52.327: Error setting property 'ConnectionStatus' on interface org.gnome.evolution.dataserver.Source: The connection is closed (g-io-error-quark, 18)
+
+(evolution-addressbook-factory:596): libedbus-private-WARNING **: 17:41:52.327: Error setting property 'ConnectionStatus' on interface org.gnome.evolution.dataserver.Source: The connection is closed (g-io-error-quark, 18)

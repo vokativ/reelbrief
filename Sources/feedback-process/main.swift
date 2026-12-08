@@ -10,15 +10,19 @@ func printUsage() {
     Options:
       --doctor                        Check installed local tools and print install commands if missing
       --project <dir>                 Target project folder (saves to <dir>/feedback/YYYY-MM-DD_HH-mm-ss/)
-      --model <path>                  Path to Whisper GGML model (default: ~/Library/Application Support/ReelBrief/models/ggml-base.en.bin)
-      --audio <path>                  Separate microphone audio file (for phone/simulator recordings)
+      --events <path>                 events.json with flags / clicks recorded by the app
+      --engine <auto|apple|whisper>   Speech engine (default: auto = Apple built-in on macOS 26+, else Whisper)
+      --language <id>                 Spoken language, e.g. en-US, de-DE, sr-RS (default: the Mac's language)
+      --model <path>                  Whisper GGML model (only for --engine whisper / older macOS)
+      --audio <path>                  Separate microphone audio file (for phone/simulator recordings, or the Microphone.m4a
+                                      kept with a recording that could not be finished: its video's mixed sound is never transcribed)
       --logs <path>                   Synchronized device log file (Android logcat or iOS ndjson)
       --log-format <android|ios>      Device log format (required with --logs)
       --start-epoch <sec>             Recording start Unix epoch timestamp (anchors device logs)
       --source <label>                Source label (e.g. "Desktop", "Android · Pixel 8")
       --keep-video                    Keep the raw recording instead of deleting it
       --sensitivity <low|medium|high> Visual change sensitivity (default: medium)
-      --download-model                Download default ggml-base.en.bin model if missing
+      --download-model                Download the default Whisper model if missing (only needed for Whisper)
       -h, --help                      Show this help message
     """
     fputs(usage + "\n", stderr)
@@ -39,11 +43,14 @@ if args.contains("--doctor") {
     func mark(_ ok: Bool) -> String { ok ? "OK" : "MISSING" }
     print("ReelBrief Doctor (macOS)")
     print("------------------------")
-    print("Feedback & + Video modes:")
-    print("  ffmpeg:      \(mark(status.hasFFmpeg))")
-    print("  ffprobe:     \(mark(status.hasFFprobe))")
-    print("  whisper-cli: \(mark(status.hasWhisperCLI))")
-    print("  model:       \(ModelDownloader.isModelInstalled() ? "OK (\(ModelDownloader.resolveModelURL().path))" : "Not downloaded yet (auto-downloads on first run)")")
+    print("Video, audio & screenshots: OK (built into macOS)")
+    print("Speech-to-text:")
+    print("  Apple built-in (macOS 26+): \(status.hasAppleSpeech ? "OK" : "not available on this macOS")")
+    print("  whisper-cli (fallback):     \(status.hasWhisperCLI ? "OK" : "not installed")")
+    if status.hasWhisperCLI {
+        print("  Whisper model:              \(ModelDownloader.isModelInstalled() ? "OK (\(ModelDownloader.resolveModelURL().path))" : "not downloaded yet (downloads on first use)")")
+        print("  Silence detector (optional, better word timing): \(ModelDownloader.isVADModelInstalled() ? "OK (\(ModelDownloader.defaultVADModelURL.path))" : "not downloaded yet (downloads on first use)")")
+    }
     print("")
     print("Mobile modes (optional):")
     print("  adb:         \(mark(status.hasADB))")
@@ -51,10 +58,9 @@ if args.contains("--doctor") {
     print("  simctl:      \(mark(status.hasSimctl))")
     print("")
     if status.isFeedbackReady {
-        print("Status: Ready for Feedback, + Video, and Video Only modes.")
+        print("Status: Ready for all desktop modes (\(status.speechEngineDescription)).")
     } else {
-        print("Status: Missing tools for Feedback mode (\(status.missingFeedbackPackages.joined(separator: ", "))).")
-        print("Note: Video Only mode still works without these tools.")
+        print("Status: Feedback mode needs a speech engine. Video Only mode works now.")
         if let cmd = status.brewInstallCommand {
             print("")
             print("Install command:")
@@ -85,6 +91,9 @@ var sourceLabel: String?
 var keepVideo = false
 var sensitivity: DiffSensitivity = .medium
 var autoDownloadModel = false
+var eventsPath: String?
+var engine: TranscriptionEngine = .automatic
+var language: String?
 
 var i = 0
 while i < args.count {
@@ -147,6 +156,34 @@ while i < args.count {
             exit(2)
         }
         sourceLabel = args[i]
+    case "--events":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --events requires a file path")
+            exit(2)
+        }
+        eventsPath = args[i]
+    case "--engine":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --engine requires auto, apple, or whisper")
+            exit(2)
+        }
+        switch args[i].lowercased() {
+        case "auto", "automatic": engine = .automatic
+        case "apple": engine = .apple
+        case "whisper": engine = .whisper
+        default:
+            stderrPrint("Error: --engine must be auto, apple, or whisper")
+            exit(2)
+        }
+    case "--language":
+        i += 1
+        guard i < args.count else {
+            stderrPrint("Error: --language requires an identifier like en-US")
+            exit(2)
+        }
+        language = args[i]
     case "--keep-video":
         keepVideo = true
     case "--download-model":
@@ -198,46 +235,74 @@ let deviceLogURL = logsPath.map {
 }
 
 do {
-    let resolvedModelURL: URL
-    if autoDownloadModel && !ModelDownloader.isModelInstalled(at: explicitModelURL ?? ModelDownloader.defaultModelURL) {
+    var resolvedModelURL: URL? = explicitModelURL
+    let appleOK = await SpeechTranscription.appleSupports(languageIdentifier: language)
+    let needsWhisper = engine == .whisper || (engine == .automatic && !appleOK)
+    if needsWhisper && autoDownloadModel && !ModelDownloader.isModelInstalled(at: explicitModelURL ?? ModelDownloader.defaultModelURL) {
         let target = explicitModelURL ?? ModelDownloader.defaultModelURL
         stderrPrint("[reelbrief-process] Downloading Whisper model to \(target.path)...")
         resolvedModelURL = try await ModelDownloader.ensureModelInstalled(at: target)
-    } else {
-        resolvedModelURL = ModelDownloader.resolveModelURL(preferred: explicitModelURL)
+    } else if needsWhisper && autoDownloadModel && !ModelDownloader.isVADModelInstalled() {
+        stderrPrint("[reelbrief-process] Downloading silence detector to \(ModelDownloader.defaultVADModelURL.path)...")
+        await ModelDownloader.ensureVADModelInstalled()
     }
 
-    let config = ProcessingConfig(
+    let eventLog = try eventsPath.map {
+        try RecordingEventLog.load(from: URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath))
+    }
+
+    var config = ProcessingConfig(
         videoURL: videoURL,
         projectDirectory: projectURL,
         modelPath: resolvedModelURL,
         keepRawVideo: keepVideo,
         sensitivity: sensitivity,
+        engine: engine,
+        languageIdentifier: language,
         separateAudioURL: separateAudioURL,
         deviceLogURL: deviceLogURL,
         deviceLogPlatform: logPlatform,
         recordingStartEpoch: startEpoch,
-        sourceLabel: sourceLabel
+        sourceLabel: sourceLabel,
+        eventLog: eventLog
     )
+    // A video handed to the command line was not necessarily recorded by ReelBrief: labeled microphone,
+    // else the first track that is not computer sound (the app itself never guesses). A track marked
+    // "Computer sound" or "Mixed sound" is never the voice: the raw video of a recording that could not be
+    // finished holds microphone and computer sound mixed in one track, and is marked so.
+    // A video in a "ReelBrief Recovered" folder is the raw file of a recording that could not be finished: its one
+    // track may hold computer sound, so only a track titled exactly "Microphone" may be transcribed (the separate
+    // `Microphone.m4a` is passed with --audio, and keeps the normal rules).
+    config.speechTracks = RecordingRecovery.speechSource(forInput: videoURL)
+    if separateAudioURL == nil, RecordingRecovery.isRecoveredFolder(of: videoURL),
+       await MediaReader.speechAudio(in: videoURL, source: config.speechTracks) != .available {
+        print("This recovered video's sound is not used for speech. To use your voice, pass the recovered Microphone.m4a with --audio.")
+    }
 
     let processor = SessionProcessor()
     let result = try await processor.process(config: config) { stage in
         switch stage {
+        case .preparingSpeech:
+            stderrPrint("[reelbrief-process] Preparing speech recognition (one-time download by macOS)...")
         case .extractingAudio:
-            stderrPrint("[reelbrief-process] Extracting 16kHz mono audio...")
+            stderrPrint("[reelbrief-process] Reading recording...")
         case .transcribing:
-            stderrPrint("[reelbrief-process] Transcribing locally with whisper-cli...")
+            stderrPrint("[reelbrief-process] Transcribing on this Mac...")
+        case .scanningVideo:
+            stderrPrint("[reelbrief-process] Scanning video for screen changes...")
         case .analyzingFrames(let current, let total):
-            stderrPrint("[reelbrief-process] Analyzing frames for moment \(current)/\(total)...")
+            stderrPrint("[reelbrief-process] Screenshots for note \(current)/\(total)...")
         case .writingReport:
             stderrPrint("[reelbrief-process] Writing FEEDBACK.md, transcript.md, session.json...")
         case .cleaningUp:
-            stderrPrint("[reelbrief-process] Finalizing...")
+            stderrPrint("[reelbrief-process] Finishing...")
         }
     }
 
-    print("Session ID: \(result.metadata.sessionId)")
-    print("Moments: \(result.metadata.momentCount) (\(result.metadata.visualChangeCount) visual changes)")
+    let meta = result.metadata
+    print("Session ID: \(meta.sessionId)")
+    print("Notes: \(meta.activeNotes.count) (\(meta.flaggedCount) flagged) · Images: \(meta.imageCount)")
+    print("Speech: \(meta.transcriptionEngine ?? "none (no audio)")")
     print("Report: \(result.feedbackMarkdownURL.path)")
     print("Latest: \(result.latestSymlinkURL.path)")
 } catch {

@@ -1,0 +1,3 @@
+# Keep these out of `git archive` tarballs (the Arch source tarball is built that way)
+/spikes export-ignore
+/cross-platform/desktop/tests/distro/results export-ignore

@@ -57,6 +57,15 @@ final class AppSettings {
         static let lastRecordingMode = "lastRecordingMode"
         static let videoOnlyOutputPath = "videoOnlyOutputPath"
         static let latestVideoPath = "latestVideoPath"
+        static let logClicks = "logClicks"
+        static let nameClicks = "nameClicks"
+        static let onlyAppBundleID = "onlyAppBundleID"
+        static let onlyAppName = "onlyAppName"
+        static let speechLanguage = "speechLanguage"
+        static let reviewAfterRecording = "reviewAfterRecording"
+        static let latestSessionPath = "latestSessionPath"
+        static let soundsEnabled = "soundsEnabled"
+        static let sortNotesIntoTypes = "sortNotesIntoTypes"
     }
 
     private let defaults: UserDefaults
@@ -72,8 +81,82 @@ final class AppSettings {
             Keys.hasCompletedOnboarding: false,
             Keys.wasInSetupBeforeQuit: false,
             Keys.askBeforeRecording: false,
-            Keys.lastRecordingMode: RecordingMode.feedbackOnly.rawValue
+            Keys.lastRecordingMode: RecordingMode.feedbackOnly.rawValue,
+            Keys.logClicks: false, // advanced, opt-in
+            Keys.nameClicks: false,
+            Keys.reviewAfterRecording: true,
+            Keys.soundsEnabled: true
         ])
+    }
+
+    // MARK: - Clicks, scope, speech, review
+
+    /// Record clicks (time, position, app & window under the pointer) as "steps" in the brief.
+    var logClicks: Bool {
+        get { defaults.bool(forKey: Keys.logClicks) }
+        set { defaults.set(newValue, forKey: Keys.logClicks) }
+    }
+
+    /// Also record the name of the clicked button/link. Needs Accessibility permission.
+    var nameClicks: Bool {
+        get { defaults.bool(forKey: Keys.nameClicks) }
+        set { defaults.set(newValue, forKey: Keys.nameClicks) }
+    }
+
+    /// Record only this app's windows (nil = whole screen).
+    var onlyAppBundleID: String? {
+        get { defaults.string(forKey: Keys.onlyAppBundleID).flatMap { $0.isEmpty ? nil : $0 } }
+        set { defaults.set(newValue ?? "", forKey: Keys.onlyAppBundleID) }
+    }
+
+    var onlyAppName: String? {
+        get { defaults.string(forKey: Keys.onlyAppName).flatMap { $0.isEmpty ? nil : $0 } }
+        set { defaults.set(newValue ?? "", forKey: Keys.onlyAppName) }
+    }
+
+    /// Spoken language as a BCP-47 identifier (nil = the Mac's language).
+    var speechLanguage: String? {
+        get { defaults.string(forKey: Keys.speechLanguage).flatMap { $0.isEmpty ? nil : $0 } }
+        set { defaults.set(newValue ?? "", forKey: Keys.speechLanguage) }
+    }
+
+    /// ReelBrief's own UI sounds (start, stop, flag, brief ready).
+    /// Review window: show the Bug / Idea / Question / Works well buttons. Off by default (less to think about).
+    var sortNotesIntoTypes: Bool {
+        get { defaults.bool(forKey: Keys.sortNotesIntoTypes) }
+        set { defaults.set(newValue, forKey: Keys.sortNotesIntoTypes) }
+    }
+
+    /// Save an .srt subtitle file next to every kept video (Brief + Video, Video). On by default.
+    var saveSubtitles: Bool {
+        get { defaults.object(forKey: "saveSubtitles") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "saveSubtitles") }
+    }
+
+    /// Record video as H.264 (plays everywhere) instead of the smallest format the Mac can make.
+    var compatibleVideo: Bool {
+        get { defaults.string(forKey: "videoCodec") == "h264" }
+        set { defaults.set(newValue ? "h264" : "smallest", forKey: "videoCodec") }
+    }
+
+    var soundsEnabled: Bool {
+        get { defaults.bool(forKey: Keys.soundsEnabled) }
+        set { defaults.set(newValue, forKey: Keys.soundsEnabled) }
+    }
+
+    /// Open the review window after each feedback recording.
+    var reviewAfterRecording: Bool {
+        get { defaults.bool(forKey: Keys.reviewAfterRecording) }
+        set { defaults.set(newValue, forKey: Keys.reviewAfterRecording) }
+    }
+
+    /// The real folder of the latest feedback session (not the `latest` link).
+    var latestSessionURL: URL? {
+        get {
+            guard let path = defaults.string(forKey: Keys.latestSessionPath), !path.isEmpty else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        set { defaults.set(newValue?.standardizedFileURL.path ?? "", forKey: Keys.latestSessionPath) }
     }
 
     var hasCompletedOnboarding: Bool {

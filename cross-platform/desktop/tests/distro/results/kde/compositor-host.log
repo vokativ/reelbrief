@@ -1,0 +1,5 @@
+Failed to gain real time thread priority (See CAP_SYS_NICE in the capabilities(7) man page). error: Operation not permitted
+Accepting client connections on sockets: QList("wl-rb")
+kwin_core: Failed to load cursor theme "default"
+kwin_core: Failed to load cursor theme "default"
+kwin_screencast: Failed to connect PipeWire context

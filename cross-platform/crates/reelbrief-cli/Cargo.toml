@@ -2,6 +2,7 @@
 name = "reelbrief-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Cross-platform CLI for turning recordings into ReelBrief feedback notes and screenshots."
@@ -17,7 +18,7 @@ reelbrief-core = { path = "../reelbrief-core" }
 [package.metadata.deb]
 name = "reelbrief"
 maintainer = "Vokativ <maintainers@vokativ.dev>"
-copyright = "2026, Vokativ"
+copyright = "2026, Nemanja Grujicic"
 license-file = ["../../../LICENSE", "0"]
 depends = "$auto, ffmpeg"
 recommends = "scrcpy, adb"
@@ -25,7 +26,7 @@ section = "video"
 priority = "optional"
 extended-description = """\
 Turn local screen and phone recordings into timestamped feedback notes, \
-side-by-side before/after screenshots, and synced mobile device logs. \
+before/after screenshots of what changed, and synced mobile device logs. \
 100% local with zero cloud uploads."""
 assets = [
     ["target/release/reelbrief-cli", "usr/bin/reelbrief-cli", "755"],
@@ -46,5 +47,6 @@ assets = [
 ]
 
 [package.metadata.generate-rpm.requires]
-ffmpeg-free = "*"
+"/usr/bin/ffmpeg" = "*"
+"/usr/bin/ffprobe" = "*"
 

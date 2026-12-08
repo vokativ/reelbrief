@@ -2,8 +2,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use reelbrief_core::deps::check_dependencies;
 use reelbrief_core::diff::Sensitivity;
 use reelbrief_core::logs::DeviceLogPlatform;
+use reelbrief_core::models::RecordingEventLog;
 use reelbrief_core::whisper::WhisperConfig;
-use reelbrief_core::{process_session, ProcessConfig};
+use reelbrief_core::{process_session_with_receipt, ProcessConfig, ProcessingStage};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -45,7 +46,8 @@ enum Commands {
     Doctor,
 }
 
-/// Turn a local screen recording into written feedback notes, before/after screenshots, and synced device logs.
+/// Turn a local screen recording into an issue-first feedback brief: spoken notes, before/after screenshots
+/// of what changed, recorded clicks, and synced device logs.
 #[derive(Debug, Parser)]
 #[command(
     name = "reelbrief-cli",
@@ -64,6 +66,14 @@ struct Cli {
     #[arg(long)]
     project: Option<PathBuf>,
 
+    /// `events.json` with flags / clicks / app switches recorded alongside the video.
+    #[arg(long)]
+    events: Option<PathBuf>,
+
+    /// Spoken language, e.g. `en`, `de-DE`, `sr-RS` (default: auto-detect; English-only models use `en`).
+    #[arg(long)]
+    language: Option<String>,
+
     /// Optional separate microphone audio file (.wav, .m4a) for mobile or dual-track recordings.
     #[arg(long)]
     audio: Option<PathBuf>,
@@ -80,13 +90,29 @@ struct Cli {
     #[arg(long)]
     start_epoch: Option<f64>,
 
-    /// Visual diff sensitivity for before/after screenshot stitching.
+    /// How small a screen change counts (low = major changes only, high = subtle UI changes).
     #[arg(long, value_enum, default_value_t = CliSensitivity::Medium)]
     sensitivity: CliSensitivity,
 
-    /// Copy the raw video into `feedback/<session>/recording.mp4`.
+    /// Keep the recording as `feedback/<session>/ReelBrief_<session>.<ext>` (`.mov` when combined with `--audio`).
     #[arg(long, default_value_t = false)]
     keep_video: bool,
+
+    /// With --keep-video: copy the recording into the session folder; the input video is never moved or deleted.
+    #[arg(long, default_value_t = false)]
+    keep_copy: bool,
+
+    /// Write a JSON receipt (session, report, kept video, AI prompt) to this path when the whole run succeeded; never on failure. An existing file is never replaced (the run is refused before it starts), and the path must not be the video or the `--audio` file.
+    #[arg(long)]
+    receipt: Option<PathBuf>,
+
+    /// Id of the desktop app's run (1 to 64 letters, digits or dashes): saved in `<session>/.reelbrief-job` and in the receipt (which becomes version 2).
+    #[arg(long, value_parser = parse_job)]
+    job: Option<String>,
+
+    /// With --keep-video: don't save the `.srt` subtitle file next to the video.
+    #[arg(long, default_value_t = false)]
+    no_subtitles: bool,
 
     /// Path to a custom `whisper.cpp` GGML model (defaults to OS app data directory).
     #[arg(long)]
@@ -97,8 +123,12 @@ struct Cli {
     whisper_bin: Option<PathBuf>,
 
     /// Label shown in FEEDBACK.md (for example: "Desktop" or "Android · Pixel 8").
-    #[arg(long, default_value = "Desktop")]
+    #[arg(long, visible_alias = "source", default_value = "Desktop")]
     source_label: String,
+}
+
+fn parse_job(value: &str) -> Result<String, String> {
+    reelbrief_core::validate_job_id(value).map(|()| value.to_string())
 }
 
 fn main() -> ExitCode {
@@ -123,7 +153,23 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let mut whisper = WhisperConfig::default();
+    let event_log = match cli
+        .events
+        .as_deref()
+        .map(RecordingEventLog::load)
+        .transpose()
+    {
+        Ok(log) => log,
+        Err(err) => {
+            eprintln!("reelbrief-cli error: could not read --events file: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut whisper = WhisperConfig {
+        language: cli.language.filter(|l| !l.trim().is_empty()),
+        ..WhisperConfig::default()
+    };
     if let Some(model) = cli.model {
         whisper.model_path = model;
     }
@@ -132,26 +178,70 @@ fn main() -> ExitCode {
     }
 
     let mut config = ProcessConfig::new(video, project);
+    config.job = cli.job;
     config.separate_audio_path = cli.audio;
     config.device_log_path = cli.logs;
     config.device_log_platform = cli.log_format.map(Into::into);
     config.recording_start_epoch = cli.start_epoch;
     config.sensitivity = cli.sensitivity.into();
     config.keep_video = cli.keep_video;
+    config.keep_copy = cli.keep_copy;
+    config.write_subtitles = !cli.no_subtitles;
     config.source_label = cli.source_label;
     config.whisper = whisper;
+    config.event_log = event_log;
 
-    match process_session(&config) {
+    let progress = |stage: ProcessingStage| {
+        let message = match stage {
+            ProcessingStage::ReadingRecording => "Reading recording...".to_string(),
+            ProcessingStage::Transcribing => "Transcribing locally with whisper.cpp...".to_string(),
+            ProcessingStage::ScanningVideo => "Scanning video for screen changes...".to_string(),
+            ProcessingStage::AnalyzingFrames { current, total } => {
+                format!("Screenshots for note {current}/{total}...")
+            }
+            ProcessingStage::WritingReport => {
+                "Writing FEEDBACK.md, transcript.md, session.json...".to_string()
+            }
+            ProcessingStage::CleaningUp => "Finishing...".to_string(),
+        };
+        eprintln!("[reelbrief-cli] {message}");
+    };
+
+    match process_session_with_receipt(&config, cli.receipt.as_deref(), progress) {
         Ok(result) => {
-            println!("Saved {} feedback notes.", result.moment_count);
-            println!("Backend: {}", result.whisper_backend);
-            println!("Report:  {}", result.feedback_md_path.display());
+            let meta = &result.metadata;
+            println!("Session ID: {}", meta.session_id);
+            println!(
+                "Notes: {} ({} flagged) · Images: {}",
+                meta.active_notes().count(),
+                meta.flagged_count(),
+                meta.image_count()
+            );
+            println!(
+                "Speech: {} · Backend: {}",
+                meta.transcription_engine
+                    .as_deref()
+                    .unwrap_or("none (no audio)"),
+                result.whisper_backend
+            );
+            println!("Report: {}", result.feedback_md_path.display());
+            match &result.latest_link {
+                Some(latest) => println!("Latest: {}", latest.display()),
+                None => println!("Latest: not updated (the report above is complete)"),
+            }
+            if let Some(video) = &result.kept_video_path {
+                println!("Video:  {}", video.display());
+            }
             println!("\nAI Prompt:\n{}", result.prompt);
             ExitCode::SUCCESS
         }
         Err(err) => {
             eprintln!("reelbrief-cli error: {err}");
-            ExitCode::FAILURE
+            if matches!(err, reelbrief_core::CoreError::Usage(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -174,6 +264,15 @@ mod tests {
             "--sensitivity",
             "high",
             "--keep-video",
+            "--keep-copy",
+            "--receipt",
+            "/tmp/receipt.json",
+            "--events",
+            "events.json",
+            "--language",
+            "de-DE",
+            "--source",
+            "Android · Pixel 8",
         ])
         .expect("CLI arguments should parse");
 
@@ -184,13 +283,27 @@ mod tests {
         assert_eq!(parsed.logs, Some(PathBuf::from("logcat.txt")));
         assert!(matches!(parsed.sensitivity, CliSensitivity::High));
         assert!(parsed.keep_video);
+        assert!(parsed.keep_copy);
+        assert_eq!(parsed.receipt, Some(PathBuf::from("/tmp/receipt.json")));
+        assert_eq!(parsed.events, Some(PathBuf::from("events.json")));
+        assert_eq!(parsed.language.as_deref(), Some("de-DE"));
+        assert_eq!(parsed.source_label, "Android · Pixel 8");
     }
 
     #[test]
     fn parses_doctor_subcommand() {
-        let parsed =
-            Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
+        let parsed = Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
         assert!(matches!(parsed.command, Some(Commands::Doctor)));
         assert!(parsed.video.is_none());
+    }
+
+    #[test]
+    fn job_id_is_validated_when_parsing() {
+        let ok = Cli::try_parse_from(["reelbrief-cli", "v.mp4", "--job", "ab12-CD"]).unwrap();
+        assert_eq!(ok.job.as_deref(), Some("ab12-CD"));
+        let long = "a".repeat(65);
+        for bad in ["", "a b", "a/b", "a_b", long.as_str()] {
+            assert!(Cli::try_parse_from(["reelbrief-cli", "v.mp4", "--job", bad]).is_err(), "{bad:?}");
+        }
     }
 }

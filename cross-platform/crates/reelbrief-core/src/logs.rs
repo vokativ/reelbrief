@@ -46,6 +46,7 @@ impl FromStr for DeviceLogPlatform {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceLogEntry {
     pub timestamp_epoch: f64,
     pub relative_sec: f64,

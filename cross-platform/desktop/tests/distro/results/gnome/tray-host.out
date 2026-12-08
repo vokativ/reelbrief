@@ -1,0 +1,2 @@
+/container/tray-watcher.py:71: DeprecationWarning: Gio.DBusConnection.register_object is deprecated
+  conn.register_object("/StatusNotifierWatcher", node.interfaces[0], on_call, on_get, None)

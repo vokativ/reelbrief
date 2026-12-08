@@ -41,34 +41,43 @@ We evaluated **four concrete architectures** for Windows 11 and Linux, all shari
 
 ---
 
-## 3. Recommended Architecture: Shared Rust `reelbrief-core` + Pure Rust Tray App (`iced` + Native OS Tray)
+## 3. Recommended Architecture: Shared Rust `reelbrief-core` + Pure Rust Tray App (GUI toolkit pending a spike)
 
-Keep today's native macOS Swift/AppKit app (`ReelBrief.app`) shipping cleanly, while building a single **100% Rust workspace** for **Windows 11**, **Linux**, and the cross-platform CLI:
+Keep today's native macOS Swift/AppKit app (`ReelBrief.app`) shipping cleanly, while building a single **100% Rust workspace** for **Windows 11**, **Linux**, and the cross-platform CLI.
+
+> **GUI toolkit: Qt Quick (decided 2026-12-07).** C++ + QML with CMake, in `cross-platform/desktop/`, calling the Rust engine as a separate process. The iced and Slint prototypes stay in `spikes/` for reference; see [LINUX_WINDOWS_FEASIBILITY.md](LINUX_WINDOWS_FEASIBILITY.md) §4. Where this document says `iced` or `ksni`, read Qt Quick and `QSystemTrayIcon`.
+
+**What exists today vs. what is planned** (`cross-platform/`):
 
 ```text
-reelbrief-cross/
-├── Cargo.toml                  # Single Rust workspace (zero JS/Node, zero WebView)
+cross-platform/
+├── Cargo.toml                  # Rust workspace (zero JS/Node, zero WebView)
 ├── crates/
-│   ├── reelbrief-core/         # 100% OS-agnostic post-processing engine
-│   │   ├── whisper.rs          # whisper-rs (0.15.1) + Vulkan/CPU + whisper-cli fallback
-│   │   ├── frames.rs           # Bundled/system ffmpeg 16kHz WAV + PNG extractor
-│   │   ├── diff_stitch.rs      # Pure-Rust downsampled grid diff + side-by-side PNG stitcher
-│   │   ├── report.rs           # FEEDBACK.md, transcript.md, session.json, latest pointer
-│   │   └── models.rs           # ggml-base.en.bin downloader + SHA256 verifier
-│   ├── reelbrief-capture/      # OS-specific screen + mic + system audio backends
+│   ├── reelbrief-core/         # EXISTS: OS-agnostic engine
+│   │   ├── lib.rs
+│   │   ├── media.rs            # ffmpeg: 16kHz WAV, thumbnail scan, frame extraction
+│   │   ├── diff.rs             # visual diff on 160x90 thumbnails
+│   │   ├── render.rs           # side-by-side before/after PNGs, built-in bitmap font
+│   │   ├── whisper.rs          # external whisper-cli (embedded whisper-rs: PLANNED)
+│   │   ├── models.rs           # voice model location
+│   │   ├── deps.rs             # doctor: find ffmpeg / whisper-cli / adb / scrcpy
+│   │   ├── planner.rs, segmenter.rs, timeline.rs, logs.rs, subtitles.rs
+│   │   ├── report.rs           # FEEDBACK.md, transcript, session.json, latest pointer
+│   │   └── capture.rs          # recorder command builders; nothing calls them yet
+│   ├── reelbrief-cli/          # EXISTS: binary `reelbrief-cli` (Win/Linux/macOS)
+│   ├── reelbrief-capture/      # PLANNED: backends that actually record
 │   │   ├── windows.rs          # Windows.Graphics.Capture (WGC) + WASAPI loopback/mic
 │   │   ├── linux_wayland.rs    # xdg-desktop-portal (ashpd 0.14.3) + PipeWire
 │   │   └── linux_x11.rs        # x11grab + PipeWire/PulseAudio fallback
-│   ├── reelbrief-cli/          # Standalone `reelbrief-process` binary (Win/Linux/macOS)
-│   └── reelbrief-desktop/      # Pure-Rust tray-first desktop app (Windows & Linux)
+│   └── reelbrief-desktop/      # PLANNED: tray-first desktop app (Windows & Linux)
 │       ├── tray.rs             # Native OS tray: `tray-icon` (Win32) / `ksni` (Linux SNI)
 │       ├── hotkey.rs           # Win32 RegisterHotKey / Linux Portal GlobalShortcuts
-│       └── windows/            # On-demand `iced` (MIT) dialogs (dropped when closed!)
+│       └── windows/            # On-demand dialogs (toolkit TBD; dropped when closed)
 │           ├── welcome.rs      # Plain-English Setup & How-to-Use window
 │           └── chooser.rs      # 3-Mode Recording Chooser (Desktop default)
 ```
 
-> **Alternative if Ultra-Native GNOME/Win11 Fidelity Becomes Priority #1 Later**: Because `reelbrief-core` and `reelbrief-capture` are completely decoupled Rust crates, you can swap `reelbrief-desktop/windows/` for thin OS-native shells (`relm4`/`gtk4-rs` + `libadwaita` on Linux, pure Win32 on Windows) at any point without touching a single line of capture or processing code.
+> **Alternative if Ultra-Native GNOME/Win11 Fidelity Becomes Priority #1 Later**: Because `reelbrief-core` and the capture code are decoupled from the UI, you can use thin OS-native shells (`relm4`/`gtk4-rs` + `libadwaita` on Linux, pure Win32 on Windows) at any point without touching capture or processing code.
 
 ---
 
@@ -100,7 +109,7 @@ reelbrief-cross/
 
 ## 5. 100% Local Transcription & Hardware Acceleration
 
-`reelbrief-core` embeds **`whisper-rs` (`0.15.1`)** (direct Rust bindings to `whisper.cpp`), removing external `whisper-cli` install friction while retaining a `whisper-cli` fallback for power users.
+Today `reelbrief-core` runs the external **`whisper-cli`** (`whisper.rs`). The plan is to embed **`whisper-rs` (`0.15.1`)** (direct Rust bindings to `whisper.cpp`) to remove the install step, keeping `whisper-cli` as a fallback for power users. The table below is the target for the embedded build.
 
 | OS | Primary GPU Backend | Fallback Backend | Expected Speed (`ggml-base.en.bin`, 60s audio) |
 | :--- | :--- | :--- | :--- |
@@ -117,15 +126,15 @@ reelbrief-cross/
 
 ## 6. Cross-Platform Visual Diff & Side-by-Side Stitching
 
-Replace macOS `CoreGraphics` in `reelbrief-core` with 100% pure Rust crates:
-- **Frame & Audio Extraction** (via bundled LGPL `ffmpeg` sidecar or system `ffmpeg`):
+`reelbrief-core` does this today in pure Rust, with ffmpeg doing the video decoding:
+- **Frame & Audio Extraction** (system `ffmpeg`; a bundled LGPL sidecar is planned):
   - Audio: `ffmpeg -y -i <input.mp4> -vn -acodec pcm_s16le -ar 16000 -ac 1 <audio.wav>`
-  - Candidate frames (`t-6s`, `t-3s`, `t-1s`, `t`, clamped to `[0, duration - 0.05]`):
-    `ffmpeg -y -ss <sec> -i <input.mp4> -frames:v 1 -c:v png <frame.png>`
-- **Visual Diff (`image` crate)**:
-  - Downsample candidate PNGs to `320×180` grayscale/luma, run tiled grid max-diff + overall mean diff (masking OS taskbar/menu-bar strips so clock ticks never false-trigger), matching macOS `Low` / `Medium` / `High` presets.
-- **Side-by-Side Before/After PNG Stitcher (`image` + `imageproc` + `ab_glyph`)**:
-  - Draw crisp dark header bar (`BEFORE · 00:08` | `AFTER · 00:14`) with an embedded sans-serif font (`include_bytes!`) and blit both full-res frames side-by-side into a lossless PNG.
+  - Thumbnail scan: one ffmpeg pass (`fps` + `scale` filters) decodes the video once and keeps a **160×90** RGB thumbnail every fraction of a second (`media.rs`).
+  - Full-size frames for the before/after shots are pulled with `ffmpeg -y -ss <sec> -i <input.mp4> -frames:v 1 -c:v png <frame.png>`.
+- **Visual Diff** (`diff.rs`, no image crate):
+  - Each 160×90 thumbnail is turned into brightness + colorfulness values and compared in a grid, so the changed screen area can be boxed. Taskbar/menu-bar strips are ignored so clock ticks never trigger a change. Mirrors the macOS `ImageDiff`.
+- **Side-by-Side Before/After PNG** (`render.rs`):
+  - Labels (`BEFORE · 00:08` | `AFTER · 00:14`) are drawn with a small **built-in 5×7 bitmap font** (uppercase only, no font file needed). Bundling a small open font is a planned polish item (see [PLATFORM_PARITY.md](PLATFORM_PARITY.md) 4.6).
 - **Cross-Platform `feedback/latest` Pointer**:
   - **Linux / macOS**: Atomic symlink `feedback/latest -> <session-folder>`.
   - **Windows**: **Directory Junction** (`junction` crate — works with **zero Admin or Developer Mode privileges**, unlike Windows symlinks!) plus a `feedback/LATEST.txt` fallback.
@@ -135,14 +144,14 @@ Replace macOS `CoreGraphics` in `reelbrief-core` with 100% pure Rust crates:
 ## 7. Packaging, Signing & Phased Implementation Roadmap
 
 ### Distribution Format
-- **Windows**: Single signed `.msi` (WiX) or Inno Setup `.exe` bundling `reelbrief.exe` + `reelbrief-process.exe` + static LGPL `ffmpeg.exe`/`ffprobe.exe` (~25–35 MB total installer).
-- **Linux**: `.AppImage` (universal), `.deb` (Ubuntu/Debian), and Flatpak (with `org.freedesktop.portal.ScreenCast` + `org.freedesktop.portal.GlobalShortcuts`).
+- **Windows**: **Microsoft Store MSIX only** (decision 2026-12-07, see [SIGNING_AND_DISTRIBUTION.md](SIGNING_AND_DISTRIBUTION.md)), bundling `reelbrief.exe` + the CLI; the Store signs it.
+- **Linux**: native `.deb` / `.rpm` / AUR, plus `.AppImage` — no Flatpak (decision in [LINUX_PACKAGING.md](LINUX_PACKAGING.md)).
 
 ### Phased Rollout
 
 | Phase | Deliverable | Scope & Verification |
 | :--- | :--- | :--- |
-| **Phase 1: Shared `reelbrief-core` + CLI** *(1–2 weeks)* | Cross-platform `reelbrief-process` binary (Rust) | `ffmpeg` WAV/frame extraction, `whisper-rs` (Vulkan/CPU), pure-Rust visual diff + side-by-side PNG stitcher, `FEEDBACK.md` / `session.json` writer, and unit tests matching macOS `FeedbackCoreTests`. Usable immediately on Windows & Linux with any `.mp4`. |
-| **Phase 2: Windows 11 Native Tray App** *(2 weeks)* | Pure-Rust `.msi` / `.exe` installer | Native WGC screen capture + WASAPI loopback & mic, Win32 tray icon (`tray-icon`, ~5–15 MB idle RAM), `Ctrl+Shift+9` hotkey, on-demand `iced` Welcome & 3-Mode Chooser windows, auto-download `ggml-base.en.bin`, Directory Junction for `feedback/latest`. |
-| **Phase 3: Linux Wayland + X11 Tray App** *(2 weeks)* | `.AppImage` + `.deb` packages | `ashpd` (`xdg-desktop-portal` ScreenCast + PipeWire) on Wayland, `x11grab` + PulseAudio/PipeWire fallback on X11, `ksni` native SNI tray, `iced` (`wgpu` + `tiny-skia`) dialogs tested on Ubuntu GNOME & Fedora KDE Plasma (including NVIDIA Wayland). |
-| **Phase 4: Unified CI Releases** *(1 week)* | GitHub Actions release matrix | Tagged builds producing macOS `.dmg` (Swift), Windows `.msi` (Rust), and Linux `.AppImage` / `.deb` (Rust) with SHA-256 checksums. |
+| **Phase 1: Shared `reelbrief-core` + CLI** *(1–2 weeks)* | Cross-platform `reelbrief-cli` binary (Rust) | `ffmpeg` WAV/frame extraction, external `whisper-cli` (embedded `whisper-rs` with Vulkan/CPU is planned, not built), pure-Rust visual diff + side-by-side PNG stitcher, `FEEDBACK.md` / `session.json` writer, and unit tests matching macOS `FeedbackCoreTests`. Usable immediately on Windows & Linux with any `.mp4`. |
+| **Phase 2: Windows 11 Native Tray App** *(2 weeks)* | Microsoft Store MSIX | Native WGC screen capture + WASAPI loopback & mic, Win32 tray icon (`tray-icon`, ~5–15 MB idle RAM), `Ctrl+Shift+9` hotkey, on-demand Welcome & 3-Mode Chooser windows (toolkit decided by the spike), auto-download `ggml-base.en.bin`, Directory Junction for `feedback/latest`. |
+| **Phase 3: Linux Wayland + X11 Tray App** *(2 weeks)* | Native `.deb` / `.rpm` / AUR packages (+ `.AppImage`), no Flatpak | `ashpd` (`xdg-desktop-portal` ScreenCast + PipeWire) on Wayland, `x11grab` + PulseAudio/PipeWire fallback on X11, `ksni` native SNI tray, dialogs in the toolkit chosen by the spike (see §3) tested on Ubuntu GNOME & Fedora KDE Plasma (including NVIDIA Wayland). |
+| **Phase 4: Unified CI Releases** *(1 week)* | GitHub Actions release matrix | Tagged builds producing macOS `.dmg` (Swift), Windows `.msix` for Store submission (Rust), and Linux `.AppImage` / `.deb` (Rust) with SHA-256 checksums. |
