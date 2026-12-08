@@ -1045,6 +1045,7 @@ final class OnboardingWindowController {
                 }
             }
 
+            let windowID = ObjectIdentifier(newWindow)
             self.closeObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification,
                 object: newWindow,
@@ -1054,7 +1055,7 @@ final class OnboardingWindowController {
                     self?.settings.wasInSetupBeforeQuit = false
                     UserDefaults.standard.synchronize()
                     self?.stopPolling()
-                    NSApp.setActivationPolicy(.accessory)
+                    DockPresence.closed(windowID)
                     self?.onDidClose?()
                 }
             }
@@ -1066,7 +1067,7 @@ final class OnboardingWindowController {
         UserDefaults.standard.synchronize()
 
         // Show ReelBrief's vintage cameraman icon in the Dock & Cmd+Tab while Setup is open
-        NSApp.setActivationPolicy(.regular)
+        if let window { DockPresence.opened(ObjectIdentifier(window)) }
         startPolling()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

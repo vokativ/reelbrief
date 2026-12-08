@@ -492,6 +492,7 @@ private struct ReviewView: View {
 @MainActor
 final class ReviewWindowController {
     private var window: NSWindow?
+    private var closeObserver: NSObjectProtocol?
 
     func show(
         sessionDirectory: URL,
@@ -526,8 +527,20 @@ final class ReviewWindowController {
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 820, height: 640))
         window.center()
+        if self.window == nil {
+            let id = ObjectIdentifier(window)
+            closeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in DockPresence.closed(id) }
+            }
+        }
         self.window = window
 
+        // In the Dock and ⌘-Tab while open, so it can be found again after clicking another app
+        DockPresence.opened(ObjectIdentifier(window))
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         model.startBackgroundSuggestions()
