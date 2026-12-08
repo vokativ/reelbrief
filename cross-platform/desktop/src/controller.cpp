@@ -39,6 +39,19 @@ QSettings makeSettings()
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
     return QSettings(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
 }
+
+// Tests only: REELBRIEF_VERIFY_HOLD=<file> parks the receipt check (after the CLI has exited, before anything is
+// read) while <file> exists, so a test can press Stop Making Notes or Quit in exactly that window. It writes
+// <file>.reached once it waits. Gives up on its own after 30 s, and the moment `stop` is set.
+void holdVerificationForTests(const std::atomic_bool &stop)
+{
+    const QString hold = qEnvironmentVariable("REELBRIEF_VERIFY_HOLD");
+    if (hold.isEmpty() || !QFileInfo::exists(hold))
+        return;
+    (void)QFile(hold + u".reached"_s).open(QIODevice::WriteOnly);
+    for (int i = 0; i < 1500 && QFileInfo::exists(hold) && !stop.load(); ++i)
+        QThread::msleep(20);
+}
 } // namespace
 
 Controller::Controller(Platform *platform, QObject *parent)
@@ -76,7 +89,9 @@ Controller::Controller(Platform *platform, QObject *parent)
 
 Controller::~Controller()
 {
-    if (m_verifier) { // it calls back into this object
+    if (m_job.stop) // the verifier thread calls back into this object: stop its comparison, then wait for it
+        m_job.stop->store(true);
+    if (m_verifier) {
         m_verifier->wait();
         delete m_verifier.data();
     }
@@ -402,6 +417,8 @@ void Controller::startBrief(const RecordingResult &result)
     m_job.keepVideo = job.keepVideo;
     m_job.receiptDir = std::move(receiptDir);
     m_job.receiptFile = job.receiptFile;
+    m_job.id = job.jobId = brief::newJobId(); // a fresh id for this run alone: the receipt and the session folder must carry it
+    m_job.stop = std::make_shared<std::atomic_bool>(false);
     setPhase(Phase::Processing);
     m_brief->start(job);
 }
@@ -425,7 +442,7 @@ void Controller::onBriefFinished(bool ok)
     if (m_phase != Phase::Processing)
         return;
     setNotice({}); // "still being created" from a toggle meanwhile is no longer true
-    if (m_brief->wasCancelled())
+    if (m_brief->wasCancelled() || m_job.cancelled())
         return keepRecording(u"Making your notes was stopped."_s);
     if (!ok)
         return keepRecording(u"ReelBrief couldn't make your notes."_s);
@@ -437,8 +454,13 @@ void Controller::onBriefFinished(bool ok)
     check.projectDir = m_job.projectDir;
     check.sessionsBefore = m_job.sessionsBefore;
     check.jobStart = m_job.started;
+    check.jobId = m_job.id;
     check.wantVideo = m_job.keepVideo;
-    m_verifier = QThread::create([this, check] {
+    // The flag lives as long as the thread needs it, whatever becomes of m_job.
+    const std::shared_ptr<std::atomic_bool> stop = m_job.stop;
+    check.stop = stop.get();
+    m_verifier = QThread::create([this, check, stop] {
+        holdVerificationForTests(*stop);
         const brief::Verdict verdict = brief::verifyReceipt(check);
         QMetaObject::invokeMethod(this, [this, verdict] { onVerified(verdict); }, Qt::QueuedConnection);
     });
@@ -453,6 +475,10 @@ void Controller::onVerified(const brief::Verdict &verdict)
     }
     if (m_phase != Phase::Processing || m_job.video.isEmpty())
         return;
+    // Stop Making Notes / Quit cover the whole handoff, up to the moment the recording would be deleted: this is
+    // that moment, on the thread that takes the cancellation, so nothing can slip in between.
+    if (m_job.cancelled())
+        return keepRecording(u"Making your notes was stopped."_s);
     if (!verdict.complete)
         qWarning().noquote() << "reelbrief-cli:" << verdict.why;
     if (!verdict.notes)
@@ -556,8 +582,11 @@ void Controller::copyPrompt()
 
 void Controller::cancelNotes()
 {
-    if (m_phase == Phase::Processing)
-        m_brief->cancel();
+    if (m_phase != Phase::Processing)
+        return;
+    if (m_job.stop)
+        m_job.stop->store(true); // reaches the receipt check too, once the CLI has exited
+    m_brief->cancel();
 }
 
 void Controller::showPanel()
@@ -590,9 +619,9 @@ void Controller::quit()
     if (m_phase == Phase::Starting || m_phase == Phase::Recording)
         stop();
     else if (m_phase == Phase::Processing)
-        m_brief->cancel();
+        cancelNotes();
     QTimer::singleShot(20000, this, [this] {
-        if (m_phase != Phase::Processing || m_brief->wasCancelled())
+        if (m_phase != Phase::Processing || m_job.cancelled())
             QCoreApplication::quit();
     });
 }

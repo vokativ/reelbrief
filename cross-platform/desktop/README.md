@@ -127,7 +127,7 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
 
 | Mode | What happens after a recording that finished cleanly |
 |---|---|
-| Brief | `reelbrief-cli <recording> --project <save folder> --start-epoch <first frame, Unix seconds> --events <events.json> --receipt <receipt.json>`; the recording is deleted once the CLI exited with 0 **and** its receipt checks out (below) |
+| Brief | `reelbrief-cli <recording> --project <save folder> --start-epoch <first frame, Unix seconds> --events <events.json> --receipt <receipt.json> --job <id>`; the recording is deleted once the CLI exited with 0 **and** its receipt checks out (below) |
 | Brief + Video | the same plus `--keep-video --keep-copy` (the CLI copies the recording into `<save folder>/feedback/<session>/` and never moves or deletes it); the original is deleted once the receipt's `video` is a regular file inside that session folder, not the recording itself, with exactly the recording's bytes |
 | Video | no CLI: the recording moves to `<videos folder>/ReelBrief_<yyyy-MM-dd_HH-mm-ss>.mp4` |
 
@@ -137,12 +137,17 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
 * Folders are settings in the same ini: `saveFolder` (default `~/Documents/ReelBrief`) and `videosFolder` (default
   `~/Videos/ReelBrief`), the XDG directories of the user. There is no UI to change them yet.
 * `reelbrief-cli` is looked for next to the app binary, then on `PATH`; `REELBRIEF_CLI=<file>` is the only candidate when set.
+* **The job.** Every run gets a fresh id of its own (`--job <UUID without braces>`, 1 to 64 of `A-Za-z0-9-`). The CLI writes
+  it, with no newline, to `<session>/.reelbrief-job` right after it claims the session folder, and puts it in the receipt
+  (`"job"`, receipt version 2). The app knows which folder is this run's from that, not from what the receipt says alone.
 * **The receipt.** The CLI's only answer is a JSON file at the `--receipt` path, written last and only on full success:
-  `{"version":1,"input","session","report","video" (a path or null),"prompt"}`, absolute paths. The app gives it a
+  `{"version":2,"job","input","session","report","video" (a path or null),"prompt"}`, absolute paths. The app gives it a
   fresh path in a new private folder (`<temp>/ReelBrief-XXXXXX`, mode 0700 on Unix) that is removed with the job; what the
-  CLI prints is not read. Exit code 0 alone proves nothing. The app believes the run when the receipt is version 1, its
-  `input` is this recording (same canonical path), its `session` is a folder directly under `<save folder>/feedback/` that
-  is no link and not `latest`, did not exist before the job and was written after it started, its `report` is
+  CLI prints is not read. Exit code 0 alone proves nothing. The app believes the run when the receipt is version 2, its
+  `job` is this run's id, its `input` is this recording (same canonical path), its `session` is a folder directly under `<save folder>/feedback/` that
+  is no link and not `latest`, did not exist before the job and was written after it started, holds this run's id in
+  `.reelbrief-job` (a regular file, exactly those bytes: a right recording paired with another run's fresh session is
+  refused, and both runs' files stay), its `report` is
   `<session>/FEEDBACK.md`, a regular, non-empty, readable file, and (Brief + Video) its `video` is a regular file inside
   the session that is neither the recording nor a link or hard link to it and holds the same bytes (compared in chunks
   on a worker thread, so the app stays responsive). Paths are read with forward slashes on every platform.
@@ -154,7 +159,10 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
   is kept) no brief is made at all: without track titles nobody can tell which audio track is the microphone.
 * **Stopping the notes.** The CLI runs in its own process group (Unix). Quit while the notes are being made, or the tray
   entry "Stop Making Notes", sends SIGTERM to the group, SIGKILL after 3 seconds, keeps the recording and its events,
-  goes back to idle and says where the video is; the app then leaves if it was asked to. On Windows the CLI is killed at
+  goes back to idle and says where the video is; the app then leaves if it was asked to. Stopping covers the whole
+  handoff, also the moment after the CLI exited while the receipt and the kept video are checked: the check stops at
+  its next chunk, and the recording is deleted only if nobody stopped it by then (decided on the UI thread, right
+  before the delete), so Quit never waits on the comparison. On Windows the CLI is killed at
   once. A Quit while recording saves the recording first and then makes the notes as before; a second Quit stops them.
 * **AI prompt.** The receipt's `prompt` is kept for the last finished brief (also in the ini: `lastPrompt`, with
   `lastPromptReport`; used after a restart while that report still exists) and is what the panel, the tray and `--copy`
@@ -168,7 +176,7 @@ The mode chosen at Record (the three cards in the panel; remembered as the setti
 |---|---|---|
 | `ui` | `test_ui` | The real QML windows load with the real `Theme`, `App` and `Desktop` singletons in light/dark, idle/recording, and **any Qt/QML warning fails the test**. Theme tokens equal the Mac ones. **No jumping:** the pill's window, capsule, timer box, key caps, FLAG key, badge and Stop key keep their exact geometry (and the Stop key its exact pixels) for every elapsed text from `00:00` to `99:59:59` and every flag count from 0 to 999, with key caps lit and while the key bounces; same for the panel in idle/recording and every mode. Hotkey flags light the key caps, clicks do not. The sound switches default to on, are remembered, flip by click and are locked (setting and panel) while recording; a computer that cannot record says so plainly. |
 | `control` | `test_control` | Starts the real binary, round-trips `--toggle`, `--flag`, `--status`, `--panel`, `--copy`, `--quit`, error replies and exit codes, stale-socket cleanup, and that stderr is exactly `pill-surface: window` (offscreen has no layer-shell). |
-| `brief` | `test_brief` | The brief runner's pure parts: the `reelbrief-cli` arguments (`--project`, `--start-epoch`, `--events`, `--receipt`, `--keep-video --keep-copy`), the `events.json` schema, the Mac video file name, every way a receipt can fail (no file, not JSON, wrong version, empty `FEEDBACK.md`, another recording, an old or `latest` session, a kept video that is empty, short, differs in one byte, lies outside the session, or is a link to the recording), stopping the CLI with its children, where the CLI is looked for. `control` and `ui` also drive a fake CLI (the test binary itself, `tests/fake_cli.h`): Brief deletes the recording only after the CLI exited with 0, a failing or missing CLI keeps it, Brief + Video keeps a verified copy with the notes before the recording goes, Video moves it into the videos folder, `--status` says `ok processing` meanwhile; an exit 0 with no receipt, a bad one, an empty report, another recording's receipt, an old session's or the `latest` report, or a kept video that is the recording itself, empty, outside the session or the same length with other bytes keeps the recording; stopping the notes after the copy was made leaves the recording intact and says where it is; Quit stops a hung CLI and its child; the recording name stays claimed while the notes are made; the copied prompt is the generated one; a socket path through `link/..` is checked where it really leads. |
+| `brief` | `test_brief` | The brief runner's pure parts: the `reelbrief-cli` arguments (`--project`, `--start-epoch`, `--events`, `--receipt`, `--keep-video --keep-copy`), the `events.json` schema, the Mac video file name, every way a receipt can fail (no file, not JSON, wrong version (also the old version 1), another job's id or session, a missing or inexact `.reelbrief-job`, empty `FEEDBACK.md`, another recording, an old or `latest` session, a kept video that is empty, short, differs in one byte, lies outside the session, or is a link to the recording), stopping the CLI with its children, where the CLI is looked for. `control` and `ui` also drive a fake CLI (the test binary itself, `tests/fake_cli.h`): Brief deletes the recording only after the CLI exited with 0, a failing or missing CLI keeps it, Brief + Video keeps a verified copy with the notes before the recording goes, Video moves it into the videos folder, `--status` says `ok processing` meanwhile; an exit 0 with no receipt, a bad one, an empty report, another recording's receipt, an old session's or the `latest` report, or a kept video that is the recording itself, empty, outside the session or the same length with other bytes keeps the recording; stopping the notes after the copy was made leaves the recording intact and says where it is; Quit stops a hung CLI and its child; the recording name stays claimed while the notes are made; the copied prompt is the generated one; a socket path through `link/..` is checked where it really leads. |
 | `screenshot` | `test_screenshot` | `--screenshot` writes the six PNGs, same pill size with and without flags, orange key caps only in the flagged one, **byte-identical output on a second run**. |
 | `recorder` | `test_recorder` | The recorder's pure parts: the gpu-screen-recorder command line for all four switch combinations and for monitor mode, the ffmpeg remux arguments (track titles, handler names, default track), the first-frame file, monitor picking, the claim on a recording name (checked again once held, kept until released), and, against a stand-in gpu-screen-recorder and the real ffmpeg, that picture without a time file is kept while a capture that `ffprobe` itself says has no video is deleted, and that a stand-in `ffprobe` that fails, crashes, hangs or says something unreadable never deletes a capture (on stop, on a failed start and on the monitor retry). |
 | `qmllint` | `qmllint` | Zero qmllint warnings on the QML module. |

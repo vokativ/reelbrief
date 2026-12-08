@@ -143,6 +143,7 @@ private slots:
         QFile::remove(fakeRecording());
         QFile::remove(QFileInfo(fakeRecording()).dir().filePath(u"reelbrief-fake-recording.events.json"_s));
         qunsetenv("REELBRIEF_CLI");
+        qunsetenv("REELBRIEF_VERIFY_HOLD");
         qunsetenv("REELBRIEF_FAKE_CLI_DIR");
         m_work.reset();
         m_config.reset();
@@ -650,6 +651,64 @@ private slots:
         QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
         QCOMPARE(m_controller->lastRecording(), fakeRecording());
         QCOMPARE(m_controller->handleCommand(u"last"_s), u"ok "_s + fakeRecording());
+    }
+
+    // The CLI has exited with 0 and its receipt is being checked (parked by REELBRIEF_VERIFY_HOLD): the tray still offers
+    // Stop Making Notes. Pressing it keeps everything; without it the same run deletes the recording as usual.
+    void cancelingWhileTheReceiptIsBeingCheckedKeepsTheRecording_data()
+    {
+        QTest::addColumn<int>("appMode");
+        QTest::addColumn<bool>("cancel");
+        QTest::newRow("brief, cancelled") << 0 << true;
+        QTest::newRow("brief + video, cancelled") << 1 << true;
+        QTest::newRow("brief, left alone") << 0 << false;
+        QTest::newRow("brief + video, left alone") << 1 << false;
+    }
+
+    void cancelingWhileTheReceiptIsBeingCheckedKeepsTheRecording()
+    {
+        QFETCH(int, appMode);
+        QFETCH(bool, cancel);
+        useFakeCli(0, /*hold*/ false);
+        const QString hold = cliFile(u"verify-hold"_s);
+        QFile holdFile(hold);
+        QVERIFY(holdFile.open(QIODevice::WriteOnly));
+        holdFile.close();
+        qputenv("REELBRIEF_VERIFY_HOLD", hold.toLocal8Bit());
+        m_controller->setMode(appMode);
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QVERIFY(m_controller->processing());
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(hold + u".reached"_s), 10000); // the CLI is done, the check waits
+        QVERIFY(m_controller->processing()); // and the app still says so
+        QVERIFY(QFileInfo::exists(fakeRecording()));
+        const QString events = QFileInfo(fakeRecording()).dir().filePath(u"reelbrief-fake-recording.events.json"_s);
+
+        if (!cancel) {
+            QVERIFY(QFile::remove(hold));
+            QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 10000);
+            QVERIFY(!QFileInfo::exists(fakeRecording()));
+            QVERIFY(!QFileInfo::exists(events));
+            QCOMPARE(m_controller->lastRecording(), m_controller->saveFolder() + u"/feedback/fake/FEEDBACK.md"_s);
+            return;
+        }
+        m_controller->cancelNotes();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing(), 5000); // no waiting for the file to be compared in full
+        QVERIFY(QFile::remove(hold)); // letting go afterwards changes nothing
+        QTest::qWait(200);
+        QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok idle"_s);
+        QFile recording(fakeRecording());
+        QVERIFY(recording.open(QIODevice::ReadOnly));
+        QCOMPARE(recording.readAll(), QByteArray("not really an mp4"));
+        QVERIFY(QFileInfo::exists(events));
+        QVERIFY2(m_controller->notice().contains(QDir::toNativeSeparators(fakeRecording())), qPrintable(m_controller->notice()));
+        QCOMPARE(m_controller->lastRecording(), fakeRecording());
+        QVERIFY(QFileInfo::exists(m_controller->saveFolder() + u"/feedback/fake/FEEDBACK.md"_s)); // the CLI's own work stays
+
+        // Nothing is stuck: a new recording can start.
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok recording"_s);
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok stopped"_s);
     }
 
     void aMissingNotesToolKeepsTheRecordingAndSaysWhereItIs()

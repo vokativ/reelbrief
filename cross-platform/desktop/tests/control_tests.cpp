@@ -108,6 +108,10 @@ public:
     QString cliDir, docs, videos, tmp;
     // Set before start(): use the real Linux recorder with a stand-in gpu-screen-recorder instead of the fake one.
     bool standInRecorder = false;
+    // Set before start(): the app parks its receipt check (REELBRIEF_VERIFY_HOLD) while verifyHold() exists, and
+    // writes verifyHold() + ".reached" once it waits there.
+    bool holdVerification = false;
+    QString verifyHold() const { return QDir(cliDir).filePath(u"verify-hold"_s); }
     QString recordings() const { return root.filePath(u"data/reelbrief-desktop/recordings"_s); }
 
     // `mode`: 0 Brief, 1 Brief + Video, 2 Video. `cli`: what REELBRIEF_CLI points at.
@@ -140,6 +144,12 @@ public:
             env.insert(name, tmp);
         env.insert(u"REELBRIEF_CLI"_s, cli);
         env.insert(u"REELBRIEF_FAKE_CLI_DIR"_s, cliDir);
+        if (holdVerification) {
+            QFile hold(verifyHold());
+            if (!hold.open(QIODevice::WriteOnly))
+                return false;
+            env.insert(u"REELBRIEF_VERIFY_HOLD"_s, verifyHold());
+        }
         if (standInRecorder) {
             if (!writeStandInGsr(root.filePath(u"bin"_s)))
                 return false;
@@ -585,6 +595,13 @@ private slots:
         // The answer goes into a private folder of the app's own, fresh for this run, and gone with it.
         QCOMPARE(args.value(7), u"--receipt"_s);
         const QString receipt = args.value(8);
+        // A fresh id of its own for this run, which the CLI stamps its session folder with.
+        QCOMPARE(args.value(9), u"--job"_s);
+        const QString jobId = args.value(10);
+        QVERIFY2(QRegularExpression(u"^[A-Za-z0-9-]{1,64}$"_s).match(jobId).hasMatch(), qPrintable(jobId));
+        QFile stamp(app.docs + u"/feedback/fake/.reelbrief-job"_s);
+        QVERIFY(stamp.open(QIODevice::ReadOnly));
+        QCOMPARE(stamp.readAll(), jobId.toUtf8());
         QVERIFY2(QFileInfo(receipt).absolutePath().startsWith(app.tmp + u"/"_s), qPrintable(receipt));
         QVERIFY(!QFileInfo::exists(app.cliDir + u"/receipt-existed"_s));
         QVERIFY(!QFileInfo::exists(QFileInfo(receipt).absolutePath()));
@@ -672,7 +689,13 @@ private slots:
         QTest::newRow("exit 0 and no receipt") << 0 << u"noreceipt"_s << false;
         QTest::newRow("exit 0 and no receipt, with video") << 1 << u"noreceipt"_s << false;
         QTest::newRow("a receipt that is not JSON") << 0 << u"badjson"_s << false;
-        QTest::newRow("a receipt of another version") << 0 << u"badversion"_s << false;
+        QTest::newRow("an old receipt (version 1, no job)") << 0 << u"version1"_s << false;
+        QTest::newRow("an old receipt (version 1, no job), with video") << 1 << u"version1"_s << false;
+        QTest::newRow("a receipt for another job") << 0 << u"wrongjob"_s << false;
+        QTest::newRow("a session without its job file") << 0 << u"nojobfile"_s << false;
+        QTest::newRow("a session without its job file, with video") << 1 << u"nojobfile"_s << false;
+        QTest::newRow("another run's session, with this run's job and recording echoed") << 0 << u"otherjob"_s << false;
+        QTest::newRow("another run's session, with this run's job and recording echoed, with video") << 1 << u"otherjob"_s << false;
         QTest::newRow("an empty FEEDBACK.md") << 0 << u"emptyreport"_s << false;
         QTest::newRow("a receipt for another recording") << 0 << u"otherinput"_s << false;
         QTest::newRow("a receipt for another recording, with video") << 1 << u"otherinput"_s << false;
@@ -776,6 +799,86 @@ private slots:
         QVERIFY(QFileInfo::exists(app.recording()));
         QVERIFY(QFileInfo::exists(app.events()));
 #endif
+    }
+
+    // Brief and Brief + Video: the CLI is done and the receipt check is parked. Quit must not wait for it, and
+    // nothing may be deleted on the way out.
+    void quitWhileTheReceiptIsBeingCheckedLeavesTheRecordingAndDoesNotWait_data()
+    {
+        QTest::addColumn<int>("appMode");
+        QTest::newRow("brief") << 0;
+        QTest::newRow("brief + video") << 1;
+    }
+
+    void quitWhileTheReceiptIsBeingCheckedLeavesTheRecordingAndDoesNotWait()
+    {
+        QFETCH(int, appMode);
+        BriefApp app;
+        app.holdVerification = true;
+        QVERIFY(app.start(appMode));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(app.verifyHold() + u".reached"_s), 10000);
+        QCOMPARE(app.status(), u"ok processing"_s);
+
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(app.run({u"--quit"_s}).out.trimmed(), u"ok"_s);
+        QVERIFY(app.process.waitForFinished(8000));
+        QVERIFY2(timer.elapsed() < 6000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(app.process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(app.process.exitCode(), 0);
+        // The recording and its flags are exactly as they were, though the notes themselves were made.
+        QFile recording(app.recording());
+        QVERIFY(recording.open(QIODevice::ReadOnly));
+        QCOMPARE(recording.readAll(), QByteArray("not really an mp4"));
+        QVERIFY(QFileInfo::exists(app.events()));
+        QVERIFY(QFileInfo::exists(app.docs + u"/feedback/fake/FEEDBACK.md"_s));
+    }
+
+    void aReceiptThatNamesAnotherRunsSessionKeepsTheArtifactsOfBothRuns()
+    {
+        BriefApp app;
+        QVERIFY(app.start(1));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        app.setCliMode(u"otherjob"_s);
+        app.recordAndWaitUntilIdle();
+        const QString jobId = app.cliArgs().value(10);
+        QVERIFY(!jobId.isEmpty());
+        // Our recording and flags stay ...
+        QFile recording(app.recording());
+        QVERIFY(recording.open(QIODevice::ReadOnly));
+        QCOMPARE(recording.readAll(), QByteArray("not really an mp4"));
+        QVERIFY(QFileInfo::exists(app.events()));
+        QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + app.recording());
+        // ... and so do both sessions with everything in them: ours, and the other run's.
+        for (const QString &name : {u"fake"_s, u"fake-2"_s}) {
+            const QString session = app.docs + u"/feedback/"_s + name;
+            QVERIFY2(QFileInfo(session + u"/FEEDBACK.md"_s).size() > 0, qPrintable(name));
+            QVERIFY2(QFileInfo(session + u"/reelbrief-fake-recording.mp4"_s).size() > 0, qPrintable(name));
+            QFile stamp(session + u"/.reelbrief-job"_s);
+            QVERIFY(stamp.open(QIODevice::ReadOnly));
+            QCOMPARE(stamp.readAll(), name == u"fake"_s ? jobId.toUtf8() : QByteArray("another-job-id"));
+        }
+    }
+
+    void everyRunGetsItsOwnJobId()
+    {
+        BriefApp app;
+        QVERIFY(app.start(0));
+        app.makeRecording();
+        app.setCliBehaviour(0, false);
+        app.recordAndWaitUntilIdle();
+        const QString first = app.cliArgs().value(10);
+        QVERIFY(!first.isEmpty());
+        app.makeRecording();
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
+        QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!app.cliArgs().value(10).isEmpty() && app.cliArgs().value(10) != first, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(app.status(), u"ok idle"_s, 10000);
     }
 
     void theRecordingNameStaysClaimedWhileTheNotesAreMade()

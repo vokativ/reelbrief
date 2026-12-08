@@ -102,9 +102,13 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     keep_copy: bool,
 
-    /// Write a JSON receipt (session, report, kept video, AI prompt) to this path when the whole run succeeded; never on failure.
+    /// Write a JSON receipt (session, report, kept video, AI prompt) to this path when the whole run succeeded; never on failure. An existing file is never replaced (the run is refused before it starts), and the path must not be the video or the `--audio` file.
     #[arg(long)]
     receipt: Option<PathBuf>,
+
+    /// Id of the desktop app's run (1 to 64 letters, digits or dashes): saved in `<session>/.reelbrief-job` and in the receipt (which becomes version 2).
+    #[arg(long, value_parser = parse_job)]
+    job: Option<String>,
 
     /// With --keep-video: don't save the `.srt` subtitle file next to the video.
     #[arg(long, default_value_t = false)]
@@ -121,6 +125,10 @@ struct Cli {
     /// Label shown in FEEDBACK.md (for example: "Desktop" or "Android · Pixel 8").
     #[arg(long, visible_alias = "source", default_value = "Desktop")]
     source_label: String,
+}
+
+fn parse_job(value: &str) -> Result<String, String> {
+    reelbrief_core::validate_job_id(value).map(|()| value.to_string())
 }
 
 fn main() -> ExitCode {
@@ -170,6 +178,7 @@ fn main() -> ExitCode {
     }
 
     let mut config = ProcessConfig::new(video, project);
+    config.job = cli.job;
     config.separate_audio_path = cli.audio;
     config.device_log_path = cli.logs;
     config.device_log_platform = cli.log_format.map(Into::into);
@@ -228,7 +237,11 @@ fn main() -> ExitCode {
         }
         Err(err) => {
             eprintln!("reelbrief-cli error: {err}");
-            ExitCode::FAILURE
+            if matches!(err, reelbrief_core::CoreError::Usage(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -282,5 +295,15 @@ mod tests {
         let parsed = Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
         assert!(matches!(parsed.command, Some(Commands::Doctor)));
         assert!(parsed.video.is_none());
+    }
+
+    #[test]
+    fn job_id_is_validated_when_parsing() {
+        let ok = Cli::try_parse_from(["reelbrief-cli", "v.mp4", "--job", "ab12-CD"]).unwrap();
+        assert_eq!(ok.job.as_deref(), Some("ab12-CD"));
+        let long = "a".repeat(65);
+        for bad in ["", "a b", "a/b", "a_b", long.as_str()] {
+            assert!(Cli::try_parse_from(["reelbrief-cli", "v.mp4", "--job", bad]).is_err(), "{bad:?}");
+        }
     }
 }

@@ -13,11 +13,16 @@
 //   exit         read: the exit code (default 0)
 //   mode         read: one word, what an exit code 0 means:
 //                ""            the real thing: a new session folder fake[-N] under <project>/feedback with a FEEDBACK.md,
-//                              with --keep-video a copy of the recording inside it, then the receipt (the contract:
-//                              version 1, atomically, last). The recording itself is never moved or deleted.
+//                              stamped with the --job id in .reelbrief-job, with --keep-video a copy of the recording
+//                              inside it, then the receipt (the contract: version 2 with "job", atomically, last).
+//                              The recording itself is never moved or deleted.
 //                "noreceipt"   everything the real thing makes and prints (Report:/Video:/AI Prompt: lines), but no receipt
 //                "badjson"     the receipt is not JSON
-//                "badversion"  the receipt says version 2
+//                "version1"    the receipt is an old one: version 1, no "job"
+//                "wrongjob"    the receipt names another job than the one given (the session is stamped right)
+//                "nojobfile"   the session folder has no .reelbrief-job
+//                "otherjob"    the receipt echoes this run's job and the right recording but names ANOTHER run's fresh
+//                              session (its .reelbrief-job holds that run's id); that session's files exist too
 //                "stale"       the receipt names the report in the file `stale-report` (an old session) and makes nothing
 //                "emptyreport" the FEEDBACK.md is empty
 //                "otherinput"  the receipt is about another recording
@@ -139,53 +144,83 @@ inline int run(int argc, char **argv)
         std::ifstream in(path, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
+    // The job the app gave this run (--job); empty when it gave none. With one the receipt is version 2 and carries
+    // it, and the session folder is stamped with it in `.reelbrief-job` (the contract).
+    const std::string job = valueOf("--job");
     // The receipt, the contract's last step: written beside its final name, then renamed over it.
-    const auto writeReceipt = [&](int version, const std::string &input, const std::string &session,
-                                  const std::string &report, const std::string &video, const std::string &prompt) {
+    const auto writeReceipt = [&](int version, const std::string &receiptJob, const std::string &input,
+                                  const std::string &session, const std::string &report, const std::string &video,
+                                  const std::string &prompt) {
         if (receiptPath.empty())
             return;
-        const std::string body = "{\"version\":" + std::to_string(version) + ",\"input\":" + jsonString(input)
-                                 + ",\"session\":" + jsonString(session) + ",\"report\":" + jsonString(report)
+        const std::string body = "{\"version\":" + std::to_string(version)
+                                 + (receiptJob.empty() ? std::string() : ",\"job\":" + jsonString(receiptJob))
+                                 + ",\"input\":" + jsonString(input) + ",\"session\":" + jsonString(session)
+                                 + ",\"report\":" + jsonString(report)
                                  + ",\"video\":" + (video.empty() ? std::string("null") : jsonString(video))
                                  + ",\"prompt\":" + jsonString(prompt) + "}";
         writeFile(receiptPath + ".tmp", body);
         fs::rename(receiptPath + ".tmp", receiptPath, ec);
     };
+    const int version = job.empty() ? 1 : 2;
 
     if (mode == "stale") {
         std::ifstream in(dir / "stale-report");
         std::string path;
         std::getline(in, path);
-        writeReceipt(1, absolute(source), absolute(fs::path(path).parent_path()), path, {}, "Prompt for the old session.");
+        writeReceipt(version, job, absolute(source), absolute(fs::path(path).parent_path()), path, {}, "Prompt for the old session.");
         std::cout << "Session ID: stale\nReport: " << path << "\n";
         return 0;
     }
 
     const fs::path feedback = fs::path(valueOf("--project")) / "feedback";
-    std::string name = "fake";
-    for (int n = 2; fs::exists(feedback / name, ec); ++n)
-        name = "fake-" + std::to_string(n);
-    const fs::path sessionDir = feedback / name;
-    fs::create_directories(sessionDir, ec);
-    const fs::path report = sessionDir / "FEEDBACK.md";
-    writeFile(report, mode == "emptyreport" ? "" : "# fake brief\n");
-
-    std::string kept; // the kept video the receipt will name
-    if (has("--keep-video")) {
-        fs::path copy = sessionDir / source.filename();
-        if (mode == "keptoutside")
-            copy = dir / "kept.mp4";
-        if (mode == "keptsame") {
-            copy = source;
-        } else if (mode == "keptshort") {
-            writeFile(copy, std::string(readFile(source).size(), 'X'));
-        } else if (mode == "keptempty") {
-            writeFile(copy, "");
-        } else {
-            // Like the real CLI with --keep-copy: copy, never replace, never touch the recording.
-            fs::copy_file(source, copy, fs::copy_options::none, ec);
+    struct Session {
+        std::string name;
+        fs::path dir, report;
+        std::string kept; // the kept video the receipt will name
+    };
+    // A new session folder fake[-N]: stamped with `stamp` (empty = no `.reelbrief-job`), with its report and, with
+    // --keep-video, the kept video (which the modes below spoil).
+    const auto makeSession = [&](const std::string &stamp) {
+        Session s;
+        s.name = "fake";
+        for (int n = 2; fs::exists(feedback / s.name, ec); ++n)
+            s.name = "fake-" + std::to_string(n);
+        s.dir = feedback / s.name;
+        fs::create_directories(s.dir, ec);
+        if (!stamp.empty())
+            writeFile(s.dir / ".reelbrief-job", stamp);
+        s.report = s.dir / "FEEDBACK.md";
+        writeFile(s.report, mode == "emptyreport" ? "" : "# fake brief\n");
+        if (has("--keep-video")) {
+            fs::path copy = s.dir / source.filename();
+            if (mode == "keptoutside")
+                copy = dir / "kept.mp4";
+            if (mode == "keptsame") {
+                copy = source;
+            } else if (mode == "keptshort") {
+                writeFile(copy, std::string(readFile(source).size(), 'X'));
+            } else if (mode == "keptempty") {
+                writeFile(copy, "");
+            } else {
+                // Like the real CLI with --keep-copy: copy, never replace, never touch the recording.
+                fs::copy_file(source, copy, fs::copy_options::none, ec);
+            }
+            s.kept = absolute(copy);
         }
-        kept = absolute(copy);
+        return s;
+    };
+
+    Session session = makeSession(mode == "nojobfile" ? std::string() : job);
+    std::string receiptJob = job;
+    if (mode == "version1")
+        receiptJob.clear();
+    if (mode == "wrongjob")
+        receiptJob = "another-job-id";
+    if (mode == "otherjob") {
+        // Another run's session, made meanwhile, stamped with ITS job: this run's receipt echoes its own job and the
+        // right recording, but names that other session. Both sessions stay on disk.
+        session = makeSession("another-job-id");
     }
     if (mode == "keephang") {
         std::ofstream(dir / "keep-reached") << "yes\n" << std::flush;
@@ -194,9 +229,9 @@ inline int run(int argc, char **argv)
         return 0;
     }
 
-    const std::string sessionPath = absolute(sessionDir);
-    const std::string reportPath = absolute(report);
-    const std::string prompt = "Prompt for session " + name + ".\nSecond line.";
+    const std::string sessionPath = absolute(session.dir);
+    const std::string reportPath = absolute(session.report);
+    const std::string prompt = "Prompt for session " + session.name + ".\nSecond line.";
     std::string input = absolute(source);
     if (mode == "otherinput") {
         const fs::path other = dir / "other.mp4";
@@ -208,12 +243,12 @@ inline int run(int argc, char **argv)
     } else if (mode == "badjson") {
         writeFile(receiptPath, "this is not json");
     } else {
-        writeReceipt(mode == "badversion" ? 2 : 1, input, sessionPath, reportPath, kept, prompt);
+        writeReceipt(mode == "version1" ? 1 : version, receiptJob, input, sessionPath, reportPath, session.kept, prompt);
     }
     // What the older CLI printed; the app does not read it.
-    std::cout << "Session ID: " << name << "\nReport: " << reportPath << "\n";
-    if (!kept.empty())
-        std::cout << "Video:  " << kept << "\n";
+    std::cout << "Session ID: " << session.name << "\nReport: " << reportPath << "\n";
+    if (!session.kept.empty())
+        std::cout << "Video:  " << session.kept << "\n";
     std::cout << "\nAI Prompt:\nThis prompt is from stdout and must not be used.\n";
     return 0;
 }

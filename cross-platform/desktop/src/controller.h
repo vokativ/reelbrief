@@ -13,6 +13,7 @@
 
 #include "briefrunner.h"
 
+#include <atomic>
 #include <memory>
 
 class Platform;
@@ -199,6 +200,11 @@ private:
         // removed with the job.
         std::shared_ptr<QTemporaryDir> receiptDir;
         QString receiptFile;
+        QString id; // brief::newJobId(): given to the CLI (--job), which must stamp its session and receipt with it
+        // Stop Making Notes / Quit set it; the CLI wait, the receipt check (also on its own thread) and the final
+        // delete all look at it, so the cancellation holds until the recording is actually deleted.
+        std::shared_ptr<std::atomic_bool> stop;
+        bool cancelled() const { return stop && stop->load(); }
     } m_job;
     QPointer<QThread> m_verifier; // checks the receipt (and compares the kept video) off the UI thread
     QString m_aiPrompt;           // of the last finished brief; empty until there is one

@@ -12,7 +12,9 @@
 #include <QSignalSpy>
 #include <QtTest>
 
+#include <atomic>
 #include <functional>
+#include <thread>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -31,11 +33,23 @@ private slots:
         job.projectDir = u"/docs/ReelBrief"_s;
         job.eventsFile = u"/rec/a.events.json"_s;
         job.receiptFile = u"/tmp/r1/receipt.json"_s;
+        job.jobId = u"6f1c2d3e-0a1b-4c5d-8e9f-a0b1c2d3e4f5"_s;
         job.startEpochMs = 1765000000123;
         QCOMPARE(brief::cliArguments(job),
                  (QStringList{u"/rec/a.mp4"_s, u"--project"_s, u"/docs/ReelBrief"_s, u"--start-epoch"_s,
                               u"1765000000.123"_s, u"--events"_s, u"/rec/a.events.json"_s, u"--receipt"_s,
-                              u"/tmp/r1/receipt.json"_s}));
+                              u"/tmp/r1/receipt.json"_s, u"--job"_s, u"6f1c2d3e-0a1b-4c5d-8e9f-a0b1c2d3e4f5"_s}));
+    }
+
+    void aNewJobIdIsFreshAndWhatTheCliAccepts()
+    {
+        const QString a = brief::newJobId(), b = brief::newJobId();
+        QVERIFY(a != b);
+        for (const QString &id : {a, b}) {
+            QVERIFY(id.size() >= 1 && id.size() <= 64);
+            for (const QChar c : id)
+                QVERIFY2((c.isLetterOrNumber() && c.unicode() < 128) || c == u'-', qPrintable(id));
+        }
     }
 
     void keepVideoAsksForTheKeptCopyAndOnlyWhenAsked()
@@ -175,9 +189,11 @@ private:
     struct Run {
         QTemporaryDir root;
         QString project, source, session, report, kept, receipt;
+        QString jobId = u"6f1c2d3e-0a1b-4c5d-8e9f-a0b1c2d3e4f5"_s; // what the CLI was given
         QStringList before;
         QDateTime start;
         QByteArray bytes = "twelve bytes";
+        QString marker() const { return session + u"/"_s + QLatin1StringView(brief::kJobMarker); }
 
         void make()
         {
@@ -191,13 +207,15 @@ private:
             before = brief::sessionFolders(project);
             start = QDateTime::currentDateTime();
             write(report, "# brief\n");
+            write(session + u"/"_s + QLatin1StringView(brief::kJobMarker), jobId.toUtf8());
             write(kept, bytes);
             writeReceipt(object());
         }
         QJsonObject object() const
         {
-            return {{u"version"_s, 1},       {u"input"_s, source}, {u"session"_s, session}, {u"report"_s, report},
-                    {u"video"_s, kept},      {u"prompt"_s, u"Read %1 and the images in %2/screenshots/."_s.arg(report, session)}};
+            return {{u"version"_s, 2},       {u"job"_s, jobId},    {u"input"_s, source}, {u"session"_s, session},
+                    {u"report"_s, report},   {u"video"_s, kept},
+                    {u"prompt"_s, u"Read %1 and the images in %2/screenshots/."_s.arg(report, session)}};
         }
         void writeReceipt(const QJsonObject &object) const
         {
@@ -211,6 +229,7 @@ private:
             check.projectDir = project;
             check.sessionsBefore = before;
             check.jobStart = start;
+            check.jobId = jobId;
             check.wantVideo = wantVideo;
             return brief::verifyReceipt(check);
         }
@@ -247,7 +266,43 @@ private slots:
             {"empty receipt", [](Run &run, QJsonObject &) { write(run.receipt, ""); }, false},
             {"not json", [](Run &run, QJsonObject &) { write(run.receipt, "report: yes"); }, false},
             {"not an object", [](Run &run, QJsonObject &) { write(run.receipt, "[1]"); }, false},
-            {"another version", [](Run &, QJsonObject &o) { o.insert(u"version"_s, 2); }},
+            {"an old version 1 receipt", [](Run &, QJsonObject &o) { o.insert(u"version"_s, 1); o.remove(u"job"_s); }},
+            {"version 1 even with a job", [](Run &, QJsonObject &o) { o.insert(u"version"_s, 1); }},
+            {"a newer version", [](Run &, QJsonObject &o) { o.insert(u"version"_s, 3); }},
+            {"no job", [](Run &, QJsonObject &o) { o.remove(u"job"_s); }},
+            {"the job is a number", [](Run &, QJsonObject &o) { o.insert(u"job"_s, 7); }},
+            {"a blank job", [](Run &, QJsonObject &o) { o.insert(u"job"_s, u""_s); }},
+            {"another job's id", [](Run &, QJsonObject &o) { o.insert(u"job"_s, u"another-job-id"_s); }},
+            {"the job id with another case", [](Run &run, QJsonObject &o) { o.insert(u"job"_s, run.jobId.toUpper()); }},
+            {"the session has no job file", [](Run &run, QJsonObject &) { QFile::remove(run.marker()); }},
+            {"the job file is empty", [](Run &run, QJsonObject &) { write(run.marker(), ""); }},
+            {"the job file holds another job's id", [](Run &run, QJsonObject &) { write(run.marker(), "another-job-id"); }},
+            {"the job file ends in a newline", [](Run &run, QJsonObject &) { write(run.marker(), run.jobId.toUtf8() + "\n"); }},
+            {"the job file holds only the start of the id", [](Run &run, QJsonObject &) { write(run.marker(), run.jobId.left(8).toUtf8()); }},
+            {"the job file holds more than the id", [](Run &run, QJsonObject &) { write(run.marker(), run.jobId.toUtf8() + "x"); }},
+            {"the job file is a folder", [](Run &run, QJsonObject &) {
+                 QFile::remove(run.marker());
+                 QVERIFY(QDir().mkpath(run.marker()));
+             }},
+            {"another run's fresh session, with this run's job and recording echoed",
+             [](Run &run, QJsonObject &o) {
+                 // The other run's own artifacts: a new session folder, its report, its kept copy, stamped with ITS job.
+                 const QString other = run.project + u"/feedback/2026-12-08_09-05-08"_s;
+                 write(other + u"/FEEDBACK.md"_s, "# someone else's brief\n");
+                 write(other + u"/rec.mp4"_s, run.bytes);
+                 write(other + u"/"_s + QLatin1StringView(brief::kJobMarker), "another-job-id");
+                 o.insert(u"session"_s, other);
+                 o.insert(u"report"_s, other + u"/FEEDBACK.md"_s);
+                 o.insert(u"video"_s, other + u"/rec.mp4"_s);
+             }},
+#ifndef Q_OS_WIN
+            {"the job file is a link to a file with the right id",
+             [](Run &run, QJsonObject &) {
+                 write(run.root.filePath(u"elsewhere/job"_s), run.jobId.toUtf8());
+                 QFile::remove(run.marker());
+                 QVERIFY(QFile::link(run.root.filePath(u"elsewhere/job"_s), run.marker()));
+             }},
+#endif
             {"version as text", [](Run &, QJsonObject &o) { o.insert(u"version"_s, u"1"_s); }},
             {"no version", [](Run &, QJsonObject &o) { o.remove(u"version"_s); }},
             {"no prompt", [](Run &, QJsonObject &o) { o.remove(u"prompt"_s); }},
@@ -369,6 +424,79 @@ private slots:
             // Without Brief + Video nobody asks for a kept video.
             QVERIFY2(run.verdict(false).complete, c.name);
         }
+    }
+
+    void aVerificationThatIsStoppedIsNeverComplete()
+    {
+        Run run;
+        QVERIFY(run.root.isValid());
+        run.make();
+        std::atomic_bool stop(false);
+        const auto verdict = [&](bool wantVideo) {
+            brief::ReceiptCheck check;
+            check.receiptFile = run.receipt;
+            check.source = run.source;
+            check.projectDir = run.project;
+            check.sessionsBefore = run.before;
+            check.jobStart = run.start;
+            check.jobId = run.jobId;
+            check.wantVideo = wantVideo;
+            check.stop = &stop;
+            return brief::verifyReceipt(check);
+        };
+        QVERIFY(verdict(true).complete);
+        stop = true;
+        for (const bool wantVideo : {false, true}) {
+            const brief::Verdict v = verdict(wantVideo);
+            QVERIFY(!v.complete);
+            QVERIFY(!v.notes);
+        }
+    }
+
+    void stoppingTheByteComparisonReturnsPromptlyAndKeepsNothingComplete()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("needs sparse files");
+#else
+        // Two identical 2 GiB sparse files: reading them takes seconds, so the verdict can only come early if the
+        // comparison looks at the flag between chunks.
+        Run run;
+        QVERIFY(run.root.isValid());
+        run.make();
+        constexpr qint64 kSize = qint64(2) << 30;
+        for (const QString &path : {run.source, run.kept}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            if (!file.resize(kSize))
+                QSKIP("this file system cannot make big sparse files");
+        }
+        std::atomic_bool stop(false);
+        std::atomic_bool started(false);
+        brief::Verdict v;
+        QElapsedTimer timer;
+        std::thread worker([&] {
+            brief::ReceiptCheck check;
+            check.receiptFile = run.receipt;
+            check.source = run.source;
+            check.projectDir = run.project;
+            check.sessionsBefore = run.before;
+            check.jobStart = run.start;
+            check.jobId = run.jobId;
+            check.wantVideo = true;
+            check.stop = &stop;
+            started = true;
+            v = brief::verifyReceipt(check);
+        });
+        while (!started)
+            QThread::msleep(1);
+        QThread::msleep(30);
+        timer.start();
+        stop = true;
+        worker.join();
+        QVERIFY2(timer.elapsed() < 1500, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(!v.complete);
+        QVERIFY(!v.video);
+#endif
     }
 
     void aKeptVideoIsComparedToTheLastByte()

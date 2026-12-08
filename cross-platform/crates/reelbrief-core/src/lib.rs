@@ -47,6 +47,8 @@ pub enum CoreError {
     VideoNotFound(PathBuf),
     #[error("the separate microphone recording was not found: {0}")]
     AudioNotFound(PathBuf),
+    #[error("{0}")]
+    Usage(String),
     #[error("could not save the video with your microphone: {0}. Your recording and the microphone file were left where they are")]
     KeepVideo(String),
     #[error("the feedback brief was saved in {session}, but the handoff file {path} could not be written: {reason}")]
@@ -74,6 +76,9 @@ pub struct ProcessConfig {
     pub video_path: PathBuf,
     pub project_dir: PathBuf,
     pub separate_audio_path: Option<PathBuf>,
+    /// Id of the desktop app's run (see [`validate_job_id`]): written to `<session>/.reelbrief-job` and
+    /// into the receipt, which then has `version` 2.
+    pub job: Option<String>,
     pub device_log_path: Option<PathBuf>,
     pub device_log_platform: Option<DeviceLogPlatform>,
     pub recording_start_epoch: Option<f64>,
@@ -100,6 +105,7 @@ impl ProcessConfig {
             video_path,
             project_dir,
             separate_audio_path: None,
+            job: None,
             device_log_path: None,
             device_log_platform: None,
             recording_start_epoch: None,
@@ -155,11 +161,14 @@ pub fn process_session_with_receipt(
     receipt: Option<&Path>,
     on_progress: impl FnMut(ProcessingStage),
 ) -> Result<ProcessResult, CoreError> {
+    if let Some(receipt) = receipt {
+        preflight_receipt(receipt, config).map_err(CoreError::Usage)?;
+    }
     // Resolved before the run: `keep_video` may move the input away
     let input = absolute_path(&config.video_path);
     let result = process_session_with_progress(config, on_progress)?;
     if let Some(receipt) = receipt {
-        write_receipt(receipt, &input, &result).map_err(|err| CoreError::Receipt {
+        write_receipt(receipt, &input, config.job.as_deref(), &result).map_err(|err| CoreError::Receipt {
             path: receipt.to_path_buf(),
             session: absolute_path(&result.session_dir),
             reason: err.to_string(),
@@ -168,11 +177,58 @@ pub fn process_session_with_receipt(
     Ok(result)
 }
 
-/// Writes the handoff file the desktop app reads once a run has fully succeeded (JSON, written to
-/// `<receipt>.tmp` next to it and renamed, so it is never seen half written): `version`, the absolute
-/// `input` video as given, the absolute `session` folder, the `report` (`FEEDBACK.md` in it), the kept
-/// `video` (or null) and the AI `prompt`.
-pub fn write_receipt(receipt: &Path, input: &Path, result: &ProcessResult) -> std::io::Result<()> {
+/// Checked before any work: the receipt is never allowed to replace an existing file, least of all
+/// the recording or the microphone file it is about.
+fn preflight_receipt(receipt: &Path, config: &ProcessConfig) -> Result<(), String> {
+    let target = receipt_identity(receipt);
+    let same = |other: &Path| target == receipt_identity(other);
+    if same(&config.video_path) {
+        return Err("--receipt must not be the recording itself".to_string());
+    }
+    if config.separate_audio_path.as_deref().is_some_and(same) {
+        return Err("--receipt must not be the microphone file".to_string());
+    }
+    if fs::symlink_metadata(receipt).is_ok() {
+        return Err(format!(
+            "--receipt {} already exists; pick a new file name (nothing is replaced)",
+            receipt.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The real location of a path whose file may not exist yet: its folder resolved, plus its name.
+fn receipt_identity(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    let absolute = absolute_path(path);
+    match (absolute.parent().map(fs::canonicalize), absolute.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => absolute,
+    }
+}
+
+/// A job id: 1 to 64 letters, digits or `-`.
+pub fn validate_job_id(job: &str) -> Result<(), String> {
+    if (1..=64).contains(&job.len()) && job.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Ok(())
+    } else {
+        Err("--job must be 1 to 64 letters, digits or dashes".to_string())
+    }
+}
+
+/// Writes the handoff file the desktop app reads once a run has fully succeeded (JSON): `version`
+/// (2 with a job, else 1), the absolute `input` video as given, the absolute `session` folder, the
+/// `report` (`FEEDBACK.md` in it), the kept `video` (or null), the AI `prompt` and, with a job, its `job`.
+/// It is written to a file only this call creates, then published without replacing anything: if a
+/// file is already at `receipt` it stays untouched and this fails.
+pub fn write_receipt(
+    receipt: &Path,
+    input: &Path,
+    job: Option<&str>,
+    result: &ProcessResult,
+) -> std::io::Result<()> {
     let text = |path: &Path| -> std::io::Result<String> {
         path.to_str().map(str::to_string).ok_or_else(|| {
             std::io::Error::new(
@@ -186,22 +242,63 @@ pub fn write_receipt(receipt: &Path, input: &Path, result: &ProcessResult) -> st
         Some(kept) => serde_json::Value::String(text(&absolute_path(kept))?),
         None => serde_json::Value::Null,
     };
-    let body = serde_json::json!({
-        "version": 1,
+    let mut body = serde_json::json!({
+        "version": if job.is_some() { 2 } else { 1 },
         "input": text(input)?,
         "session": text(&session)?,
         "report": text(&session.join("FEEDBACK.md"))?,
         "video": video,
         "prompt": result.prompt,
     });
-    let mut tmp_name = receipt.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    let written = fs::write(&tmp, serde_json::to_vec(&body)?).and_then(|()| fs::rename(&tmp, receipt));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+    if let (Some(job), Some(object)) = (job, body.as_object_mut()) {
+        object.insert("job".to_string(), serde_json::Value::String(job.to_string()));
     }
-    written
+    let bytes = serde_json::to_vec(&body)?;
+
+    let name = receipt
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = receipt.with_file_name(format!(".{name}.{}.tmp", unique_suffix()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let published = std::io::Write::write_all(&mut file, &bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            // A hard link never replaces; where links are not available, claim the name instead
+            match fs::hard_link(&tmp, receipt) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(err),
+                Err(_) => publish_no_replace(&tmp, receipt),
+            }
+        });
+    let _ = fs::remove_file(&tmp);
+    published
+}
+
+/// Which audio stream of the recording is the person's voice. A video from a recovered-recording
+/// folder (marked by [`RECOVERED_MARKER`]) only counts a track titled exactly `Microphone`.
+fn voice_stream_for(streams: &[media::AudioStream], recovered: bool) -> Option<usize> {
+    if recovered {
+        media::strict_microphone_stream(streams)
+    } else {
+        media::transcription_stream(streams)
+    }
+}
+
+const RECOVERED_MARKER: &str = ".reelbrief-recovered";
+const JOB_FILE_NAME: &str = ".reelbrief-job";
+
+/// Only the recording's own tracks are held to the recovered rule; a separate `--audio` file keeps the normal one.
+fn video_is_recovered(config: &ProcessConfig) -> bool {
+    config.separate_audio_path.is_none() && is_recovered_recording(&config.video_path)
+}
+
+/// True when the recording sits in a folder the Mac app made when it recovered an interrupted recording.
+fn is_recovered_recording(video: &Path) -> bool {
+    absolute_path(video)
+        .parent()
+        .is_some_and(|folder| folder.join(RECOVERED_MARKER).exists())
 }
 
 /// The absolute path of something that exists, with links resolved; otherwise the path made absolute.
@@ -230,6 +327,9 @@ pub fn process_session_with_progress(
     config: &ProcessConfig,
     mut on_progress: impl FnMut(ProcessingStage),
 ) -> Result<ProcessResult, CoreError> {
+    if let Some(job) = config.job.as_deref() {
+        validate_job_id(job).map_err(CoreError::Usage)?;
+    }
     if !config.video_path.is_file() {
         return Err(CoreError::VideoNotFound(config.video_path.clone()));
     }
@@ -240,6 +340,14 @@ pub fn process_session_with_progress(
 
     // Named after when Record was pressed, like the macOS app
     let session_dir = claim_session_dir(&feedback_root.join(session_id_for(&recording_start(config))))?;
+    if let Some(job) = config.job.as_deref() {
+        // The desktop app checks this file against the receipt before it trusts either
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(session_dir.join(JOB_FILE_NAME))?;
+        std::io::Write::write_all(&mut file, job.as_bytes())?;
+    }
     let screenshots_dir = session_dir.join("screenshots");
     fs::create_dir_all(&screenshots_dir)?;
 
@@ -287,11 +395,18 @@ fn run_pipeline(
         }
     }
     let audio_streams = media::audio_streams(audio_source)?;
-    let voice_stream = media::transcription_stream(&audio_streams);
-    if voice_stream.is_none() && !audio_streams.is_empty() {
-        eprintln!(
-            "[reelbrief] The recording has only computer sound, no microphone: skipping transcription."
-        );
+    let recovered = video_is_recovered(config);
+    let voice_stream = voice_stream_for(&audio_streams, recovered);
+    if voice_stream.is_none() {
+        if recovered {
+            eprintln!(
+                "[reelbrief] This recovered video's sound is not used for speech. To add your voice, pass the recovered Microphone.m4a with --audio."
+            );
+        } else if !audio_streams.is_empty() {
+            eprintln!(
+                "[reelbrief] The recording has only computer sound, no microphone: skipping transcription."
+            );
+        }
     }
     if let Some(voice_stream) = voice_stream {
         on_progress(ProcessingStage::Transcribing);
@@ -1140,6 +1255,176 @@ mod tests {
                 assert_eq!(fs::read_dir(&session).unwrap().count(), 0);
             }
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn audio_video(path: &Path, title: Option<&str>) {
+        let mut args = vec![
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-map", "0:v", "-map", "1:a",
+        ];
+        let meta = title.map(|t| format!("title={t}"));
+        if let Some(meta) = &meta {
+            args.extend(["-metadata:s:a:0", meta]);
+        }
+        args.extend(["-c:v", "mpeg4", "-c:a", "aac", path.to_str().unwrap()]);
+        assert!(ffmpeg_ok(&args));
+    }
+
+    fn stream_titles(titles: &[Option<&str>]) -> Vec<media::AudioStream> {
+        titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| media::AudioStream { index_in_audio: i, title: t.map(str::to_string) })
+            .collect()
+    }
+
+    #[test]
+    fn recovered_folder_video_trusts_only_an_exact_microphone_track() {
+        let base = env::temp_dir().join(format!("reelbrief-recovered-{}", unique_suffix()));
+        let marked = base.join("marked");
+        let plain = base.join("plain");
+        fs::create_dir_all(&marked).unwrap();
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(marked.join(RECOVERED_MARKER), b"").unwrap();
+
+        let in_marked = ProcessConfig::new(marked.join("v.mp4"), base.clone());
+        let in_plain = ProcessConfig::new(plain.join("v.mp4"), base.clone());
+        assert!(video_is_recovered(&in_marked));
+        assert!(!video_is_recovered(&in_plain));
+        // a separate microphone file keeps the normal rules, even beside a marker
+        let mut with_audio = in_marked.clone();
+        with_audio.separate_audio_path = Some(marked.join("Microphone.m4a"));
+        assert!(!video_is_recovered(&with_audio));
+
+        let generic = stream_titles(&[None]);
+        let mixed = stream_titles(&[Some("Mixed sound"), Some("Audio")]);
+        let titled = stream_titles(&[Some("Computer sound"), Some("Microphone")]);
+        assert_eq!(voice_stream_for(&generic, true), None);
+        assert_eq!(voice_stream_for(&mixed, true), None);
+        assert_eq!(voice_stream_for(&titled, true), Some(1));
+        // unmarked folder: unchanged behaviour (a lone untitled track is the voice)
+        assert_eq!(voice_stream_for(&generic, false), Some(0));
+        assert_eq!(voice_stream_for(&titled, false), Some(1));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn untitled_sound_in_a_recovered_folder_is_not_transcribed() {
+        let base = env::temp_dir().join(format!("reelbrief-recovered-run-{}", unique_suffix()));
+        let folder = base.join("ReelBrief Recovered").join("clip");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(RECOVERED_MARKER), b"").unwrap();
+        let video = folder.join("recording.mp4");
+        audio_video(&video, None);
+        let config = ProcessConfig::new(video, base.join("project"));
+        // no whisper is needed: the run must not try to transcribe
+        let result = process_session(&config).unwrap();
+        assert!(result.metadata.transcription_engine.is_none());
+        assert!(result.metadata.words.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn job_is_written_to_the_session_and_the_receipt() {
+        let base = env::temp_dir().join(format!("reelbrief-job-{}", unique_suffix()));
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let video = base.join("screen.mp4");
+        tiny_silent_video(&video);
+        let receipt = base.join("receipt.json");
+        let mut config = ProcessConfig::new(video.clone(), project.clone());
+        config.job = Some("0b6c1f52-aaaa-4bbb-8ccc-123456789abc".to_string());
+        let result = process_session_with_receipt(&config, Some(&receipt), |_| {}).unwrap();
+        assert_eq!(
+            fs::read_to_string(result.session_dir.join(JOB_FILE_NAME)).unwrap(),
+            "0b6c1f52-aaaa-4bbb-8ccc-123456789abc"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(json["version"], 2);
+        assert_eq!(json["job"], "0b6c1f52-aaaa-4bbb-8ccc-123456789abc");
+
+        // Bad ids are refused before anything is made
+        for bad in ["", "a b", "../x", "é", &"a".repeat(65)] {
+            let other_project = base.join("other");
+            let mut bad_config = ProcessConfig::new(video.clone(), other_project.clone());
+            bad_config.job = Some(bad.to_string());
+            let err = process_session(&bad_config).unwrap_err();
+            assert!(matches!(err, CoreError::Usage(_)), "{bad:?}: {err:?}");
+            assert!(!other_project.exists());
+        }
+        assert!(validate_job_id(&"a".repeat(64)).is_ok());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn receipt_never_replaces_the_recording_the_microphone_file_or_anything_else() {
+        let base = env::temp_dir().join(format!("reelbrief-noclobber-{}", unique_suffix()));
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let video = base.join("screen.mp4");
+        tiny_silent_video(&video);
+        let original = fs::read(&video).unwrap();
+        let mut config = ProcessConfig::new(video.clone(), project.clone());
+        config.keep_video = true;
+
+        // the receipt is the recording (also spelled another way): refused, before any work
+        for spelled in [video.clone(), base.join("sub").join("..").join("screen.mp4")] {
+            fs::create_dir_all(base.join("sub")).unwrap();
+            let err = process_session_with_receipt(&config, Some(&spelled), |_| {}).unwrap_err();
+            assert!(matches!(err, CoreError::Usage(_)), "{err:?}");
+            assert_eq!(fs::read(&video).unwrap(), original);
+            assert!(!project.join("feedback").exists(), "no work was started");
+        }
+        #[cfg(unix)]
+        {
+            let link = base.join("link.json");
+            std::os::unix::fs::symlink(&video, &link).unwrap();
+            let err = process_session_with_receipt(&config, Some(&link), |_| {}).unwrap_err();
+            assert!(matches!(err, CoreError::Usage(_)), "{err:?}");
+            assert_eq!(fs::read(&video).unwrap(), original);
+            assert!(!project.join("feedback").exists());
+        }
+
+        // the receipt is the separate microphone file
+        let mic = base.join("mic.wav");
+        fs::write(&mic, b"mic bytes").unwrap();
+        let mut with_mic = config.clone();
+        with_mic.separate_audio_path = Some(mic.clone());
+        let err = process_session_with_receipt(&with_mic, Some(&mic), |_| {}).unwrap_err();
+        assert!(matches!(err, CoreError::Usage(_)), "{err:?}");
+        assert_eq!(fs::read(&mic).unwrap(), b"mic bytes");
+
+        // some other file already there: untouched, refused before any work
+        let existing = base.join("receipt.json");
+        fs::write(&existing, b"keep me").unwrap();
+        let err = process_session_with_receipt(&config, Some(&existing), |_| {}).unwrap_err();
+        assert!(matches!(err, CoreError::Usage(_)), "{err:?}");
+        assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+        assert!(!project.join("feedback").exists());
+
+        // files named like staging names are never touched, and nothing is left behind
+        let legacy = base.join("fresh.json.tmp");
+        fs::write(&legacy, b"not yours").unwrap();
+        let fresh = base.join("fresh.json");
+        config.keep_video = false;
+        let result = process_session_with_receipt(&config, Some(&fresh), |_| {}).unwrap();
+        assert_eq!(fs::read(&legacy).unwrap(), b"not yours");
+        assert!(fresh.is_file());
+
+        // publishing over a file that appeared meanwhile fails and leaves it alone
+        let before: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let err = write_receipt(&fresh, &video, None, &result).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let mut after: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let mut before = before;
+        before.sort();
+        after.sort();
+        assert_eq!(before, after, "no staging file is left");
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&fresh).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        assert!(json.get("job").is_none());
         let _ = fs::remove_dir_all(&base);
     }
 }

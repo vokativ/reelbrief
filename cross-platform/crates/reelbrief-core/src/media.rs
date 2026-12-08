@@ -172,6 +172,16 @@ pub fn transcription_stream(streams: &[AudioStream]) -> Option<usize> {
         .map(|s| s.index_in_audio)
 }
 
+/// For a recovered recording (see `RECOVERED_MARKER` in lib.rs), whose tracks were never labelled by this
+/// app: only a track titled exactly `Microphone` is the person's voice. Anything else, untitled or
+/// otherwise titled, is not transcribed.
+pub fn strict_microphone_stream(streams: &[AudioStream]) -> Option<usize> {
+    streams
+        .iter()
+        .find(|s| s.title.as_deref() == Some("Microphone"))
+        .map(|s| s.index_in_audio)
+}
+
 /// Extracts audio stream `audio_stream` (see [`transcription_stream`]) as 16 kHz mono PCM WAV (what
 /// whisper.cpp expects).
 pub fn extract_audio_wav(
@@ -643,6 +653,31 @@ mod tests {
                 title: t.map(str::to_string),
             })
             .collect()
+    }
+
+    #[test]
+    fn recovered_recordings_only_trust_an_exact_microphone_title() {
+        assert_eq!(strict_microphone_stream(&streams(&[None])), None);
+        assert_eq!(
+            strict_microphone_stream(&streams(&[Some("Audio"), Some("Mixed sound")])),
+            None
+        );
+        assert_eq!(
+            strict_microphone_stream(&streams(&[Some("Default Input")])),
+            None
+        );
+        assert_eq!(
+            strict_microphone_stream(&streams(&[Some("MICROPHONE")])),
+            None
+        );
+        assert_eq!(
+            strict_microphone_stream(&streams(&[Some("Microphone 2")])),
+            None
+        );
+        assert_eq!(
+            strict_microphone_stream(&streams(&[Some("Computer sound"), Some("Microphone")])),
+            Some(1)
+        );
     }
 
     #[test]

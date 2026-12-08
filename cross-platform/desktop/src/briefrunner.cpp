@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QUuid>
 
 #ifndef Q_OS_WIN
 #include <csignal>
@@ -28,6 +29,8 @@ QStringList cliArguments(const Job &job)
         args << u"--events"_s << job.eventsFile;
     if (!job.receiptFile.isEmpty())
         args << u"--receipt"_s << job.receiptFile;
+    if (!job.jobId.isEmpty())
+        args << u"--job"_s << job.jobId;
     if (job.keepVideo)
         args << u"--keep-video"_s << u"--keep-copy"_s;
     return args;
@@ -81,6 +84,11 @@ QString cliPath(const QString &path)
     return QDir::cleanPath(p);
 }
 
+QString newJobId()
+{
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
 QStringList sessionFolders(const QString &projectDir)
 {
     return QDir(QDir(projectDir).filePath(u"feedback"_s))
@@ -120,8 +128,9 @@ bool sameFile(const QString &a, const QString &b)
 } // namespace
 
 namespace {
-// Both files hold the same bytes. Reads them in chunks, so a long recording is never in memory at once.
-bool sameContents(const QString &a, const QString &b)
+// Both files hold the same bytes. Reads them in chunks, so a long recording is never in memory at once. `stop`
+// (any thread) ends it at the next chunk, with "not the same".
+bool sameContents(const QString &a, const QString &b, const std::atomic_bool *stop)
 {
     QFile fa(a), fb(b);
     if (!fa.open(QIODevice::ReadOnly) || !fb.open(QIODevice::ReadOnly) || fa.size() != fb.size())
@@ -141,6 +150,8 @@ bool sameContents(const QString &a, const QString &b)
         return got;
     };
     for (;;) {
+        if (stop && stop->load(std::memory_order_relaxed))
+            return false;
         const qint64 na = fill(fa, bufA), nb = fill(fb, bufB);
         if (na < 0 || na != nb || QByteArrayView(bufA.constData(), na) != QByteArrayView(bufB.constData(), nb))
             return false;
@@ -150,6 +161,17 @@ bool sameContents(const QString &a, const QString &b)
 }
 
 constexpr qint64 kMaxReceiptBytes = 4 << 20; // a receipt is a few lines and the prompt
+
+// `<session>/.reelbrief-job` holds exactly the job id: no link, no newline, no other byte.
+bool sessionIsClaimedFor(const QString &session, const QString &jobId)
+{
+    const QFileInfo marker(session + u'/' + QLatin1StringView(kJobMarker));
+    const QByteArray want = jobId.toUtf8();
+    if (want.isEmpty() || marker.isSymLink() || !marker.isFile() || marker.size() != want.size())
+        return false;
+    QFile file(marker.filePath());
+    return file.open(QIODevice::ReadOnly) && file.readAll() == want;
+}
 } // namespace
 
 Verdict verifyReceipt(const ReceiptCheck &check)
@@ -160,7 +182,13 @@ Verdict verifyReceipt(const ReceiptCheck &check)
         return v;
     };
 
-    // The receipt itself: a regular file the CLI wrote, in version 1.
+    const auto stopped = [&check] { return check.stop && check.stop->load(std::memory_order_relaxed); };
+    if (stopped())
+        return reject(u"it was stopped"_s);
+    if (check.jobId.isEmpty())
+        return reject(u"no job id was given to the notes tool"_s);
+
+    // The receipt itself: a regular file the CLI wrote, in version 2.
     const QFileInfo receiptInfo(check.receiptFile);
     if (check.receiptFile.isEmpty() || !receiptInfo.isFile() || receiptInfo.isSymLink() || receiptInfo.size() <= 0
         || receiptInfo.size() > kMaxReceiptBytes)
@@ -174,9 +202,9 @@ Verdict verifyReceipt(const ReceiptCheck &check)
         return reject(u"the receipt is not JSON"_s);
     const QJsonObject obj = doc.object();
     const QJsonValue version = obj.value(u"version"_s);
-    if (!version.isDouble() || version.toInt(-1) != 1)
-        return reject(u"the receipt is not version 1"_s);
-    for (const QString &key : {u"input"_s, u"session"_s, u"report"_s, u"prompt"_s})
+    if (!version.isDouble() || version.toInt(-1) != 2)
+        return reject(u"the receipt is not version 2"_s);
+    for (const QString &key : {u"input"_s, u"session"_s, u"report"_s, u"prompt"_s, u"job"_s})
         if (!obj.value(key).isString())
             return reject(u"the receipt has no %1"_s.arg(key));
     const QJsonValue videoValue = obj.value(u"video"_s); // a path, or null; anything else names no video
@@ -187,6 +215,9 @@ Verdict verifyReceipt(const ReceiptCheck &check)
     r.report = cliPath(obj.value(u"report"_s).toString());
     r.video = videoValue.isString() ? cliPath(videoValue.toString()) : QString();
     r.prompt = obj.value(u"prompt"_s).toString().trimmed();
+    r.job = obj.value(u"job"_s).toString();
+    if (r.job != check.jobId)
+        return reject(u"the receipt is about another job"_s);
     if (r.prompt.isEmpty())
         return reject(u"the receipt has no prompt"_s);
 
@@ -202,6 +233,10 @@ Verdict verifyReceipt(const ReceiptCheck &check)
         return reject(u"the receipt's report is not the FEEDBACK.md of its session"_s);
     if (!reportIsFromThisJob(check.projectDir, r.report, check.sessionsBefore, check.jobStart))
         return reject(u"the report is not a new session's FEEDBACK.md"_s);
+    // The session folder itself says which run claimed it: a receipt can name its own job and still point at the
+    // folder another run made.
+    if (!sessionIsClaimedFor(r.session, check.jobId))
+        return reject(u"the session folder was not made for this job"_s);
     QFile report(r.report);
     if (QFileInfo(r.report).size() <= 0 || !report.open(QIODevice::ReadOnly) || report.read(1).isEmpty())
         return reject(u"the report is empty or cannot be read"_s);
@@ -224,8 +259,8 @@ Verdict verifyReceipt(const ReceiptCheck &check)
     const QFileInfo original(check.source);
     if (!original.isFile() || sameFile(r.video, check.source))
         return reject(u"the kept video is the recording itself"_s);
-    if (kept.size() != original.size() || !sameContents(r.video, check.source))
-        return reject(u"the kept video differs from the recording"_s);
+    if (kept.size() != original.size() || !sameContents(r.video, check.source, check.stop))
+        return reject(stopped() ? u"it was stopped"_s : u"the kept video differs from the recording"_s);
     v.video = true;
     v.complete = true;
     return v;
