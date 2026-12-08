@@ -12,18 +12,10 @@ No typing. No manual screenshots. No uploads. No API fees.
 
 ## How It Works
 
-1. **Talk.** Press **`⌘⇧9`** and talk through what you see.
-2. **Flag.** Something's wrong? Press **`⌘⇧8`**, or just say "flag this".
-3. **Stop.** Press **`⌘⇧9`** again. On macOS 26+ your notes are ready about a second later.
-4. **Paste.** Check the notes, then click **Save & Copy AI Prompt**.
-
-On Linux and Windows the shortcuts use **`Ctrl ⇧`** instead of **`⌘⇧`**.
-
-| Platform | Status |
-| :--- | :--- |
-| **macOS** | Native app. Where ReelBrief started, and the most complete version. |
-| **Linux** | Desktop app on the shared engine. Records and makes briefs. |
-| **Windows** | Same app as Linux, built in CI. Testing on real machines is next. |
+1. **Talk.** Press **`⌘⇧9`** (**`Ctrl ⇧9`**) and talk through what you see
+2. **Flag.** Something's wrong? Press **`⌘⇧8`** (**`Ctrl ⇧8`**), or just say "flag this"
+3. **Stop.** Press **`⌘⇧9`** (**`Ctrl ⇧9`**) again. On macOS 26+ your notes are ready about a second later
+4. **Paste.** Check the notes, then click **Save & Copy AI Prompt**
 
 ---
 
@@ -99,7 +91,7 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 
 ## Install
 
-Ready-to-install releases are on the way:
+Ready-to-install releases *are on the way*:
 
 - **macOS**: a signed, notarized app in [Releases](https://github.com/vokativ/reelbrief/releases).
 - **Windows**: the Microsoft Store.
