@@ -8,8 +8,9 @@ import XCTest
 /// Exercises the AVFoundation pipeline (no ffmpeg) on a generated H.264 video.
 final class MediaTests: XCTestCase {
 
-    /// Writes a 4 s, 10 fps, 640x360 video: gray, a dark box appears at 2.0 s.
-    private func makeVideo(at url: URL) async throws {
+    /// Writes a 10 fps, 640x360 video (4 s unless `seconds` says otherwise): gray, a dark box appears at 2.0 s.
+    /// With `withAudio` it also has one 1 s AAC audio track.
+    private func makeVideo(at url: URL, seconds: Int = 4, withAudio: Bool = false) async throws {
         let width = 640, height = 360, fps: Int32 = 10
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -24,10 +25,28 @@ final class MediaTests: XCTestCase {
             kCVPixelBufferHeightKey as String: height
         ])
         writer.add(input)
+        var audioInput: AVAssetWriterInput?
+        if withAudio {
+            let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44_100.0,
+                AVNumberOfChannelsKey: 1
+            ])
+            audio.expectsMediaDataInRealTime = false
+            writer.add(audio)
+            audioInput = audio
+        }
         XCTAssertTrue(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
 
-        for i in 0..<(4 * Int(fps)) {
+        for i in 0..<(seconds * Int(fps)) {
+            // One tenth of a second of sound per frame (the first second), so neither input waits for the other
+            if let audioInput, i < 10 {
+                while !audioInput.isReadyForMoreMediaData {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                XCTAssertTrue(audioInput.append(try makeToneBuffer(frequency: 440, sampleRate: 44_100, firstFrame: i * 4_410, frames: 4_410)))
+            }
             while !input.isReadyForMoreMediaData {
                 try await Task.sleep(for: .milliseconds(5))
             }
@@ -53,6 +72,7 @@ final class MediaTests: XCTestCase {
             adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
         }
         input.markAsFinished()
+        audioInput?.markAsFinished()
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed, writer.error?.localizedDescription ?? "")
     }
@@ -519,6 +539,7 @@ final class MediaTests: XCTestCase {
         /// Moves and replaces of these files "succeed" but the moved file is gone afterwards.
         var vanishing: Set<String> = []
         var cannotCreateFolders = false
+        var cannotMark = false
 
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
         func createDirectory(_ url: URL) throws {
@@ -531,6 +552,10 @@ final class MediaTests: XCTestCase {
             if vanishing.contains(name) { try FileManager.default.removeItem(at: from); return }
             try FileManager.default.moveItem(at: from, to: to)
             if movedButThrew.contains(name) { throw CocoaError(.fileWriteUnknown) }
+        }
+        func createEmptyFile(_ url: URL) throws {
+            if cannotMark { throw CocoaError(.fileWriteNoPermission) }
+            guard FileManager.default.createFile(atPath: url.path, contents: Data()) else { throw CocoaError(.fileWriteUnknown) }
         }
         func replace(_ original: URL, with finished: URL) throws {
             let name = finished.lastPathComponent
@@ -707,6 +732,102 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(published, original)
         XCTAssertEqual(try Data(contentsOf: original), Data([2]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: finished.path))
+    }
+
+    func testRecoveryMarksItsFolderBeforeMovingAnythingAndFailsClosedWithoutIt() throws {
+        let f = try makeRecoveryFiles()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let kept = RecordingRecovery.preserve(video: f.video, audioFiles: [(.microphone, f.mic)], in: f.root)
+        let keptVideo = try XCTUnwrap(kept.video)
+        XCTAssertTrue(RecordingRecovery.isRecoveredFolder(of: keptVideo))
+        XCTAssertEqual(try Data(contentsOf: keptVideo.deletingLastPathComponent().appendingPathComponent(".reelbrief-recovered")), Data())
+        XCTAssertFalse(RecordingRecovery.isRecoveredFolder(of: f.mic), "an ordinary folder is not marked")
+
+        // A folder that cannot be marked is unusable: nothing is moved into it
+        let g = try makeRecoveryFiles()
+        defer { try? FileManager.default.removeItem(at: g.dir) }
+        var noMarker = FaultyDisk()
+        noMarker.cannotMark = true
+        let left = RecordingRecovery.preserve(video: g.video, audioFiles: [(.microphone, g.mic)], in: g.root, files: noMarker)
+        XCTAssertEqual(left.video, g.video)
+        XCTAssertEqual(left.audio, [g.mic])
+        XCTAssertEqual(left.leftBehind, [g.mic])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: g.video.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: g.mic.path))
+    }
+
+    func testPublishingNeverReplacesTheOriginalWithAShortenedVideo() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-verify-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = dir.appendingPathComponent("rec.mp4")
+        try await makeVideo(at: original)   // 4 s
+        let originalBytes = try Data(contentsOf: original)
+
+        // Right audio and title, but the video is cut to 1 s: refused, the original is untouched
+        let shortened = dir.appendingPathComponent("short.mp4")
+        try await makeVideo(at: shortened, seconds: 1, withAudio: true)
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.microphone], in: shortened)
+        do {
+            _ = try await RecordingPublisher.publishVerified(shortened, replacing: original, audioTitles: [AudioTrackNames.microphone])
+            XCTFail("a shortened video must not be published")
+        } catch {
+            // expected
+        }
+        XCTAssertEqual(try Data(contentsOf: original), originalBytes)
+
+        // Right video, wrong title: refused as well
+        let misnamed = dir.appendingPathComponent("misnamed.mp4")
+        try await makeVideo(at: misnamed, withAudio: true)
+        do {
+            _ = try await RecordingPublisher.publishVerified(misnamed, replacing: original, audioTitles: [AudioTrackNames.microphone])
+            XCTFail("unnamed sound must not be published")
+        } catch {
+            // expected
+        }
+        XCTAssertEqual(try Data(contentsOf: original), originalBytes)
+
+        // A full-length, correctly named candidate takes the original's place
+        let good = dir.appendingPathComponent("good.mp4")
+        try await makeVideo(at: good, withAudio: true)
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.microphone], in: good)
+        let goodBytes = try Data(contentsOf: good)
+        let published = try await RecordingPublisher.publishVerified(good, replacing: original, audioTitles: [AudioTrackNames.microphone])
+        XCTAssertEqual(published, original)
+        XCTAssertEqual(try Data(contentsOf: original), goodBytes)
+    }
+
+    func testRecoveredFolderOnlyTranscribesATrackTitledMicrophone() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-marked-\(UUID().uuidString)")
+        let marked = dir.appendingPathComponent("marked")
+        let plain = dir.appendingPathComponent("plain")
+        for folder in [marked, plain] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertTrue(FileManager.default.createFile(atPath: marked.appendingPathComponent(RecordingRecovery.markerName).path, contents: Data()))
+
+        // One track with a generic name, as ScreenCaptureKit writes it
+        let inMarked = marked.appendingPathComponent("raw.mp4")
+        let inPlain = plain.appendingPathComponent("raw.mp4")
+        try await makeAudioTracksFile(at: inMarked, frequencies: [440])
+        try FileManager.default.copyItem(at: inMarked, to: inPlain)
+
+        let markedSource = RecordingRecovery.speechSource(forInput: inMarked)
+        let plainSource = RecordingRecovery.speechSource(forInput: inPlain)
+        let markedGeneric = await MediaReader.speechAudio(in: inMarked, source: markedSource)
+        let plainGeneric = await MediaReader.speechAudio(in: inPlain, source: plainSource)
+        XCTAssertEqual(markedGeneric, .noMicrophone)
+        XCTAssertEqual(plainGeneric, .available, "outside a recovered folder the legacy rule applies")
+        do {
+            try await MediaReader.extractAudioWAV(from: inMarked, to: marked.appendingPathComponent("a.wav"), source: markedSource)
+            XCTFail("a generic track in a recovered folder must not be transcribed")
+        } catch {
+            // expected
+        }
+
+        // A track titled Microphone is still the voice there
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.microphone], in: inMarked)
+        let markedTitled = await MediaReader.speechAudio(in: inMarked, source: markedSource)
+        XCTAssertEqual(markedTitled, .available)
     }
 
     // MARK: - Recovery of a video the recorder may still be writing

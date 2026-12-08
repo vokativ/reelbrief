@@ -493,44 +493,21 @@ private enum AudioTrackMuxer {
         }
         try await MuxJob(writer: writer, lanes: lanes).run()
 
-        if !tracks.isEmpty {
+        // Only a candidate checked in full (one video track, not shorter than the source, the expected audio tracks)
+        // may take the original's place; a failure here leaves the original untouched
+        let titles = tracks.map(\.title)
+        if !titles.isEmpty {
             // A recording whose tracks cannot be told apart in the file is not a finished recording: other
             // readers would have to guess which track is the voice
-            let titles = tracks.map(\.title)
             do {
                 try AudioTrackNames.setAudioHandlerNames(titles, in: combinedURL)
             } catch {
                 throw ScreenRecorderError.recordingFailed("The sound tracks could not be named: \(error.localizedDescription)")
             }
-            guard AudioTrackNames.audioHandlerNames(in: combinedURL) == titles else {
-                throw ScreenRecorderError.recordingFailed("The sound tracks could not be named")
-            }
         }
-        let finished = try RecordingPublisher.publish(combinedURL, replacing: videoURL)
+        let finished = try await RecordingPublisher.publishVerified(combinedURL, replacing: videoURL, audioTitles: titles)
         keepCombined = finished == combinedURL
-        // Whatever is at the returned place must be the file that was built, never the old one passed off as it
-        let audioTracks = try await AVURLAsset(url: finished).loadTracks(withMediaType: .audio)
-        guard audioTracks.count == tracks.count,
-              tracks.isEmpty || AudioTrackNames.audioHandlerNames(in: finished) == tracks.map(\.title) else {
-            throw ScreenRecorderError.recordingFailed("The finished file could not be put in place")
-        }
         return finished
-    }
-
-    /// Checks the new file before it takes the place of the original.
-    private static func verify(_ combinedURL: URL, against sourceURL: URL, audioTrackCount: Int) async throws {
-        let sourceVideo = try await AVURLAsset(url: sourceURL).loadTracks(withMediaType: .video).first
-        let sourceSeconds = try await sourceVideo?.load(.timeRange).duration.seconds ?? 0
-        let combined = AVURLAsset(url: combinedURL)
-        let video = try await combined.loadTracks(withMediaType: .video)
-        let audio = try await combined.loadTracks(withMediaType: .audio)
-        guard video.count == 1, audio.count == audioTrackCount, let outputVideo = video.first else {
-            throw ScreenRecorderError.recordingFailed("The finished file does not have the expected tracks")
-        }
-        let seconds = try await outputVideo.load(.timeRange).duration.seconds
-        guard seconds.isFinite, seconds > 0, seconds >= sourceSeconds * 0.98 - 0.1 else {
-            throw ScreenRecorderError.recordingFailed("The finished file is shorter than the recording")
-        }
     }
 
     private static func makeLane(source: URL, mediaType: AVMediaType, offset: CMTime, writer: AVAssetWriter) async throws -> MuxLane {
@@ -961,7 +938,8 @@ final class ScreenRecorder {
         }
         do {
             let videoURL = try await AudioTrackMuxer.replaceAudio(in: outputURL, with: finished.tracks)
-            // The new file may sit beside the original if it could not take its place; the original is not needed then
+            // The verified new file may sit beside the original if it could not take its place; only then is the
+            // original not needed (it is never removed when the replacement failed or was not verified)
             if videoURL != outputURL { try? FileManager.default.removeItem(at: outputURL) }
             return RecordingStopResult(videoURL: videoURL, audio: audio)
         } catch {

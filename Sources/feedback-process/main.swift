@@ -266,7 +266,14 @@ do {
     // else the first track that is not computer sound (the app itself never guesses). A track marked
     // "Computer sound" or "Mixed sound" is never the voice: the raw video of a recording that could not be
     // finished holds microphone and computer sound mixed in one track, and is marked so.
-    config.speechTracks = .importedFile
+    // A video in a "ReelBrief Recovered" folder is the raw file of a recording that could not be finished: its one
+    // track may hold computer sound, so only a track titled exactly "Microphone" may be transcribed (the separate
+    // `Microphone.m4a` is passed with --audio, and keeps the normal rules).
+    config.speechTracks = RecordingRecovery.speechSource(forInput: videoURL)
+    if separateAudioURL == nil, RecordingRecovery.isRecoveredFolder(of: videoURL),
+       await MediaReader.speechAudio(in: videoURL, source: config.speechTracks) != .available {
+        print("This recovered video's sound is not used for speech. To use your voice, pass the recovered Microphone.m4a with --audio.")
+    }
 
     let processor = SessionProcessor()
     let result = try await processor.process(config: config) { stage in

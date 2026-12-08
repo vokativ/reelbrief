@@ -536,6 +536,16 @@ public protocol RecordingFileOperations: Sendable {
     /// Puts `finished` in the place of `original` in one atomic step (both are in the same folder): at every moment
     /// `original` is either the old file or the finished one, never missing. Throws and changes nothing when it cannot.
     func replace(_ original: URL, with finished: URL) throws
+    /// Creates an empty file at `url` (fails if it cannot).
+    func createEmptyFile(_ url: URL) throws
+}
+
+public extension RecordingFileOperations {
+    func createEmptyFile(_ url: URL) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: Data()) else {
+            throw FeedbackError.mediaFailed("Could not create \(url.lastPathComponent)")
+        }
+    }
 }
 
 /// The real disk.
@@ -614,6 +624,21 @@ public enum RecordingRecovery {
         return movies.appendingPathComponent("ReelBrief Recovered", isDirectory: true)
     }
 
+    /// An empty file in every folder recovery creates, written before anything is moved in. A video in a folder with
+    /// it is a recovered raw recording: its sound is never guessed to be speech (see `speechSource(forInput:)`).
+    public static let markerName = ".reelbrief-recovered"
+
+    /// Whether `video` sits in a folder that recovery created.
+    public static func isRecoveredFolder(of video: URL) -> Bool {
+        FileManager.default.fileExists(atPath: video.deletingLastPathComponent().appendingPathComponent(markerName).path)
+    }
+
+    /// How the command line finds the voice in `video`: only a track titled `Microphone` inside a recovered folder
+    /// (its one mixed track may hold computer sound), the normal import rule anywhere else.
+    public static func speechSource(forInput video: URL) -> SpeechTrackSource {
+        isRecoveredFolder(of: video) ? .labeledMicrophone : .importedFile
+    }
+
     /// Moves `video` and the finished audio files into their own new folder under `root` (audio files are named
     /// after their lane, e.g. `Microphone.m4a`). Whatever cannot be moved stays where it is. Nothing is ever deleted,
     /// and only files that exist are reported: a move that failed is judged by where the file really is afterwards.
@@ -645,6 +670,13 @@ public enum RecordingRecovery {
         }
         do {
             try files.createDirectory(folder)
+        } catch {
+            let urls = presentAudio.map { $0.url }
+            return RecoveredRecording(video: presentVideo, audio: urls, leftBehind: urls, videoMayStillBeWritten: stillWritten)
+        }
+        // Without the marker the folder is unusable: a recovered video must never look like an ordinary import
+        do {
+            try files.createEmptyFile(folder.appendingPathComponent(markerName))
         } catch {
             let urls = presentAudio.map { $0.url }
             return RecoveredRecording(video: presentVideo, audio: urls, leftBehind: urls, videoMayStillBeWritten: stillWritten)
@@ -695,6 +727,59 @@ public enum RecordingPublisher {
         if files.exists(finished) { return finished }
         if files.exists(original) { return original }
         throw FeedbackError.mediaFailed("The finished recording is missing")
+    }
+
+    /// `publish`, but only a candidate that was checked in full (`RecordingVerifier`) is ever put in place: one video
+    /// track not shorter than `original`'s, the audio tracks titled `audioTitles` in order. Throws before touching
+    /// `original` when the candidate fails; afterwards the file at the returned place is checked again.
+    public static func publishVerified(
+        _ candidate: URL,
+        replacing original: URL,
+        audioTitles: [String],
+        files: any RecordingFileOperations = DiskFileOperations()
+    ) async throws -> URL {
+        let seconds = try await RecordingVerifier.verify(candidate, against: original, audioTitles: audioTitles)
+        let finished = try publish(candidate, replacing: original, files: files)
+        let after = try await RecordingVerifier.inspect(finished, audioTitles: audioTitles)
+        guard after >= seconds * 0.99 - 0.05 else {
+            throw FeedbackError.mediaFailed("The finished file could not be put in place")
+        }
+        return finished
+    }
+}
+
+/// Checks a rebuilt recording before it may replace the one it was built from.
+public enum RecordingVerifier {
+    /// One video track, exactly the audio tracks titled `audioTitles` in order, and a length. Returns the video's seconds.
+    public static func inspect(_ url: URL, audioTitles: [String]) async throws -> Double {
+        let asset = AVURLAsset(url: url)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        guard video.count == 1, audio.count == audioTitles.count, let track = video.first else {
+            throw FeedbackError.mediaFailed("The finished file does not have the expected tracks")
+        }
+        if !audioTitles.isEmpty {
+            guard AudioTrackNames.audioHandlerNames(in: url) == audioTitles else {
+                throw FeedbackError.mediaFailed("The finished file's sound tracks are not named as expected")
+            }
+        }
+        let seconds = try await track.load(.timeRange).duration.seconds
+        guard seconds.isFinite, seconds > 0 else {
+            throw FeedbackError.mediaFailed("The finished file has no video length")
+        }
+        return seconds
+    }
+
+    /// `inspect`, and the video is not shorter than `source`'s (within the tolerance of a rebuilt file).
+    @discardableResult
+    public static func verify(_ candidate: URL, against source: URL, audioTitles: [String]) async throws -> Double {
+        let sourceVideo = try await AVURLAsset(url: source).loadTracks(withMediaType: .video).first
+        let sourceSeconds = try await sourceVideo?.load(.timeRange).duration.seconds ?? 0
+        let seconds = try await inspect(candidate, audioTitles: audioTitles)
+        guard seconds >= sourceSeconds * 0.98 - 0.1 else {
+            throw FeedbackError.mediaFailed("The finished file is shorter than the recording")
+        }
+        return seconds
     }
 }
 
