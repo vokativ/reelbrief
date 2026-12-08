@@ -6,15 +6,21 @@ on:
     # "Run workflow"), so a push to a PR branch runs CI once, not twice. Packaging still only on tags.
     branches: ["main"]
     tags: ["v*"]
+    # Docs-only changes start nothing. GitHub refuses `paths` and `paths-ignore` on one event, so these are
+    # negations; they come last because the last matching pattern wins.
     paths:
       - "cross-platform/**"
       - "!cross-platform/desktop/**"
       - ".github/workflows/cross-platform.yml"
+      - "!**/*.md"
+      - "!docs/**"
   pull_request:
     paths:
       - "cross-platform/**"
       - "!cross-platform/desktop/**"
       - ".github/workflows/cross-platform.yml"
+      - "!**/*.md"
+      - "!docs/**"
   workflow_dispatch:
 
 # A newer push to the same branch or PR cancels the older run; release tags always finish

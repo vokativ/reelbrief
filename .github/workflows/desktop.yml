@@ -9,13 +9,21 @@ on:
   push:
     # main only: other branches are tested by their pull request (or "Run workflow"), so CI runs once per push
     branches: ["main"]
+    # Docs-only changes start nothing (README, docs/, the screenshots in desktop/docs/). GitHub refuses `paths`
+    # and `paths-ignore` on one event, so these are negations; they come last because the last match wins.
     paths:
       - "cross-platform/desktop/**"
       - ".github/workflows/desktop.yml"
+      - "!**/*.md"
+      - "!docs/**"
+      - "!cross-platform/desktop/docs/**"
   pull_request:
     paths:
       - "cross-platform/desktop/**"
       - ".github/workflows/desktop.yml"
+      - "!**/*.md"
+      - "!docs/**"
+      - "!cross-platform/desktop/docs/**"
   workflow_dispatch:
 
 concurrency:
