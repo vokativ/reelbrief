@@ -106,16 +106,9 @@ final class MenuBarController: NSObject {
                 Task.detached { _ = await live.finish(durationSec: 0) }   // stop listening
             }
             self.state = .idle
-            if let recovered = (error as? ScreenRecorderError)?.recoveredRecording {
+            if let failure = error as? ScreenRecorderError, let recovered = failure.recoveredRecording {
                 // The recording stopped by itself; whatever survived is kept (never processed) and shown
-                let kept = recovered.locations
-                self.lastSummary = kept.isEmpty ? "Recording lost" : "Recording kept, not finished"
-                SoundPlayer.shared.play(.problem)
-                self.notifications.notify(
-                    title: kept.isEmpty ? "Recording Not Saved" : "Recording Saved, Not Finished",
-                    body: error.localizedDescription
-                )
-                if !kept.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(kept) }
+                self.reportUnfinishedRecording(failure, recovered: recovered)
                 return
             }
             self.lastSummary = "Stopped: \(error.localizedDescription)"
@@ -615,6 +608,8 @@ final class MenuBarController: NSObject {
     }
 
     private func beginRecording(mode: RecordingMode, source: CaptureSource, wholeScreenThisTime: Bool = false) {
+        // Starting takes a moment: until it is done no second recording can be started from the menu or the shortcut
+        state = .processing(status: "Starting...")
         activeRecordingMode = mode
         activeRecordingStartedAt = Date()   // refined when the first frame is written
         activeCaptureSource = source
@@ -744,6 +739,8 @@ final class MenuBarController: NSObject {
     }
 
     private func stopRecordingAndProcess() {
+        // Only a recording can be stopped: not one that is still starting, and not one that is already being finished
+        guard case .recording = state else { return }
         SoundPlayer.shared.play(.recStop)
         stopTimer()
         recordingHUD.hide()
@@ -794,16 +791,9 @@ final class MenuBarController: NSObject {
                 // The screen was recorded but the finished file couldn't be put together; whatever survived is kept
                 // (never processed, never deleted) and shown: the video and its separate sound files
                 if let live { Task.detached { _ = await live.finish(durationSec: 0) } }
-                let kept = error.recoveredRecording?.locations ?? []
                 self.state = .idle
-                self.lastSummary = kept.isEmpty ? "Recording lost" : "Recording kept, not finished"
-                SoundPlayer.shared.play(.problem)
-                self.notifications.notify(
-                    title: kept.isEmpty ? "Recording Not Saved" : "Recording Saved, Not Finished",
-                    body: error.localizedDescription
-                )
-                if !kept.isEmpty {
-                    NSWorkspace.shared.activateFileViewerSelecting(kept)
+                if let recovered = error.recoveredRecording {
+                    self.reportUnfinishedRecording(error, recovered: recovered)
                 }
                 return
             } catch {
@@ -830,14 +820,18 @@ final class MenuBarController: NSObject {
                     // write the words from the microphone track after recording instead
                     self.state = .processing(status: "Writing subtitles...")
                     let audioSource = separateAudioURL ?? videoURL
-                    if await MediaReader.hasSpeechAudio(audioSource, source: subtitleSource) {
+                    switch await MediaReader.speechAudio(in: audioSource, source: subtitleSource) {
+                    case .available:
                         do {
                             subtitleWords = try await self.transcribeMicrophoneForSubtitles(audioURL: audioSource, source: subtitleSource, language: self.settings.speechLanguage)
                         } catch {
                             subtitleOutcome = .failed(error.localizedDescription)
                         }
-                    } else {
+                    case .noMicrophone:
                         subtitleOutcome = .noMicrophone(requested: microphoneRequested)
+                    case .unreadable(let reason):
+                        // Not the same as "no microphone": the recording itself could not be read
+                        subtitleOutcome = .failed("the recording could not be read (\(reason))")
                     }
                 }
                 let saved = self.saveVideoOnly(
@@ -1016,6 +1010,16 @@ final class MenuBarController: NSObject {
             workingDir: workDir
         )
         return output.words
+    }
+
+    /// A recording that could not be finished. What survived is kept (never processed) and shown, in plain words.
+    /// Only a video that plays is called "saved"; partial data and sound alone are named as what they are.
+    private func reportUnfinishedRecording(_ error: ScreenRecorderError, recovered: RecoveredRecording) {
+        let kept = recovered.locations
+        lastSummary = recovered.summary
+        SoundPlayer.shared.play(.problem)
+        notifications.notify(title: recovered.notificationTitle, body: error.localizedDescription)
+        if !kept.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(kept) }
     }
 
     /// What became of the subtitles of a Video Only recording, in words for the user.

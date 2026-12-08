@@ -25,6 +25,8 @@ struct RecordingStartInfo: Sendable {
 
 enum ScreenRecorderError: LocalizedError {
     case alreadyRecording
+    /// The recording that failed by itself is still being kept; a new one can start when that is done.
+    case stillSavingPrevious
     case notRecording
     case noDisplayAvailable
     /// The app chosen under "Only this app" is not open (or has no window to capture). Nothing was started:
@@ -47,6 +49,8 @@ enum ScreenRecorderError: LocalizedError {
         switch self {
         case .alreadyRecording:
             return "A recording is already in progress."
+        case .stillSavingPrevious:
+            return "ReelBrief is still saving the last recording. Try again in a moment."
         case .notRecording:
             return "No active recording to stop."
         case .noDisplayAvailable:
@@ -58,7 +62,14 @@ enum ScreenRecorderError: LocalizedError {
         case .finishingFailed(let reason, let recovered):
             var text = "ReelBrief couldn't finish your recording (\(reason))."
             if let video = recovered.video {
-                text += " Your video is saved at \(video.path)."
+                if recovered.videoMayStillBeWritten {
+                    text += " The screen recorder may still be saving the video, so ReelBrief left it at \(video.path)."
+                    text += recovered.videoPlayable ? " It plays so far." : " It may be incomplete and might not play."
+                } else if recovered.videoPlayable {
+                    text += " Your video is saved at \(video.path)."
+                } else {
+                    text += " Your video is at \(video.path), but it may be incomplete and might not play."
+                }
             } else if recovered.audio.isEmpty {
                 text += " Nothing could be kept."
             }
@@ -122,79 +133,102 @@ private func finishWriting(_ writer: AVAssetWriter, timeout: TimeInterval) async
     return writer.status == .completed
 }
 
+/// Listens to one capture's recording output and stream. Every callback carries that capture's identity.
 private final class RecordingDelegate: NSObject, SCRecordingOutputDelegate, SCStreamDelegate, @unchecked Sendable {
+    let captureID: CaptureID
     private let lock = NSLock()
+    /// ScreenCaptureKit said the video file is complete.
     private var finished = false
-    private var failureError: (any Error)?
-    private var finishContinuation: CheckedContinuation<Void, any Error>?
+    /// ScreenCaptureKit said the video file failed: it is not writing it any more.
+    private var outputFailure: (any Error)?
+    /// The stream stopped with an error. The video file may still be being finished.
+    private var streamFailure: (any Error)?
+    private var failureCallback: (@Sendable (CaptureID, any Error) -> Void)?
+    private var startCallback: (@Sendable (CaptureID, Date) -> Void)?
 
-    var onUnexpectedFailure: (@Sendable (any Error) -> Void)?
-    var onDidStartRecording: (@Sendable (Date) -> Void)?
+    init(captureID: CaptureID) {
+        self.captureID = captureID
+    }
 
-    /// Waits until ScreenCaptureKit has finished the video file; fails after `timeout` seconds.
+    func setCallbacks(
+        onUnexpectedFailure: @escaping @Sendable (CaptureID, any Error) -> Void,
+        onDidStartRecording: @escaping @Sendable (CaptureID, Date) -> Void
+    ) {
+        lock.lock()
+        failureCallback = onUnexpectedFailure
+        startCallback = onDidStartRecording
+        lock.unlock()
+    }
+
+    /// The failure reported so far, if any.
+    var failure: (any Error)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return outputFailure ?? streamFailure
+    }
+
+    /// ScreenCaptureKit is done with the video file: it finished it or gave up on it.
+    private var isSettled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished || outputFailure != nil
+    }
+
+    /// Waits until ScreenCaptureKit has finished the video file; fails on an error and after `timeout` seconds.
     func waitForFinish(timeout: TimeInterval) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
             lock.lock()
-            if let error = failureError {
-                lock.unlock()
-                continuation.resume(throwing: error)
-                return
-            }
-            if finished {
-                lock.unlock()
-                continuation.resume(returning: ())
-                return
-            }
-            finishContinuation = continuation
+            let error = outputFailure ?? streamFailure
+            let done = finished
             lock.unlock()
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [self] in
-                lock.lock()
-                let pending = finishContinuation
-                finishContinuation = nil
-                lock.unlock()
-                pending?.resume(throwing: ScreenRecorderError.recordingFailed("The screen recorder did not finish saving the video in time."))
+            if let error { throw error }
+            if done { return }
+            guard Date() < deadline else {
+                throw ScreenRecorderError.recordingFailed("The screen recorder did not finish saving the video in time.")
             }
+            try await Task.sleep(for: .milliseconds(50))
         }
+    }
+
+    /// Gives ScreenCaptureKit up to `timeout` seconds to finish or give up on the video file.
+    /// `false` means it did neither: it may still be writing, and the file must not be moved.
+    func waitUntilSettled(timeout: TimeInterval, pollEvery interval: Duration = .milliseconds(50)) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isSettled {
+            guard Date() < deadline, (try? await Task.sleep(for: interval)) != nil else { return isSettled }
+        }
+        return true
     }
 
     func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
         let now = Date()
         lock.lock()
-        let callback = onDidStartRecording
+        let callback = startCallback
         lock.unlock()
-        callback?(now)
+        callback?(captureID, now)
     }
 
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
         lock.lock()
         finished = true
-        let cont = finishContinuation
-        finishContinuation = nil
         lock.unlock()
-        cont?.resume(returning: ())
     }
 
     func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: any Error) {
-        handleFailure(error)
+        lock.lock()
+        outputFailure = error
+        let callback = failureCallback
+        lock.unlock()
+        callback?(captureID, error)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        handleFailure(error)
-    }
-
-    private func handleFailure(_ error: any Error) {
         lock.lock()
-        failureError = error
-        let cont = finishContinuation
-        finishContinuation = nil
-        let callback = onUnexpectedFailure
+        streamFailure = error
+        let callback = failureCallback
         lock.unlock()
-
-        if let cont {
-            cont.resume(throwing: error)
-        } else {
-            callback?(error)
-        }
+        callback?(captureID, error)
     }
 }
 
@@ -405,6 +439,10 @@ private final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable
     /// Whether microphone or computer sound is being recorded (and so needs its own track).
     var recordsAudio: Bool { microphone != nil || computerSound != nil }
 
+    /// Whether the screen recorder's own file holds computer sound: its one audio track is then a mix of it and the
+    /// microphone, which must never be taken for the voice.
+    var rawVideoHasMixedSound: Bool { computerSound != nil }
+
     private var keptFiles: Set<URL> = []
 
     /// Files that `removeTemporaryFiles` must leave alone (a recording that could not be finished keeps them).
@@ -464,9 +502,14 @@ private enum AudioTrackMuxer {
                 throw ScreenRecorderError.recordingFailed("The sound tracks could not be named")
             }
         }
-        try await verify(combinedURL, against: videoURL, audioTrackCount: tracks.count)
         let finished = try RecordingPublisher.publish(combinedURL, replacing: videoURL)
         keepCombined = finished == combinedURL
+        // Whatever is at the returned place must be the file that was built, never the old one passed off as it
+        let audioTracks = try await AVURLAsset(url: finished).loadTracks(withMediaType: .audio)
+        guard audioTracks.count == tracks.count,
+              tracks.isEmpty || AudioTrackNames.audioHandlerNames(in: finished) == tracks.map(\.title) else {
+            throw ScreenRecorderError.recordingFailed("The finished file could not be put in place")
+        }
         return finished
     }
 
@@ -640,24 +683,38 @@ private final class MuxJob: @unchecked Sendable {
     }
 }
 
+/// Everything that belongs to one capture. Dropped when that capture is over.
+private struct ActiveCapture {
+    let id: CaptureID
+    let stream: SCStream
+    let output: CaptureOutput
+    let recordingOutput: SCRecordingOutput
+    let delegate: RecordingDelegate
+    let outputURL: URL
+}
+
 @MainActor
 final class ScreenRecorder {
-    private var stream: SCStream?
-    private var captureOutput: CaptureOutput?
+    /// Which capture is current. Callbacks and waits of any other capture are ignored; a new one cannot begin
+    /// until the current one is completely over (including the time its recovery takes).
+    private var lifecycle = CaptureLifecycle()
+    private var capture: ActiveCapture?
     private let liveQueue = DispatchQueue(label: "com.reelbrief.live-analysis", qos: .userInitiated)
     private let audioQueue = DispatchQueue(label: "com.reelbrief.audio-tracks", qos: .userInitiated)
-    private var recordingOutput: SCRecordingOutput?
-    private var delegate: RecordingDelegate?
-    private var currentOutputURL: URL?
-    /// Set while `stopRecording()` runs: it handles a failure itself (the delegate reports it to the finish wait).
-    private var isStopping = false
+    /// Set while a capture that failed by itself is being kept. A Stop that arrives meanwhile awaits it.
+    private var recoveryTask: Task<ScreenRecorderError, Never>?
+    /// A Stop took over reporting the recovery's result, so `onUnexpectedError` must not report it a second time.
+    private var recoveryJoined = false
 
+    /// Called when a capture failed by itself and what it recorded has been kept (always a `.finishingFailed`).
+    /// Not called when a Stop is waiting for that result: it gets it as its error instead.
     var onUnexpectedError: (@MainActor (any Error) -> Void)?
     /// Called when the first frame is written (more precise start time than when capture was requested).
     var onDidStartRecording: (@MainActor (Date) -> Void)?
 
+    /// Whether a capture is starting, recording, stopping or being recovered (a new one cannot start).
     var isRecording: Bool {
-        stream != nil
+        lifecycle.current != nil
     }
 
     func listDisplays() async throws -> [DisplayOption] {
@@ -697,9 +754,34 @@ final class ScreenRecorder {
         onlyAppBundleID: String? = nil,
         liveAnalyzer: LiveSessionAnalyzer? = nil
     ) async throws -> RecordingStartInfo {
-        guard stream == nil else {
-            throw ScreenRecorderError.alreadyRecording
+        guard let id = lifecycle.begin() else {
+            throw lifecycle.isRecovering ? ScreenRecorderError.stillSavingPrevious : ScreenRecorderError.alreadyRecording
         }
+        do {
+            return try await beginCapture(
+                id: id,
+                displayID: displayID,
+                captureMic: captureMic,
+                captureSystemAudio: captureSystemAudio,
+                excludedWindowIDs: excludedWindowIDs,
+                onlyAppBundleID: onlyAppBundleID,
+                liveAnalyzer: liveAnalyzer
+            )
+        } catch {
+            lifecycle.finish(id)
+            throw error
+        }
+    }
+
+    private func beginCapture(
+        id: CaptureID,
+        displayID: CGDirectDisplayID?,
+        captureMic: Bool,
+        captureSystemAudio: Bool,
+        excludedWindowIDs: Set<CGWindowID>,
+        onlyAppBundleID: String?,
+        liveAnalyzer: LiveSessionAnalyzer?
+    ) async throws -> RecordingStartInfo {
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = Self.resolveDisplay(preferredID: displayID, in: content.displays) else {
@@ -741,27 +823,35 @@ final class ScreenRecorder {
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let filename = "reelbrief-recording-\(formatter.string(from: Date())).mp4"
-        let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try? FileManager.default.removeItem(at: outputURL)
+        // Never reuse a name: an earlier recording that could not be finished may still be where it was written
+        let stampNow = formatter.string(from: Date())
+        var outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("reelbrief-recording-\(stampNow).mp4")
+        var copy = 2
+        while FileManager.default.fileExists(atPath: outputURL.path) {
+            outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("reelbrief-recording-\(stampNow)-\(copy).mp4")
+            copy += 1
+        }
 
         let recConfig = SCRecordingOutputConfiguration()
         recConfig.outputURL = outputURL
         recConfig.outputFileType = .mp4
         recConfig.videoCodecType = Self.preferredCodec(available: recConfig.availableVideoCodecTypes)
 
-        let recDelegate = RecordingDelegate()
-        recDelegate.onDidStartRecording = { [weak self] date in
-            liveAnalyzer?.setRecordingStart(date)
-            Task { @MainActor [weak self] in
-                self?.onDidStartRecording?(date)
+        let recDelegate = RecordingDelegate(captureID: id)
+        recDelegate.setCallbacks(
+            onUnexpectedFailure: { [weak self] captureID, error in
+                Task { @MainActor [weak self] in
+                    self?.recoverAfterUnexpectedFailure(captureID, error)
+                }
+            },
+            onDidStartRecording: { [weak self] captureID, date in
+                liveAnalyzer?.setRecordingStart(date)
+                Task { @MainActor [weak self] in
+                    guard let self, self.lifecycle.isCurrent(captureID) else { return }
+                    self.onDidStartRecording?(date)
+                }
             }
-        }
-        recDelegate.onUnexpectedFailure = { [weak self] error in
-            Task { @MainActor [weak self] in
-                await self?.recoverAfterUnexpectedFailure(error)
-            }
-        }
+        )
 
         let recOutput = SCRecordingOutput(configuration: recConfig, delegate: recDelegate)
         let captureStream = SCStream(filter: filter, configuration: config, delegate: recDelegate)
@@ -795,11 +885,15 @@ final class ScreenRecorder {
             throw error
         }
 
-        self.stream = captureStream
-        self.captureOutput = output
-        self.recordingOutput = recOutput
-        self.delegate = recDelegate
-        self.currentOutputURL = outputURL
+        capture = ActiveCapture(
+            id: id, stream: captureStream, output: output, recordingOutput: recOutput,
+            delegate: recDelegate, outputURL: outputURL
+        )
+        lifecycle.started(id)
+        // A failure reported while the capture was still starting was ignored (it was not recording yet)
+        if let early = recDelegate.failure {
+            Task { @MainActor [weak self] in self?.recoverAfterUnexpectedFailure(id, early) }
+        }
 
         let displayFrame = Self.screenFrame(for: display.displayID)
             ?? CGRect(x: 0, y: 0, width: Double(display.width), height: Double(display.height))
@@ -812,41 +906,54 @@ final class ScreenRecorder {
     }
 
     func stopRecording() async throws -> RecordingStopResult {
-        guard let captureStream = stream,
-              let recDelegate = delegate,
-              let outputURL = currentOutputURL else {
+        let id: CaptureID
+        switch lifecycle.requestStop() {
+        case .refused:
+            throw ScreenRecorderError.notRecording
+        case .joinRecovery:
+            // The capture already failed and is being kept: this Stop gets that result, nothing is stopped twice
+            guard let recovery = recoveryTask else { throw ScreenRecorderError.notRecording }
+            recoveryJoined = true
+            throw await recovery.value
+        case .stop(let captureID):
+            id = captureID
+        }
+        guard let active = capture, active.id == id else {
+            lifecycle.finish(id)
             throw ScreenRecorderError.notRecording
         }
-        let output = captureOutput
-        isStopping = true
+        let output = active.output
+        let outputURL = active.outputURL
 
         defer {
-            cleanupState()
+            finishCapture(active)
         }
 
         do {
-            try await Self.stopCapture(captureStream)
-            try await recDelegate.waitForFinish(timeout: 60)
+            try await Self.stopCapture(active.stream)
+            try await active.delegate.waitForFinish(timeout: 60)
         } catch {
-            // The screen recorder is slow or failed, but what was captured is still on disk: close the sound
-            // files and keep everything where the user can find it (never process it, never delete it)
-            let finished = await output?.finishAudioTracks()
-            throw keepRecording(outputURL, files: finished?.files ?? [], output: output, reason: Self.reason(for: error))
+            // The screen recorder is slow or failed, but what was captured is still on disk. Give it a short, bounded
+            // chance to finish the video; the sound files are closed either way. Then keep everything where the user
+            // can find it (never process it, never delete it); a video the recorder may still be writing is not moved
+            let settled = await active.delegate.waitUntilSettled(timeout: 15)
+            let finished = await output.finishAudioTracks()
+            throw await keepRecording(active, files: finished.files, reason: Self.reason(for: error), videoSettled: settled)
         }
 
         // ScreenCaptureKit's file holds microphone and computer sound mixed into one track.
         // Swap that for the two separately recorded tracks (microphone first).
-        guard let audioOutput = output, audioOutput.recordsAudio else {
+        guard output.recordsAudio else {
             return RecordingStopResult(videoURL: outputURL, audio: RecordedAudio(outcomes: []))
         }
-        let finished = await audioOutput.finishAudioTracks()
+        let finished = await output.finishAudioTracks()
         let audio = RecordedAudio(outcomes: finished.outcomes)
 
         // A sound track that could not be saved is not dropped quietly: the original (with its mixed sound)
         // stays untouched and is handed back to the user
         if let failed = audio.failedLanes.first {
             let what = failed.lane == .microphone ? "the microphone" : "the computer sound"
-            throw keepRecording(outputURL, files: finished.files, output: audioOutput, reason: "\(what) could not be saved")
+            throw await keepRecording(active, files: finished.files, reason: "\(what) could not be saved", videoSettled: true)
         }
         do {
             let videoURL = try await AudioTrackMuxer.replaceAudio(in: outputURL, with: finished.tracks)
@@ -854,7 +961,7 @@ final class ScreenRecorder {
             if videoURL != outputURL { try? FileManager.default.removeItem(at: outputURL) }
             return RecordingStopResult(videoURL: videoURL, audio: audio)
         } catch {
-            throw keepRecording(outputURL, files: finished.files, output: audioOutput, reason: Self.reason(for: error))
+            throw await keepRecording(active, files: finished.files, reason: Self.reason(for: error), videoSettled: true)
         }
     }
 
@@ -863,17 +970,41 @@ final class ScreenRecorder {
         return error.localizedDescription
     }
 
-    /// Moves the recording that could not be finished (and the sound files saved for it) to a folder the user can find.
-    /// Only files that exist are reported.
+    /// Keeps the recording that could not be finished (and the sound files saved for it) where the user can find it.
+    /// Only files that exist are reported. `videoSettled` says ScreenCaptureKit is done with the video file:
+    /// if not, it may still be writing it, so the video stays where it is (the sound files are still kept).
+    /// A raw video that holds computer sound has its mixed audio track marked, so the command line never
+    /// transcribes it as speech (the microphone is in the separate `Microphone` sound file).
     private func keepRecording(
-        _ videoURL: URL,
+        _ active: ActiveCapture,
         files: [(lane: AudioLane, url: URL)],
-        output: CaptureOutput?,
-        reason: String
-    ) -> ScreenRecorderError {
-        let kept = RecordingRecovery.preserve(video: videoURL, audioFiles: files, in: RecordingRecovery.defaultFolder)
-        output?.keepTemporaryFiles(kept.leftBehind)
-        return .finishingFailed(reason: reason, recovered: kept)
+        reason: String,
+        videoSettled: Bool
+    ) async -> ScreenRecorderError {
+        let videoURL = active.outputURL
+        let markMixedSound = active.output.rawVideoHasMixedSound
+        if videoSettled, markMixedSound {
+            do { try AudioTrackNames.markAudioAsMixed(in: videoURL) }
+            catch { NSLog("ReelBrief: could not mark the mixed sound of \(videoURL.lastPathComponent): \(error.localizedDescription)") }
+        }
+        let kept = RecordingRecovery.preserve(
+            video: videoURL, audioFiles: files, in: RecordingRecovery.defaultFolder, videoMayStillBeWritten: !videoSettled
+        )
+        active.output.keepTemporaryFiles(kept.leftBehind)
+        var playable = false
+        if let video = kept.video {
+            playable = await MediaReader.isPlayableVideo(video)
+            if !videoSettled, markMixedSound {
+                // Marked once the recorder is done with it; before that the file has no track list to read
+                let delegate = active.delegate
+                Task.detached(priority: .utility) {
+                    if await delegate.waitUntilSettled(timeout: 1800, pollEvery: .seconds(1)) {
+                        _ = try? AudioTrackNames.markAudioAsMixed(in: video)
+                    }
+                }
+            }
+        }
+        return .finishingFailed(reason: reason, recovered: kept.with(videoPlayable: playable))
     }
 
     /// Stops the stream; gives up waiting after 20 seconds.
@@ -889,30 +1020,31 @@ final class ScreenRecorder {
         }
     }
 
-    /// The stream died while recording. What was captured is kept like any recording that could not be finished:
+    /// The capture `id` died while recording. What was captured is kept like any recording that could not be finished:
     /// the sound files are closed, and the video and sound go to the recovery folder. Nothing is deleted or processed.
-    private func recoverAfterUnexpectedFailure(_ error: any Error) async {
-        guard !isStopping, stream != nil, let output = captureOutput, let outputURL = currentOutputURL else { return }
-        // Let go of the recording first, so a Stop pressed meanwhile finds nothing to stop; the files stay
-        stream = nil
-        captureOutput = nil
-        recordingOutput = nil
-        delegate = nil
-        currentOutputURL = nil
-        let finished = await output.finishAudioTracks()
-        let failure = keepRecording(outputURL, files: finished.files, output: output, reason: Self.reason(for: error))
-        output.removeTemporaryFiles()   // not what recovery kept
-        onUnexpectedError?(failure)
+    /// Until that is done the capture stays current: Record is refused, and Stop waits for this same result.
+    /// A failure that is not for the current recording capture (an earlier capture's, or one a Stop already handles) is ignored.
+    private func recoverAfterUnexpectedFailure(_ id: CaptureID, _ error: any Error) {
+        guard let active = capture, active.id == id, lifecycle.beginRecovery(id) else { return }
+        recoveryJoined = false
+        recoveryTask = Task { @MainActor [self] () -> ScreenRecorderError in
+            let settled = await active.delegate.waitUntilSettled(timeout: 15)
+            let finished = await active.output.finishAudioTracks()
+            let failure = await keepRecording(active, files: finished.files, reason: Self.reason(for: error), videoSettled: settled)
+            active.output.removeTemporaryFiles()   // not what recovery kept
+            // Over: a new recording may start from here on
+            capture = nil
+            recoveryTask = nil
+            lifecycle.finish(id)
+            if !recoveryJoined { onUnexpectedError?(failure) }
+            return failure
+        }
     }
 
-    private func cleanupState() {
-        isStopping = false
-        captureOutput?.removeTemporaryFiles()
-        stream = nil
-        captureOutput = nil
-        recordingOutput = nil
-        delegate = nil
-        currentOutputURL = nil
+    private func finishCapture(_ active: ActiveCapture) {
+        active.output.removeTemporaryFiles()
+        if capture?.id == active.id { capture = nil }
+        lifecycle.finish(active.id)
     }
 
     /// Default: the smallest format this Mac's hardware encoder can record — AV1 once a Mac offers it

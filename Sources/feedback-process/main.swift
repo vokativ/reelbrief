@@ -14,7 +14,8 @@ func printUsage() {
       --engine <auto|apple|whisper>   Speech engine (default: auto = Apple built-in on macOS 26+, else Whisper)
       --language <id>                 Spoken language, e.g. en-US, de-DE, sr-RS (default: the Mac's language)
       --model <path>                  Whisper GGML model (only for --engine whisper / older macOS)
-      --audio <path>                  Separate microphone audio file (for phone/simulator recordings)
+      --audio <path>                  Separate microphone audio file (for phone/simulator recordings, or the Microphone.m4a
+                                      kept with a recording that could not be finished: its video's mixed sound is never transcribed)
       --logs <path>                   Synchronized device log file (Android logcat or iOS ndjson)
       --log-format <android|ios>      Device log format (required with --logs)
       --start-epoch <sec>             Recording start Unix epoch timestamp (anchors device logs)
@@ -262,7 +263,9 @@ do {
         eventLog: eventLog
     )
     // A video handed to the command line was not necessarily recorded by ReelBrief: labeled microphone,
-    // else the first track that is not computer sound (the app itself never guesses)
+    // else the first track that is not computer sound (the app itself never guesses). A track marked
+    // "Computer sound" or "Mixed sound" is never the voice: the raw video of a recording that could not be
+    // finished holds microphone and computer sound mixed in one track, and is marked so.
     config.speechTracks = .importedFile
 
     let processor = SessionProcessor()

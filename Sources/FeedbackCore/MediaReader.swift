@@ -34,25 +34,64 @@ public enum MediaReader {
         return CGSize(width: abs(rect.width), height: abs(rect.height))
     }
 
-    /// Whether the file has audio that can be transcribed: the voice track chosen by `source`
-    /// (see `SpeechTrackSource`). A recording with only computer sound has none.
-    public static func hasSpeechAudio(_ url: URL, source: SpeechTrackSource = .importedFile) async -> Bool {
+    /// Whether a file has audio that may be transcribed, told apart from a file that could not be read at all.
+    public enum SpeechAudio: Sendable, Equatable {
+        /// The voice track chosen by `source` (see `SpeechTrackSource`) is there.
+        case available
+        /// The file was read and has no track that may be transcribed (no audio, or only computer sound).
+        case noMicrophone
+        /// The file's tracks could not be read (a damaged or unfinished file, a disk error): this says nothing
+        /// about the microphone.
+        case unreadable(String)
+    }
+
+    /// Looks for the voice track of the file chosen by `source`. A recording with only computer sound has none.
+    public static func speechAudio(in url: URL, source: SpeechTrackSource = .importedFile) async -> SpeechAudio {
         let asset = AVURLAsset(url: url)
-        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else { return false }
+        let tracks: [AVAssetTrack]
+        do {
+            guard try await asset.load(.isReadable) else { return .unreadable("the file could not be opened") }
+            tracks = try await asset.loadTracks(withMediaType: .audio)
+        } catch {
+            return .unreadable(error.localizedDescription)
+        }
+        guard !tracks.isEmpty else { return .noMicrophone }
         return speechTrackIndex(names: audioTrackNames(of: url, trackCount: tracks.count), source: source) != nil
+            ? .available : .noMicrophone
+    }
+
+    /// Whether the file has audio that can be transcribed (`speechAudio(in:source:)`); unreadable counts as no.
+    public static func hasSpeechAudio(_ url: URL, source: SpeechTrackSource = .importedFile) async -> Bool {
+        await speechAudio(in: url, source: source) == .available
+    }
+
+    /// Whether the file plays as a video: AVFoundation loads a video track and the length is more than zero.
+    /// A file that was cut off (the track list is written last), audio-only, or empty is not.
+    public static func isPlayableVideo(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        do {
+            guard try await asset.loadTracks(withMediaType: .video).first != nil else { return false }
+            let seconds = try await asset.load(.duration).seconds
+            return seconds.isFinite && seconds > 0
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Audio
 
     /// Which audio track holds the voice in a file that was not written by the recorder (an imported video,
     /// a phone-mode WAV): the track named `Microphone` wins; otherwise the first track that is not named
-    /// `Computer sound` (a file with one unnamed track uses that one). `nil` when nothing qualifies.
-    /// Computer sound is never transcribed. This guesses for unlabeled files, so it is NOT used for ReelBrief's
-    /// own captures: those go through `speechTrackIndex(names:source:)` with what the recorder knows.
+    /// `Computer sound` or `Mixed sound` (a file with one unnamed track uses that one). `nil` when nothing qualifies.
+    /// Computer sound is never transcribed, and neither is a track the recorder marked as microphone and computer
+    /// sound together (the raw video of a recording that could not be finished). This guesses for unlabeled
+    /// files, so it is NOT used for ReelBrief's own captures: those go through `speechTrackIndex(names:source:)`
+    /// with what the recorder knows.
     public static func speechTrackIndex(names: [String?]) -> Int? {
         let normalized = names.map { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         if let index = normalized.firstIndex(of: AudioTrackNames.microphone.lowercased()) { return index }
-        return normalized.firstIndex { $0 != AudioTrackNames.computerSound.lowercased() }
+        let notVoice: Set<String> = [AudioTrackNames.computerSound.lowercased(), AudioTrackNames.mixedSound.lowercased()]
+        return normalized.firstIndex { !notVoice.contains($0 ?? "") }
     }
 
     /// Which audio track holds the voice, for the given way of knowing (`SpeechTrackSource`).
@@ -494,7 +533,9 @@ public protocol RecordingFileOperations: Sendable {
     func exists(_ url: URL) -> Bool
     func createDirectory(_ url: URL) throws
     func move(_ from: URL, to: URL) throws
-    func remove(_ url: URL) throws
+    /// Puts `finished` in the place of `original` in one atomic step (both are in the same folder): at every moment
+    /// `original` is either the old file or the finished one, never missing. Throws and changes nothing when it cannot.
+    func replace(_ original: URL, with finished: URL) throws
 }
 
 /// The real disk.
@@ -505,7 +546,12 @@ public struct DiskFileOperations: RecordingFileOperations {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
     public func move(_ from: URL, to: URL) throws { try FileManager.default.moveItem(at: from, to: to) }
-    public func remove(_ url: URL) throws { try FileManager.default.removeItem(at: url) }
+    /// `rename(2)`: replaces the destination atomically, on the same volume.
+    public func replace(_ original: URL, with finished: URL) throws {
+        guard rename(finished.path, original.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
 }
 
 /// What survives of a recording that could not be finished. Every URL here was checked to exist.
@@ -516,15 +562,47 @@ public struct RecoveredRecording: Sendable, Equatable {
     public let audio: [URL]
     /// The sound files that could not be moved and are still where they were written.
     public let leftBehind: [URL]
+    /// Whether `video` loads as a video with a length (`MediaReader.isPlayableVideo`). Anything else is partial data.
+    public let videoPlayable: Bool
+    /// The screen recorder may still be writing `video` (it did not report that it was done), so ReelBrief left it
+    /// where it was written instead of moving it.
+    public let videoMayStillBeWritten: Bool
 
-    public init(video: URL?, audio: [URL], leftBehind: [URL]) {
+    public init(
+        video: URL?, audio: [URL], leftBehind: [URL],
+        videoPlayable: Bool = false, videoMayStillBeWritten: Bool = false
+    ) {
         self.video = video
         self.audio = audio
         self.leftBehind = leftBehind
+        self.videoPlayable = videoPlayable
+        self.videoMayStillBeWritten = videoMayStillBeWritten
+    }
+
+    /// The same recovery, with the result of looking at the video.
+    public func with(videoPlayable: Bool) -> RecoveredRecording {
+        RecoveredRecording(
+            video: video, audio: audio, leftBehind: leftBehind,
+            videoPlayable: videoPlayable, videoMayStillBeWritten: videoMayStillBeWritten
+        )
     }
 
     /// Everything the user should be shown: the video, then the sound files.
     public var locations: [URL] { (video.map { [$0] } ?? []) + audio }
+
+    /// "Saved, Not Finished" is only for a video that plays. Partial data or sound alone is not called a saved recording.
+    public var notificationTitle: String {
+        if locations.isEmpty { return "Recording Not Saved" }
+        if video == nil { return "Only the Sound Was Saved" }
+        return videoPlayable ? "Recording Saved, Not Finished" : "Recording May Be Incomplete"
+    }
+
+    /// One line for the menu.
+    public var summary: String {
+        if locations.isEmpty { return "Recording lost" }
+        if video == nil { return "Only the sound was kept" }
+        return videoPlayable ? "Recording kept, not finished" : "Recording kept, may be incomplete"
+    }
 }
 
 /// Keeps a recording that could not be finished where the user can find it.
@@ -539,16 +617,23 @@ public enum RecordingRecovery {
     /// Moves `video` and the finished audio files into their own new folder under `root` (audio files are named
     /// after their lane, e.g. `Microphone.m4a`). Whatever cannot be moved stays where it is. Nothing is ever deleted,
     /// and only files that exist are reported: a move that failed is judged by where the file really is afterwards.
+    /// With `videoMayStillBeWritten` the video is not moved (the screen recorder could still be writing it, and a move
+    /// to another volume would copy a half-written file): the finished sound files are kept and the video stays put.
     public static func preserve(
         video: URL,
         audioFiles: [(lane: AudioLane, url: URL)],
         in root: URL,
+        videoMayStillBeWritten: Bool = false,
         files: any RecordingFileOperations = DiskFileOperations()
     ) -> RecoveredRecording {
         let presentVideo = files.exists(video) ? video : nil
         let presentAudio = audioFiles.filter { files.exists($0.url) }
         guard presentVideo != nil || !presentAudio.isEmpty else {
             return RecoveredRecording(video: nil, audio: [], leftBehind: [])
+        }
+        let stillWritten = videoMayStillBeWritten && presentVideo != nil
+        if presentAudio.isEmpty && (presentVideo == nil || stillWritten) {
+            return RecoveredRecording(video: presentVideo, audio: [], leftBehind: [], videoMayStillBeWritten: stillWritten)
         }
 
         let stem = video.deletingPathExtension().lastPathComponent
@@ -562,7 +647,7 @@ public enum RecordingRecovery {
             try files.createDirectory(folder)
         } catch {
             let urls = presentAudio.map { $0.url }
-            return RecoveredRecording(video: presentVideo, audio: urls, leftBehind: urls)
+            return RecoveredRecording(video: presentVideo, audio: urls, leftBehind: urls, videoMayStillBeWritten: stillWritten)
         }
 
         /// Where `source` is after trying to move it to `target` (nil if it is nowhere).
@@ -575,7 +660,9 @@ public enum RecordingRecovery {
             }
         }
 
-        let keptVideo = presentVideo.flatMap { relocate($0, to: folder.appendingPathComponent(video.lastPathComponent)) }
+        let keptVideo = stillWritten
+            ? presentVideo
+            : presentVideo.flatMap { relocate($0, to: folder.appendingPathComponent(video.lastPathComponent)) }
         var keptAudio: [URL] = []
         var leftBehind: [URL] = []
         for file in presentAudio {
@@ -583,15 +670,18 @@ public enum RecordingRecovery {
             keptAudio.append(kept)
             if kept == file.url { leftBehind.append(kept) }
         }
-        return RecoveredRecording(video: keptVideo, audio: keptAudio, leftBehind: leftBehind)
+        return RecoveredRecording(video: keptVideo, audio: keptAudio, leftBehind: leftBehind, videoMayStillBeWritten: stillWritten)
     }
 }
 
 /// Puts a finished recording where the unfinished one was, without ever losing either.
 public enum RecordingPublisher {
-    /// Replaces `original` with `finished` and returns where the finished recording is now: `original`'s place
-    /// when the move worked, else `finished` itself. The result always exists. `original` is only removed once
-    /// `finished` is known to be there; throws only if `finished` is gone.
+    /// Replaces `original` with `finished` (built beside it, same folder) in one atomic step, so `original` exists
+    /// the whole time and is only ever replaced by the finished file. Returns where the finished recording is now:
+    /// `original`'s place when the replace worked, else `finished` itself (and `original` is untouched). The result
+    /// always exists; throws only if both are gone. A replace that reports an error is judged by what is on disk
+    /// afterwards. If `finished` vanished while `original` stayed, the caller gets `original`: it MUST check that the
+    /// file at the returned place is the finished one.
     public static func publish(
         _ finished: URL,
         replacing original: URL,
@@ -600,18 +690,108 @@ public enum RecordingPublisher {
         guard files.exists(finished) else {
             throw FeedbackError.mediaFailed("The finished recording is missing")
         }
-        if files.exists(original) { try? files.remove(original) }
-        // The old file is still in the way: the finished one stays where it is
-        if files.exists(original) { return finished }
-        do {
-            try files.move(finished, to: original)
-            if files.exists(original) { return original }
-        } catch {
-            if files.exists(finished) { return finished }
-            if files.exists(original) { return original }
-        }
+        // An error here changes nothing: it is judged by what is on disk
+        try? files.replace(original, with: finished)
         if files.exists(finished) { return finished }
+        if files.exists(original) { return original }
         throw FeedbackError.mediaFailed("The finished recording is missing")
+    }
+}
+
+/// Identifies one capture, from `begin()` until it is over.
+public struct CaptureID: Hashable, Sendable {
+    fileprivate let value: UInt64
+}
+
+/// Which capture the recorder is in, so a callback or a wait that belongs to an earlier capture can never act on
+/// the current one, and no second capture starts while one is starting, stopping, or being recovered.
+public struct CaptureLifecycle: Sendable {
+    public enum Phase: Sendable, Equatable {
+        case idle
+        case starting(CaptureID)
+        case recording(CaptureID)
+        case stopping(CaptureID)
+        /// The capture failed by itself and what it recorded is being kept.
+        case recovering(CaptureID)
+    }
+
+    /// What a Stop request must do.
+    public enum StopRequest: Sendable, Equatable {
+        case stop(CaptureID)
+        /// The capture is already being recovered: wait for that to finish (do not start another stop).
+        case joinRecovery(CaptureID)
+        /// Nothing to stop (idle, still starting, or already stopping).
+        case refused
+    }
+
+    public private(set) var phase: Phase = .idle
+    private var issued: UInt64 = 0
+
+    public init() {}
+
+    /// The capture that is not over, if any.
+    public var current: CaptureID? {
+        switch phase {
+        case .idle: return nil
+        case .starting(let id), .recording(let id), .stopping(let id), .recovering(let id): return id
+        }
+    }
+
+    public func isCurrent(_ id: CaptureID) -> Bool { current == id }
+
+    public var isRecording: Bool {
+        if case .recording = phase { return true }
+        return false
+    }
+
+    public var isRecovering: Bool {
+        if case .recovering = phase { return true }
+        return false
+    }
+
+    /// Starts a new capture. `nil` unless idle: one that is starting, running, stopping or being recovered blocks it.
+    public mutating func begin() -> CaptureID? {
+        guard phase == .idle else { return nil }
+        issued += 1
+        let id = CaptureID(value: issued)
+        phase = .starting(id)
+        return id
+    }
+
+    /// The capture is running. `false` if `id` is not the capture that is starting.
+    @discardableResult
+    public mutating func started(_ id: CaptureID) -> Bool {
+        guard phase == .starting(id) else { return false }
+        phase = .recording(id)
+        return true
+    }
+
+    public mutating func requestStop() -> StopRequest {
+        switch phase {
+        case .recording(let id):
+            phase = .stopping(id)
+            return .stop(id)
+        case .recovering(let id):
+            return .joinRecovery(id)
+        case .idle, .starting, .stopping:
+            return .refused
+        }
+    }
+
+    /// The capture failed by itself. `false` (ignore it) unless `id` is the capture that is recording: a failure
+    /// reported by an earlier capture, or while a stop is already handling it, is not for the current one.
+    public mutating func beginRecovery(_ id: CaptureID) -> Bool {
+        guard phase == .recording(id) else { return false }
+        phase = .recovering(id)
+        return true
+    }
+
+    /// The capture is over (stopped, recovered, or failed to start). `false`, changing nothing, if `id` is not current.
+    @discardableResult
+    public mutating func finish(_ id: CaptureID) -> Bool {
+        guard current == id else { return false }
+        phase = .idle
+        return true
     }
 }
 
@@ -620,6 +800,9 @@ public enum RecordingPublisher {
 public enum AudioTrackNames {
     public static let microphone = "Microphone"
     public static let computerSound = "Computer sound"
+    /// What a recording that could not be finished calls its one audio track: the screen recorder's own file holds
+    /// microphone and computer sound mixed together, so it is not a voice track.
+    public static let mixedSound = "Mixed sound"
 
     /// Handler names of the audio tracks, in file order. Empty for anything that is not a readable MP4/MOV.
     public static func audioHandlerNames(in url: URL) -> [String] {
@@ -628,6 +811,20 @@ public enum AudioTrackNames {
             let (text, _) = decode(slot.bytes)
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    /// Marks every audio track of a raw screen-recorder file as `Mixed sound`, so it is never taken for the voice.
+    /// Returns whether there was an audio track to mark. Throws if the name could not be written.
+    @discardableResult
+    public static func markAudioAsMixed(in url: URL) throws -> Bool {
+        let count = audioHandlerNames(in: url).count
+        guard count > 0 else { return false }
+        let names = Array(repeating: mixedSound, count: count)
+        try setAudioHandlerNames(names, in: url)
+        guard audioHandlerNames(in: url) == names else {
+            throw FeedbackError.mediaFailed("The sound track could not be marked")
+        }
+        return true
     }
 
     /// Renames the audio tracks of an MP4/MOV in place, in file order (the new name replaces the one

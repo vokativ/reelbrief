@@ -410,7 +410,7 @@ struct MenuBarPopoverView: View {
 
             settingToggle(
                 "Save subtitles with videos",
-                detail: "A subtitle file (.srt) next to each video — for video players and YouTube, or as a starting point for your AI.",
+                detail: "When your voice is recognised, a subtitle file (.srt) is saved next to the video — for video players and YouTube, or as a starting point for your AI.",
                 isOn: model.saveSubtitles
             ) { model.onToggleSubtitles?() }
 

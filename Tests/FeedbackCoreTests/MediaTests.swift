@@ -510,16 +510,14 @@ final class MediaTests: XCTestCase {
 
     // MARK: - Recovery and publishing report only files that exist (faulty disk)
 
-    /// The real disk with chosen faults, keyed by file name.
+    /// The real disk with chosen faults, keyed by file name (for a replace: the name of the finished file).
     private struct FaultyDisk: RecordingFileOperations {
-        /// Moves of these files throw and move nothing.
+        /// Moves and replaces of these files throw and change nothing.
         var refusedMoves: Set<String> = []
-        /// Moves of these files really happen but still throw.
+        /// Moves and replaces of these files really happen but still throw.
         var movedButThrew: Set<String> = []
-        /// Moves of these files "succeed" but the file is gone afterwards.
+        /// Moves and replaces of these files "succeed" but the moved file is gone afterwards.
         var vanishing: Set<String> = []
-        /// Removing these files throws and removes nothing.
-        var undeletable: Set<String> = []
         var cannotCreateFolders = false
 
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
@@ -534,9 +532,31 @@ final class MediaTests: XCTestCase {
             try FileManager.default.moveItem(at: from, to: to)
             if movedButThrew.contains(name) { throw CocoaError(.fileWriteUnknown) }
         }
-        func remove(_ url: URL) throws {
-            if undeletable.contains(url.lastPathComponent) { throw CocoaError(.fileWriteNoPermission) }
-            try FileManager.default.removeItem(at: url)
+        func replace(_ original: URL, with finished: URL) throws {
+            let name = finished.lastPathComponent
+            if refusedMoves.contains(name) { throw CocoaError(.fileWriteNoPermission) }
+            if vanishing.contains(name) { try FileManager.default.removeItem(at: finished); return }
+            try DiskFileOperations().replace(original, with: finished)
+            if movedButThrew.contains(name) { throw CocoaError(.fileWriteUnknown) }
+        }
+    }
+
+    /// The real disk, noting what the publisher does and what was on disk at the moment of each step.
+    private final class SpyDisk: RecordingFileOperations, @unchecked Sendable {
+        private let lock = NSLock()
+        private var log: [String] = []
+        var events: [String] { lock.lock(); defer { lock.unlock() }; return log }
+        private func note(_ event: String) { lock.lock(); log.append(event); lock.unlock() }
+
+        func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+        func createDirectory(_ url: URL) throws { try DiskFileOperations().createDirectory(url) }
+        func move(_ from: URL, to: URL) throws {
+            note("move")
+            try DiskFileOperations().move(from, to: to)
+        }
+        func replace(_ original: URL, with finished: URL) throws {
+            note("replace original-there=\(exists(original)) finished-there=\(exists(finished))")
+            try DiskFileOperations().replace(original, with: finished)
         }
     }
 
@@ -635,35 +655,311 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: published), Data([2]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: ok.finished.path))
 
-        // The original cannot be removed: the finished file stays where it is, the original is untouched
-        let stuck = try pair("stuck")
-        var undeletable = FaultyDisk()
-        undeletable.undeletable = ["stuck-original.mp4"]
-        let beside = try RecordingPublisher.publish(stuck.finished, replacing: stuck.original, files: undeletable)
-        XCTAssertEqual(beside, stuck.finished)
-        XCTAssertEqual(try Data(contentsOf: stuck.original), Data([1]))
-        XCTAssertEqual(try Data(contentsOf: beside), Data([2]))
-
-        // The move fails: the finished file is returned where it is
+        // The replace is refused: the original is untouched and still the old recording, the finished file is
+        // returned where it is
         let refused = try pair("refused")
         var refusing = FaultyDisk()
         refusing.refusedMoves = ["refused-finished.mp4"]
         let kept = try RecordingPublisher.publish(refused.finished, replacing: refused.original, files: refusing)
         XCTAssertEqual(kept, refused.finished)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+        XCTAssertEqual(try Data(contentsOf: kept), Data([2]))
+        XCTAssertEqual(try Data(contentsOf: refused.original), Data([1]))
 
-        // The move happened but reported an error: the result is where the file really is
+        // The replace happened but reported an error: the result is where the file really is
         let lying = try pair("lying")
         var movedButThrew = FaultyDisk()
         movedButThrew.movedButThrew = ["lying-finished.mp4"]
         let moved = try RecordingPublisher.publish(lying.finished, replacing: lying.original, files: movedButThrew)
         XCTAssertEqual(moved, lying.original)
         XCTAssertEqual(try Data(contentsOf: moved), Data([2]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lying.finished.path))
+
+        // The finished file vanishes during the replace: the original is never lost, and the result exists
+        // (the caller checks what is at the returned place)
+        let vanished = try pair("vanished")
+        var vanishing = FaultyDisk()
+        vanishing.vanishing = ["vanished-finished.mp4"]
+        let left = try RecordingPublisher.publish(vanished.finished, replacing: vanished.original, files: vanishing)
+        XCTAssertEqual(left, vanished.original)
+        XCTAssertEqual(try Data(contentsOf: left), Data([1]))
 
         // The finished file is missing: nothing is touched and it is an error
         let missing = try pair("missing")
         try FileManager.default.removeItem(at: missing.finished)
         XCTAssertThrowsError(try RecordingPublisher.publish(missing.finished, replacing: missing.original))
         XCTAssertEqual(try Data(contentsOf: missing.original), Data([1]))
+    }
+
+    func testPublishingReplacesInOneStepAndNeverRemovesTheOriginalFirst() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-publish-order-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = dir.appendingPathComponent("rec.mp4")
+        let finished = dir.appendingPathComponent("rec-finished.mp4")
+        try Data([1]).write(to: original)
+        try Data([2]).write(to: finished)
+
+        let spy = SpyDisk()
+        let published = try RecordingPublisher.publish(finished, replacing: original, files: spy)
+        // One atomic replace, made while the original is still there: there is no step where it has been removed
+        // and the finished file is not in place yet, and no copy or move that could be interrupted half way
+        XCTAssertEqual(spy.events, ["replace original-there=true finished-there=true"])
+        XCTAssertEqual(published, original)
+        XCTAssertEqual(try Data(contentsOf: original), Data([2]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finished.path))
+    }
+
+    // MARK: - Recovery of a video the recorder may still be writing
+
+    func testRecoveryDoesNotMoveAVideoTheRecorderMayStillBeWriting() throws {
+        let f = try makeRecoveryFiles()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+
+        let result = RecordingRecovery.preserve(
+            video: f.video, audioFiles: [(.microphone, f.mic), (.computerSound, f.sound)], in: f.root,
+            videoMayStillBeWritten: true
+        )
+        // The video stays exactly where it was written, and is reported there and as possibly still being written
+        XCTAssertEqual(result.video, f.video)
+        XCTAssertTrue(result.videoMayStillBeWritten)
+        XCTAssertEqual(try Data(contentsOf: f.video), Data([1]))
+        // The finished sound files are kept in the recovery folder
+        XCTAssertEqual(result.audio.count, 2)
+        XCTAssertTrue(result.audio.allSatisfy { $0.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == f.root.standardizedFileURL })
+        XCTAssertTrue(result.locations.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertTrue(result.leftBehind.isEmpty)
+
+        // With no sound, nothing is created at all
+        let g = try makeRecoveryFiles()
+        defer { try? FileManager.default.removeItem(at: g.dir) }
+        let alone = RecordingRecovery.preserve(video: g.video, audioFiles: [], in: g.root, videoMayStillBeWritten: true)
+        XCTAssertEqual(alone.video, g.video)
+        XCTAssertTrue(alone.videoMayStillBeWritten)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.root.path))
+
+        // A video that is not there is not claimed to be left anywhere
+        let h = try makeRecoveryFiles()
+        defer { try? FileManager.default.removeItem(at: h.dir) }
+        let gone = RecordingRecovery.preserve(
+            video: h.dir.appendingPathComponent("no.mp4"), audioFiles: [(.microphone, h.mic)], in: h.root,
+            videoMayStillBeWritten: true
+        )
+        XCTAssertNil(gone.video)
+        XCTAssertFalse(gone.videoMayStillBeWritten)
+        XCTAssertEqual(gone.audio.count, 1)
+
+        // Settled video: moved as before
+        let k = try makeRecoveryFiles()
+        defer { try? FileManager.default.removeItem(at: k.dir) }
+        let moved = RecordingRecovery.preserve(video: k.video, audioFiles: [], in: k.root)
+        XCTAssertNotEqual(moved.video, k.video)
+        XCTAssertFalse(moved.videoMayStillBeWritten)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: k.video.path))
+    }
+
+    func testRecoveryTitlesCallOnlyAPlayableVideoSaved() {
+        let video = URL(fileURLWithPath: "/tmp/rec.mp4")
+        let sound = URL(fileURLWithPath: "/tmp/Microphone.m4a")
+        let playable = RecoveredRecording(video: video, audio: [sound], leftBehind: [], videoPlayable: true)
+        XCTAssertEqual(playable.notificationTitle, "Recording Saved, Not Finished")
+        XCTAssertEqual(playable.summary, "Recording kept, not finished")
+
+        let partial = playable.with(videoPlayable: false)
+        XCTAssertEqual(partial.notificationTitle, "Recording May Be Incomplete")
+        XCTAssertEqual(partial.summary, "Recording kept, may be incomplete")
+
+        let soundOnly = RecoveredRecording(video: nil, audio: [sound], leftBehind: [])
+        XCTAssertEqual(soundOnly.notificationTitle, "Only the Sound Was Saved")
+
+        let nothing = RecoveredRecording(video: nil, audio: [], leftBehind: [])
+        XCTAssertEqual(nothing.notificationTitle, "Recording Not Saved")
+        XCTAssertEqual(nothing.summary, "Recording lost")
+    }
+
+    // MARK: - Playable video, or partial data
+
+    func testPlayableVideoIsToldApartFromPartialData() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-playable-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let video = dir.appendingPathComponent("video.mp4")
+        try await makeVideo(at: video)
+        let playable = await MediaReader.isPlayableVideo(video)
+        XCTAssertTrue(playable)
+
+        // Cut off before the track list at the end of the file was written
+        let whole = try Data(contentsOf: video)
+        let cut = dir.appendingPathComponent("cut.mp4")
+        try whole.prefix(whole.count / 2).write(to: cut)
+        let cutPlayable = await MediaReader.isPlayableVideo(cut)
+        XCTAssertFalse(cutPlayable)
+
+        // Sound only: not a video
+        let audioOnly = dir.appendingPathComponent("audio-only.mp4")
+        try await makeAudioTracksFile(at: audioOnly, frequencies: [440])
+        let audioPlayable = await MediaReader.isPlayableVideo(audioOnly)
+        XCTAssertFalse(audioPlayable)
+
+        // Nothing readable at all
+        let empty = dir.appendingPathComponent("empty.mp4")
+        try Data().write(to: empty)
+        let junk = dir.appendingPathComponent("junk.mp4")
+        try Data((0..<2_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }).write(to: junk)
+        for url in [empty, junk, dir.appendingPathComponent("missing.mp4")] {
+            let result = await MediaReader.isPlayableVideo(url)
+            XCTAssertFalse(result, url.lastPathComponent)
+        }
+    }
+
+    // MARK: - A file that cannot be read is not "no microphone"
+
+    func testUnreadableFileIsToldApartFromNoMicrophone() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Cannot be read: damaged, empty, or gone
+        let junk = dir.appendingPathComponent("junk.mp4")
+        try Data((0..<2_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }).write(to: junk)
+        let empty = dir.appendingPathComponent("empty.mp4")
+        try Data().write(to: empty)
+        for url in [junk, empty, dir.appendingPathComponent("missing.mp4")] {
+            for source in [SpeechTrackSource.importedFile, .labeledMicrophone, .recordedLanes([.microphone])] {
+                let outcome = await MediaReader.speechAudio(in: url, source: source)
+                guard case .unreadable = outcome else {
+                    XCTFail("\(url.lastPathComponent) must be reported as unreadable, got \(outcome)")
+                    continue
+                }
+            }
+            let has = await MediaReader.hasSpeechAudio(url)
+            XCTAssertFalse(has)
+        }
+
+        // Readable, and there is no microphone: a video without sound, and computer sound only
+        let silent = dir.appendingPathComponent("silent.mp4")
+        try await makeVideo(at: silent)
+        let silentOutcome = await MediaReader.speechAudio(in: silent)
+        XCTAssertEqual(silentOutcome, .noMicrophone)
+
+        let soundOnly = dir.appendingPathComponent("sound-only.mp4")
+        try await makeAudioTracksFile(at: soundOnly, frequencies: [1_000])
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.computerSound], in: soundOnly)
+        let soundOutcome = await MediaReader.speechAudio(in: soundOnly)
+        XCTAssertEqual(soundOutcome, .noMicrophone)
+
+        // Readable with a microphone
+        let both = dir.appendingPathComponent("both.mp4")
+        try await makeAudioTracksFile(at: both, frequencies: [440, 1_000])
+        try AudioTrackNames.setAudioHandlerNames([AudioTrackNames.microphone, AudioTrackNames.computerSound], in: both)
+        let bothOutcome = await MediaReader.speechAudio(in: both)
+        XCTAssertEqual(bothOutcome, .available)
+    }
+
+    // MARK: - The raw video of a recording that could not be finished
+
+    func testMixedSoundOfARawVideoIsNeverTranscribed() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rb-mixed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // What ScreenCaptureKit writes: one audio track, not named for what it holds
+        let url = dir.appendingPathComponent("raw.mp4")
+        try await makeAudioTracksFile(at: url, frequencies: [440])
+        let before = await MediaReader.speechAudio(in: url, source: .importedFile)
+        XCTAssertEqual(before, .available, "the command-line rule takes an unnamed track")
+
+        XCTAssertTrue(try AudioTrackNames.markAudioAsMixed(in: url))
+        XCTAssertEqual(AudioTrackNames.audioHandlerNames(in: url), [AudioTrackNames.mixedSound])
+        let after = await MediaReader.speechAudio(in: url, source: .importedFile)
+        XCTAssertEqual(after, .noMicrophone)
+        do {
+            try await MediaReader.extractAudioWAV(from: url, to: dir.appendingPathComponent("audio.wav"))
+            XCTFail("Mixed sound must not be extracted for transcription")
+        } catch {
+            // expected: there is no microphone audio
+        }
+        XCTAssertNil(MediaReader.speechTrackIndex(names: [AudioTrackNames.mixedSound]))
+        XCTAssertNil(MediaReader.speechTrackIndex(names: ["MIXED SOUND ", AudioTrackNames.computerSound]))
+        XCTAssertEqual(MediaReader.speechTrackIndex(names: [AudioTrackNames.mixedSound, AudioTrackNames.microphone]), 1)
+
+        // No sound at all: nothing to mark, nothing changes
+        let silent = dir.appendingPathComponent("silent.mp4")
+        try await makeVideo(at: silent)
+        XCTAssertFalse(try AudioTrackNames.markAudioAsMixed(in: silent))
+    }
+
+    // MARK: - Which capture a callback belongs to
+
+    func testCaptureLifecycleOnlyAllowsOneCaptureAtATime() throws {
+        var lifecycle = CaptureLifecycle()
+        XCTAssertNil(lifecycle.current)
+        let first = try XCTUnwrap(lifecycle.begin())
+        XCTAssertNil(lifecycle.begin(), "no second capture while one is starting")
+        XCTAssertEqual(lifecycle.requestStop(), .refused, "nothing to stop while it is still starting")
+        XCTAssertTrue(lifecycle.started(first))
+        XCTAssertNil(lifecycle.begin(), "no second capture while one is recording")
+        XCTAssertFalse(lifecycle.started(first), "it only starts once")
+
+        XCTAssertEqual(lifecycle.requestStop(), .stop(first))
+        XCTAssertEqual(lifecycle.requestStop(), .refused, "already stopping")
+        XCTAssertNil(lifecycle.begin(), "no second capture while one is stopping")
+        XCTAssertTrue(lifecycle.finish(first))
+        XCTAssertEqual(lifecycle.requestStop(), .refused, "nothing recording")
+
+        let second = try XCTUnwrap(lifecycle.begin())
+        XCTAssertNotEqual(first, second)
+        // A start that failed gives the slot back
+        XCTAssertTrue(lifecycle.finish(second))
+        XCTAssertNotNil(lifecycle.begin())
+    }
+
+    func testAnEarlierCapturesCallbacksNeverTouchTheCurrentOne() throws {
+        var lifecycle = CaptureLifecycle()
+        let old = try XCTUnwrap(lifecycle.begin())
+        lifecycle.started(old)
+        XCTAssertEqual(lifecycle.requestStop(), .stop(old))
+        lifecycle.finish(old)
+
+        let current = try XCTUnwrap(lifecycle.begin())
+        lifecycle.started(current)
+        // The old capture's late failure and its late finish do nothing to the new one
+        XCTAssertFalse(lifecycle.isCurrent(old))
+        XCTAssertFalse(lifecycle.beginRecovery(old))
+        XCTAssertFalse(lifecycle.finish(old))
+        XCTAssertEqual(lifecycle.phase, .recording(current))
+        XCTAssertTrue(lifecycle.isCurrent(current))
+    }
+
+    func testRecoveryKeepsTheCaptureBusyUntilItIsDone() throws {
+        var lifecycle = CaptureLifecycle()
+        let id = try XCTUnwrap(lifecycle.begin())
+        lifecycle.started(id)
+        XCTAssertTrue(lifecycle.beginRecovery(id))
+        XCTAssertFalse(lifecycle.beginRecovery(id), "a second failure report is ignored")
+        XCTAssertTrue(lifecycle.isRecovering)
+        // Record is refused, and a Stop joins the same recovery instead of finding nothing to stop
+        XCTAssertNil(lifecycle.begin())
+        XCTAssertEqual(lifecycle.requestStop(), .joinRecovery(id))
+        XCTAssertEqual(lifecycle.requestStop(), .joinRecovery(id))
+        XCTAssertTrue(lifecycle.isRecovering)
+
+        XCTAssertTrue(lifecycle.finish(id))
+        let next = try XCTUnwrap(lifecycle.begin())
+        XCTAssertNotEqual(id, next)
+        // The finished recovery cannot end the new capture
+        XCTAssertFalse(lifecycle.finish(id))
+        XCTAssertEqual(lifecycle.phase, .starting(next))
+    }
+
+    func testAFailureWhileStoppingIsLeftToTheStop() throws {
+        var lifecycle = CaptureLifecycle()
+        let id = try XCTUnwrap(lifecycle.begin())
+        // Not recording yet: a failure is not acted on (the capture checks for it once it has started)
+        XCTAssertFalse(lifecycle.beginRecovery(id))
+        lifecycle.started(id)
+        XCTAssertEqual(lifecycle.requestStop(), .stop(id))
+        XCTAssertFalse(lifecycle.beginRecovery(id), "the stop handles it, recovery must not start as well")
+        XCTAssertEqual(lifecycle.phase, .stopping(id))
     }
 }
