@@ -23,7 +23,6 @@ SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 APP_BUNDLE="$HOME/Applications/ReelBrief.app"
 DIST_DIR="$REPO_ROOT/dist"
-DMG_PATH="$DIST_DIR/ReelBrief.dmg"
 
 if [[ -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == "-" ]]; then
     echo "ERROR: Set SIGN_IDENTITY to your 'Developer ID Application: ...' identity." >&2
@@ -39,7 +38,10 @@ fi
 echo "==> 1/5 Building & signing ReelBrief.app with Developer ID + Hardened Runtime..."
 SIGN_IDENTITY="$SIGN_IDENTITY" "$SCRIPT_DIR/build-app.sh"
 
-echo "==> 2/5 Staging ReelBrief.dmg..."
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"
+DMG_PATH="$DIST_DIR/ReelBrief-$VERSION-macos.dmg"
+
+echo "==> 2/5 Staging ${DMG_PATH##*/}..."
 mkdir -p "$DIST_DIR"
 rm -f "$DMG_PATH"
 STAGE_DIR="$(mktemp -d)"
@@ -55,16 +57,17 @@ hdiutil create \
     -format UDZO \
     "$DMG_PATH"
 
-echo "==> 3/5 Signing ReelBrief.dmg..."
+echo "==> 3/5 Signing ${DMG_PATH##*/}..."
 codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
 
-echo "==> 4/5 Submitting ReelBrief.dmg to Apple Notarization service..."
+echo "==> 4/5 Submitting ${DMG_PATH##*/} to Apple Notarization service..."
 xcrun notarytool submit "$DMG_PATH" \
     --keychain-profile "$NOTARY_PROFILE" \
     --wait
 
 echo "==> 5/5 Stapling notarization ticket & verifying Gatekeeper..."
 xcrun stapler staple "$DMG_PATH"
+xcrun stapler validate "$DMG_PATH"
 spctl -a -vv -t open --context context:primary-signature "$DMG_PATH"
 
 echo ""
