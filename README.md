@@ -93,9 +93,10 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 
 - **macOS 15+ (Apple silicon)**: [ReelBrief 1.0.0](https://github.com/vokativ/reelbrief/releases/latest). Download `ReelBrief-1.0.0-macos.dmg`, open it, and drag ReelBrief to Applications. It is signed and notarized by Apple.
 - **Windows**: the Microsoft Store, *on the way*.
-- **Linux**: packages for the major distros, aiming for their official repos, *on the way*.
+- **Arch Linux / Omarchy (x86_64, preview)**: [ReelBrief 1.0.0](https://github.com/vokativ/reelbrief/releases/tag/v1.0.0). Download `reelbrief-1.0.0-1-x86_64.pkg.tar.zst` and run `sudo pacman -U ./reelbrief-1.0.0-1-x86_64.pkg.tar.zst`, then open ReelBrief from the app launcher.
+- **Other Linux distros**: packages for the major distros, aiming for their official repos, *on the way*.
 
-Until then, Windows and Linux users can build it themselves: see **Build it yourself** under [The Details](#the-details).
+Until then, Windows users and other Linux distros can build it themselves: see **Build it yourself** under [The Details](#the-details).
 
 ---
 

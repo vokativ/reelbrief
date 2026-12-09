@@ -169,16 +169,19 @@ jobs:
         if: matrix.family == 'arch'
         run: |
           # cmake + Qt: the PKGBUILD builds the tray app too (makepkg does not install makedepends without -s)
-          pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg cmake qt6-base qt6-declarative qt6-shadertools
+          pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg cmake qt6-base qt6-declarative qt6-shadertools \
+            qt6-wayland layer-shell-qt gpu-screen-recorder
           useradd -m builder
           mkdir -p /home/builder/pkg
           # The tarball name carries the version; its top directory is the same name
           tarball=$(basename "$(ls "$GITHUB_WORKSPACE"/dist/reelbrief-*.tar.gz | head -n 1)")
           top="${tarball%.tar.gz}"
           cp "$GITHUB_WORKSPACE/dist/$tarball" /home/builder/pkg/
-          # Extract the PKGBUILD from the tarball and point it at the local source
+          # Use the current commit's archive and checksum instead of the published tag's.
           tar -xzf "/home/builder/pkg/$tarball" -C /tmp "$top/cross-platform/packaging/linux/PKGBUILD"
+          checksum=$(sha256sum "/home/builder/pkg/$tarball")
           sed -e "s|^source=.*|source=(\"$tarball\")|" \
+              -e "s|^sha256sums=.*|sha256sums=('${checksum%% *}')|" \
               -e 's|RUSTUP_TOOLCHAIN=stable|RUSTUP_TOOLCHAIN=1.100.1|' \
               "/tmp/$top/cross-platform/packaging/linux/PKGBUILD" > /home/builder/pkg/PKGBUILD
           chown -R builder /home/builder

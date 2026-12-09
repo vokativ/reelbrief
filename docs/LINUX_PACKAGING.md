@@ -64,6 +64,12 @@ Each job is billed rounded up to a whole minute.
 ## Known gaps
 - **The tray app (`reelbrief-desktop`, Qt Quick) is packaged only in the Arch `PKGBUILD`.** The `.deb`, `.rpm` and AppImage still ship `reelbrief-cli` alone, and their launcher entry starts the CLI in a terminal. Adding the app there means a Qt 6 build step per distro (Ubuntu 24.04 / Mint 22 ship Qt 6.4, the floor `desktop.yml` already tests) and `Depends: qt6 runtime` lines.
 - **openSUSE:** the `.rpm` requires the files `/usr/bin/ffmpeg` and `/usr/bin/ffprobe` rather than a package name, so dnf and zypper each find whichever ffmpeg package the distro or RPM Fusion provides.
-- **AUR:** `PKGBUILD` uses `sha256sums=('SKIP')` and the `stable` toolchain; set real checksums and the pinned toolchain at the first tagged release, then publish to the AUR.
+- **AUR:** The Arch recipe pins the `v1.0.0` source archive by checksum. ReelBrief is not published to the AUR.
 - **APT/DNF repositories** for automatic updates (e.g. a GitHub Pages–hosted repo or Cloudsmith/packagecloud) are not set up yet — today users download packages from Releases.
+- **Signing:** the Arch package attached to the v1.0.0 release is unsigned (only its SHA-256 is in the release notes). Signing needs a dedicated release key (`makepkg --sign --key <fingerprint>` or a detached `.sig`) and a trusted place to publish its fingerprint; revisit together with installing through a package manager (AUR or our own repository).
 - **Whisper** is still an external install on Linux; bundling it is item 1 in [PLATFORM_PARITY.md](PLATFORM_PARITY.md). Arch has `whisper-cpp` in extra (an optdepends of the PKGBUILD); Debian 14 and Ubuntu 26.10+ have `whisper.cpp-tools`; Fedora's `whisper-cpp` has no command-line tool, so it must be built from source.
+
+### For 1.0.1
+
+- Make the Arch app's About dialog and `--version` report the release version. The first Arch package is `1.0.0`, but the app reports `0.1.0`.
+- Make prebuilt Arch packages resilient to Qt updates. The compiled QML currently uses private Qt symbols; verify that a package built against one Qt 6 minor still launches after upgrading to the next.
