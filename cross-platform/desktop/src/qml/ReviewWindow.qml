@@ -183,7 +183,7 @@ Window {
     ListView {
         id: list
         objectName: "notes"
-        anchors { left: parent.left; right: parent.right; top: topLine.bottom; bottom: footer.top }
+        anchors { left: parent.left; right: parent.right; top: topLine.bottom; bottom: footerBar.top }
         clip: true
         spacing: 12
         topMargin: 14
@@ -404,7 +404,7 @@ Window {
 
     // Bottom: the "show this every time" switch, what went wrong, and the buttons.
     Item {
-        id: footer
+        id: footerBar
         objectName: "footer"
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         height: 64
