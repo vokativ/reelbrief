@@ -35,7 +35,7 @@ Limits below come from Microsoft Learn ([Store listing](https://learn.microsoft.
 Additional system requirements text (max 11 items, 200 characters each):
 
 - Minimum: Windows 10 version 2004 or later (x64)
-- Minimum: Free disk space for recordings (the package size is not measured yet: check the .msix size and state it)
+- Minimum: About 500 MB of free disk space for the app (the speech model is included), plus space for your recordings
 - Recommended: A microphone, to speak your notes
 - Recommended: Windows 11
 - Optional: Android phone with USB debugging, plus scrcpy and adb installed (phone mode only)
@@ -165,7 +165,7 @@ offline
 
 | Asset | Plan |
 | :--- | :--- |
-| 1:1 App tile icon 300 x 300 | Upload (from `Resources\AppIcon.png`, PNG, 300 x 300). Recommended: otherwise the Store uses the package image. |
+| 1:1 App tile icon 300 x 300 | Upload `store-tile-300x300.png` (made from `Resources\AppIcon.png`, PNG, 300 x 300). Recommended: otherwise the Store uses the package image. |
 | Poster art 2:3, box art 1:1 | Skip (they apply to games). |
 | 16:9 Super hero art 1920 x 1080 | Skip; optional, no UI and no text allowed in it. |
 | Trailer | Skip. |
@@ -173,10 +173,10 @@ offline
 ### Copyright and trademark info
 
 ```
-© 2026 Nemanja Grujicic
+© 2026 Nemanja G
 ```
 
-Matches `NOTICE` ("Copyright 2026 Nemanja Grujicic"). Limit 200 characters *(check)*. The publisher display name `Nemanja G` is separate and unchanged.
+Uses the publisher display name `Nemanja G`, so the Store listing shows no more of your name than the publisher line already does. Limit 200 characters *(check)*.
 
 ### Additional license terms
 
@@ -184,28 +184,26 @@ Leave blank (the Standard Application License Terms apply) or paste `Apache Lice
 
 ### Screenshots (Desktop, PNG, 1366 x 768 or larger, 4K supported, max 50 MB each; min 1, max 10; caption ≤200 characters)
 
-Capture on Windows 11 at 1920 x 1080 (or larger, same 16:9 ratio), light mode, no personal data on screen, Windows taskbar visible. Keep the important part in the top two-thirds; no added logos or marketing text. Real captures only. Do not use the offscreen renders from `--screenshot` as the only images. Names: `store-01-*.png`.
+Captured on 2026-12-10 on Windows 11 (4K screen, light mode) from the installed 1.1.0 package, cropped to 16:9. The demo content is a made-up web page ("Acme Tasks" settings) in a clean browser window: no account, profile, real website or personal file path appears. The files are kept outside the repo, next to the tile icon. Upload them in this order:
 
-| # | App state to capture | Caption |
+| # | File | Caption |
 | :-: | :--- | :--- |
-| 1 | The panel opened from the tray, idle, Brief mode selected, both Microphone and Computer sound switches on | Pick a mode and press Record, or use Ctrl+Shift+9 |
-| 2 | The recording pill at the bottom of a real app window being demonstrated (for example a settings screen with a visible problem), timer running, 2 flags | Talk and flag moments while you click through |
-| 3 | The panel while recording (REC state, mode locked) | Recording: the panel shows the timer and flags |
-| 4 | The Check Your Notes window right after a recording, several notes visible, one note's screenshot shown | Check your notes before you share them |
-| 5 | `FEEDBACK.md` of a finished brief opened in an editor (VS Code or Notepad), showing the "notes at a glance" table and the first note | One numbered note per thing you said |
-| 6 | The `screenshots` folder in File Explorer (large icons), showing `01a-before.png` / `01a-after.png` / `01a-context.png` | Each note comes with before and after screenshots |
-| 7 | One before/after pair opened side by side (an image viewer) showing a small UI change zoomed in | Changes are zoomed in and outlined |
-| 8 | Setup window: microphone check ticked, save folder shown | Setup: permissions, modes and where briefs go |
-| 9 | Settings window, Advanced section with the click-logging switch visible but off | Optional click logging, off by default |
-| 10 | The panel's source picker open, showing a screen and an Android phone | Record a screen, one app or an Android phone |
+| 1 | `store-01-panel.png` | Pick a mode and a screen, then press Record or Ctrl+Shift+9 |
+| 2 | `store-02-recording-pill.png` | Talk and flag moments with Ctrl+Shift+8 while you click through |
+| 3 | `store-03-panel-recording.png` | The panel shows the timer while you record |
+| 4 | `store-04-check-your-notes.png` | Check your notes, fix a word, then copy one prompt for your AI |
+| 5 | `store-05-feedback-md.png` | One numbered note per thing you said, ready for your AI assistant |
+| 6 | `store-06-before-after.png` | Things that flash by are caught, zoomed in and outlined |
+| 7 | `store-07-setup.png` | Setup checks the microphone, the speech tools and where briefs go |
+| 8 | `store-08-settings.png` | Settings: click logging is optional and off by default |
 
-Use a throw-away demo app or a staged dummy project; do not show real customers, tokens or file paths with your user name. Use the same demo content across shots 2, 4, 5, 6 and 7 so they tell one story. 5 to 8 shots is the recommended count; 1 is the minimum.
+The recording pill hides itself from screen capture, so shot 2 was taken from a build run with `REELBRIEF_NO_HIDE=1`; everything else is the Store build as installed.
 
 ---
 
 ## 6. Submission options
 
-### Notes for certification (limit 2000 characters *(check)*)
+### Notes for certification (limit 6000; entered under Supplemental info → Additional Testing Information)
 
 ```
 ReelBrief is a free desktop screen and voice recorder that turns a recording into written notes with screenshots. No account or sign-in is needed. It makes no network connections: everything runs on this PC and the speech model is bundled in the package.
@@ -227,10 +225,10 @@ Restricted capability runFullTrust: see the justification field. The microphone 
 ### Restricted capability justification (`runFullTrust`)
 
 ```
-ReelBrief is a Win32 (C++/Qt) desktop program, not a UWP app, so it must run with full trust (runFullTrust) to work. It uses Desktop Duplication and Media Foundation to record the screen the user chooses, WASAPI to record the microphone and the computer's sound, global hotkeys (RegisterHotKey) so the user can start, flag and stop a recording from any app, and optional low-level mouse and UI Automation hooks for a click log that is off by default. After a recording it starts its own bundled console tools (reelbrief-cli.exe, ffmpeg.exe, ffprobe.exe and whisper-cli.exe, all in the package) to make the notes, and, only if the user chooses phone mode, adb and scrcpy that the user installed. None of this can run inside an AppContainer. All processing is local; nothing is uploaded. Recordings are written only to folders the user chooses and to the app's own data folder.
+ReelBrief is a Win32 (C++/Qt) desktop app, not UWP. It records the screen with Desktop Duplication and Media Foundation, the mic and system sound with WASAPI, uses global hotkeys (RegisterHotKey) and an optional, off-by-default click log (mouse hook + UI Automation). It runs its bundled tools (reelbrief-cli, ffmpeg, ffprobe, whisper-cli) to make notes. None of this works in an AppContainer. All processing is local; nothing is uploaded.
 ```
 
-(≈1,000 characters; limit for this field is not stated on the pages I read *(check)*.)
+(439 characters; the field allows 500.) Submission 1 went to certification on 2026-12-10 with these texts, category Developer tools › Utilities (secondary Productivity), price Free, all markets, IARC 3+ / Everyone.
 
 ---
 
