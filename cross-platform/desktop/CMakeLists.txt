@@ -264,6 +264,9 @@ if(REELBRIEF_BUILD_TESTS)
     set_tests_properties(winrecorder PROPERTIES ENVIRONMENT "${TEST_ENV}")
   endif()
 
-  # `qmllint`: zero warnings across the QML module.
-  add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)
+  # `qmllint`: zero warnings across the QML module. Qt 6.4's qmllint cannot resolve inline components used
+  # from another file (SettingsRow.ActionButton) and reports hundreds of false warnings, so it runs on 6.5+.
+  if(Qt6_VERSION VERSION_GREATER_EQUAL 6.5)
+    add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)
+  endif()
 endif()
