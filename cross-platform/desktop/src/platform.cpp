@@ -28,6 +28,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <appmodel.h>
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011 // Windows 10 2004+; older builds ignore the call
 #endif
@@ -269,8 +270,11 @@ void Platform::configurePill(QWindow *window)
     }
 #ifdef Q_OS_WIN
     // Keep the pill out of screen capture and recordings (including our own). REELBRIEF_NO_HIDE=1 leaves it
-    // visible, for screenshots of the app itself.
-    if (!qEnvironmentVariableIsSet("REELBRIEF_NO_HIDE"))
+    // visible for screenshots of the app itself, but only in a build run outside the MSIX package: the
+    // installed (Store) app always hides it.
+    UINT32 packageNameLength = 0;
+    const bool packaged = GetCurrentPackageFullName(&packageNameLength, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+    if (packaged || !qEnvironmentVariableIsSet("REELBRIEF_NO_HIDE"))
         SetWindowDisplayAffinity(reinterpret_cast<HWND>(window->winId()), WDA_EXCLUDEFROMCAPTURE);
 #endif
 }
