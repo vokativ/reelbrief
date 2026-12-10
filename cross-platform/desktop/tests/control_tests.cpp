@@ -354,7 +354,7 @@ private slots:
         QCOMPARE(r.out.trimmed(), u"ok recording"_s);
 
         r = run({u"--flag"_s});
-        QCOMPARE(r.exitCode, 0);
+        QVERIFY2(r.exitCode == 0, qPrintable(u"exit %1: %2 %3"_s.arg(r.exitCode).arg(r.out, r.err)));
         QCOMPARE(r.out.trimmed(), u"ok flags=1"_s);
         r = run({u"--flag"_s});
         QCOMPARE(r.out.trimmed(), u"ok flags=2"_s);
