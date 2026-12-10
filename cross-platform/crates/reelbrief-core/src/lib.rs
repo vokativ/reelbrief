@@ -15,6 +15,7 @@ pub mod models;
 pub mod planner;
 pub mod render;
 pub mod report;
+pub mod review;
 pub mod segmenter;
 pub mod subtitles;
 pub mod timeline;
@@ -35,9 +36,9 @@ use crate::timeline::frame_at;
 use crate::whisper::{HardwareBackend, WhisperConfig, WhisperError};
 use std::collections::HashSet;
 use std::env;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -168,10 +169,12 @@ pub fn process_session_with_receipt(
     let input = absolute_path(&config.video_path);
     let result = process_session_with_progress(config, on_progress)?;
     if let Some(receipt) = receipt {
-        write_receipt(receipt, &input, config.job.as_deref(), &result).map_err(|err| CoreError::Receipt {
-            path: receipt.to_path_buf(),
-            session: absolute_path(&result.session_dir),
-            reason: err.to_string(),
+        write_receipt(receipt, &input, config.job.as_deref(), &result).map_err(|err| {
+            CoreError::Receipt {
+                path: receipt.to_path_buf(),
+                session: absolute_path(&result.session_dir),
+                reason: err.to_string(),
+            }
         })?;
     }
     Ok(result)
@@ -203,7 +206,10 @@ fn receipt_identity(path: &Path) -> PathBuf {
         return real;
     }
     let absolute = absolute_path(path);
-    match (absolute.parent().map(fs::canonicalize), absolute.file_name()) {
+    match (
+        absolute.parent().map(fs::canonicalize),
+        absolute.file_name(),
+    ) {
         (Some(Ok(parent)), Some(name)) => parent.join(name),
         _ => absolute,
     }
@@ -211,7 +217,8 @@ fn receipt_identity(path: &Path) -> PathBuf {
 
 /// A job id: 1 to 64 letters, digits or `-`.
 pub fn validate_job_id(job: &str) -> Result<(), String> {
-    if (1..=64).contains(&job.len()) && job.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    if (1..=64).contains(&job.len()) && job.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         Ok(())
     } else {
         Err("--job must be 1 to 64 letters, digits or dashes".to_string())
@@ -251,17 +258,71 @@ pub fn write_receipt(
         "prompt": result.prompt,
     });
     if let (Some(job), Some(object)) = (job, body.as_object_mut()) {
-        object.insert("job".to_string(), serde_json::Value::String(job.to_string()));
+        object.insert(
+            "job".to_string(),
+            serde_json::Value::String(job.to_string()),
+        );
     }
-    let bytes = serde_json::to_vec(&body)?;
+    publish_receipt_bytes(receipt, &serde_json::to_vec(&body)?)
+}
 
+/// Refuses a `review --receipt` path that already holds a file (nothing is ever replaced), before the
+/// review changes anything.
+pub fn preflight_review_receipt(receipt: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(receipt).is_ok() {
+        return Err(format!(
+            "--receipt {} already exists; pick a new file name (nothing is replaced)",
+            receipt.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The prompt for a reviewed brief: names the session folder itself (made absolute) and counts the
+/// pictures of the notes that are still in it.
+pub fn review_prompt(session_dir: &Path, metadata: &SessionMetadata) -> String {
+    agent_prompt(&absolute_path(session_dir), metadata.image_count())
+}
+
+/// Writes the handoff file of `reelbrief-cli review` once the edits are saved (JSON):
+/// `{"version":1,"session":…,"report":…,"prompt":…}` with absolute paths, published like
+/// [`write_receipt`]: never replacing a file that is already at `receipt`.
+pub fn write_review_receipt(
+    receipt: &Path,
+    session_dir: &Path,
+    prompt: &str,
+) -> std::io::Result<()> {
+    let session = absolute_path(session_dir);
+    let text = |path: &Path| -> std::io::Result<String> {
+        path.to_str().map(str::to_string).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("the path {} is not valid text", path.display()),
+            )
+        })
+    };
+    let body = serde_json::json!({
+        "version": 1,
+        "session": text(&session)?,
+        "report": text(&session.join("FEEDBACK.md"))?,
+        "prompt": prompt,
+    });
+    publish_receipt_bytes(receipt, &serde_json::to_vec(&body)?)
+}
+
+/// Writes `bytes` to a file only this call creates, then publishes it at `receipt` without replacing
+/// anything: if a file is already there it stays untouched and this fails.
+fn publish_receipt_bytes(receipt: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = receipt
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = receipt.with_file_name(format!(".{name}.{}.tmp", unique_suffix()));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    let published = std::io::Write::write_all(&mut file, &bytes)
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let published = std::io::Write::write_all(&mut file, bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
@@ -339,7 +400,8 @@ pub fn process_session_with_progress(
     report::ensure_gitignore(&feedback_root)?;
 
     // Named after when Record was pressed, like the macOS app
-    let session_dir = claim_session_dir(&feedback_root.join(session_id_for(&recording_start(config))))?;
+    let session_dir =
+        claim_session_dir(&feedback_root.join(session_id_for(&recording_start(config))))?;
     if let Some(job) = config.job.as_deref() {
         // The desktop app checks this file against the receipt before it trusts either
         let mut file = fs::OpenOptions::new()
@@ -694,8 +756,8 @@ fn keep_recording(
     let kept = session_dir.join(video_file_name(session_dir, &ext));
     if config.keep_copy {
         let temp = session_dir.join(format!(".{}.part", unique_suffix()));
-        let copied = copy_checked(&config.video_path, &temp)
-            .and_then(|()| publish_no_replace(&temp, &kept));
+        let copied =
+            copy_checked(&config.video_path, &temp).and_then(|()| publish_no_replace(&temp, &kept));
         return match copied {
             Ok(()) => Ok(kept),
             Err(err) => {
@@ -722,7 +784,9 @@ fn keep_recording(
 fn copy_checked(from: &Path, to: &Path) -> std::io::Result<()> {
     let copied = fs::copy(from, to)?;
     if copied != fs::metadata(from)?.len() || copied != fs::metadata(to)?.len() {
-        return Err(std::io::Error::other("the copy is not as long as the recording"));
+        return Err(std::io::Error::other(
+            "the copy is not as long as the recording",
+        ));
     }
     Ok(())
 }
@@ -823,16 +887,19 @@ fn recording_start(config: &ProcessConfig) -> chrono::DateTime<chrono::Local> {
     use chrono::TimeZone;
     let now = chrono::Local::now();
     if let Some(epoch) = config.recording_start_epoch {
-        if let chrono::LocalResult::Single(t) = chrono::Local.timestamp_millis_opt((epoch * 1000.0) as i64) {
+        if let chrono::LocalResult::Single(t) =
+            chrono::Local.timestamp_millis_opt((epoch * 1000.0) as i64)
+        {
             return t;
         }
     }
-    let modified = fs::metadata(&config.video_path).and_then(|m| m.modified()).ok();
+    let modified = fs::metadata(&config.video_path)
+        .and_then(|m| m.modified())
+        .ok();
     if let (Some(modified), Ok(duration)) = (modified, media::duration(&config.video_path)) {
         if duration > 0.0 {
-            let start: chrono::DateTime<chrono::Local> = (modified
-                - std::time::Duration::from_secs_f64(duration))
-            .into();
+            let start: chrono::DateTime<chrono::Local> =
+                (modified - std::time::Duration::from_secs_f64(duration)).into();
             if start <= now {
                 return start;
             }
@@ -893,8 +960,14 @@ mod tests {
             // built like the code does, so the separators match on Windows (`\`) too
             session.join("FEEDBACK.md").display()
         )));
-        assert!(prompt.contains(&format!("{}{sep}`).", session.join("screenshots").display())));
-        assert!(!prompt.contains("latest"), "the prompt names the session, not `feedback/latest`");
+        assert!(prompt.contains(&format!(
+            "{}{sep}`).",
+            session.join("screenshots").display()
+        )));
+        assert!(
+            !prompt.contains("latest"),
+            "the prompt names the session, not `feedback/latest`"
+        );
         assert!(prompt.contains(&format!("screenshots{sep}`).")));
         assert!(prompt
             .contains("Before changing any code:\n1. Turn the notes into a numbered issue list"));
@@ -939,17 +1012,24 @@ mod tests {
     #[test]
     fn kept_video_is_named_after_the_session() {
         let dir = Path::new("/tmp/feedback/2026-12-07_16-12-05");
-        assert_eq!(video_file_name(dir, "mp4"), "ReelBrief_2026-12-07_16-12-05.mp4");
+        assert_eq!(
+            video_file_name(dir, "mp4"),
+            "ReelBrief_2026-12-07_16-12-05.mp4"
+        );
     }
 
     #[test]
     fn session_is_named_after_recording_start() {
-        let mut config = ProcessConfig::new(PathBuf::from("/nonexistent.mp4"), PathBuf::from("/tmp"));
+        let mut config =
+            ProcessConfig::new(PathBuf::from("/nonexistent.mp4"), PathBuf::from("/tmp"));
         config.recording_start_epoch = Some(1_765_000_000.0);
         let expected = chrono::DateTime::from_timestamp(1_765_000_000, 0)
             .unwrap()
             .with_timezone(&chrono::Local);
-        assert_eq!(session_id_for(&recording_start(&config)), session_id_for(&expected));
+        assert_eq!(
+            session_id_for(&recording_start(&config)),
+            session_id_for(&expected)
+        );
     }
 
     fn ffmpeg_ok(args: &[&str]) -> bool {
@@ -970,18 +1050,42 @@ mod tests {
         let video = base.join("screen.mp4");
         let mic = base.join("mic.wav");
         assert!(ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
-            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
-            "-map", "0:v", "-map", "1:a", "-metadata:s:a:0", "handler_name=Computer sound",
-            "-c:v", "mpeg4", "-c:a", "aac", video.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-metadata:s:a:0",
+            "handler_name=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            video.to_str().unwrap(),
         ]));
-        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        assert!(ffmpeg_ok(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            mic.to_str().unwrap()
+        ]));
 
         let mut config = ProcessConfig::new(video.clone(), base.clone());
         config.separate_audio_path = Some(mic.clone());
         let kept = keep_recording(&config, &session, Some(0)).unwrap();
         assert_eq!(kept.extension().unwrap(), "mov");
-        assert!(!video.exists(), "the original is removed once the combined file is verified");
+        assert!(
+            !video.exists(),
+            "the original is removed once the combined file is verified"
+        );
         let titles: Vec<_> = media::audio_streams(&kept)
             .unwrap()
             .into_iter()
@@ -1001,7 +1105,11 @@ mod tests {
         let err = keep_recording(&config, &session2, Some(0)).unwrap_err();
         assert!(matches!(err, CoreError::KeepVideo(_)), "{err:?}");
         assert!(video2.is_file() && bad_mic.is_file());
-        assert_eq!(fs::read_dir(&session2).unwrap().count(), 0, "nothing of ours is left behind");
+        assert_eq!(
+            fs::read_dir(&session2).unwrap().count(),
+            0,
+            "nothing of ours is left behind"
+        );
 
         // No identifiable microphone: never saved as if complete
         config.separate_audio_path = Some(mic.clone());
@@ -1020,12 +1128,33 @@ mod tests {
         let video = base.join("screen.mkv");
         let mic = base.join("mic.wav");
         assert!(ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
-            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
-            "-map", "0:v", "-map", "1:a", "-metadata:s:a:0", "title=Computer sound",
-            "-c:v", "mpeg4", "-c:a", "libopus", video.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-metadata:s:a:0",
+            "title=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "libopus",
+            video.to_str().unwrap(),
         ]));
-        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        assert!(ffmpeg_ok(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            mic.to_str().unwrap()
+        ]));
         let mut config = ProcessConfig::new(video.clone(), base.clone());
         config.separate_audio_path = Some(mic.clone());
         let kept = keep_recording(&config, &session, Some(0)).unwrap();
@@ -1036,7 +1165,11 @@ mod tests {
             .map(|s| s.title.unwrap_or_default())
             .collect();
         assert_eq!(titles, vec!["Microphone", "Computer sound"]);
-        assert_eq!(fs::read_dir(&session).unwrap().count(), 1, "only the kept video is in the folder");
+        assert_eq!(
+            fs::read_dir(&session).unwrap().count(),
+            1,
+            "only the kept video is in the folder"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1087,23 +1220,41 @@ mod tests {
         let mut config = ProcessConfig::new(video, base.clone());
         config.separate_audio_path = Some(base.join("nope.wav"));
         let result = process_session(&config);
-        assert!(matches!(result, Err(CoreError::AudioNotFound(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(CoreError::AudioNotFound(_))),
+            "{result:?}"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn windows_verbatim_prefixes_are_removed() {
-        let plain = |s: &str| without_verbatim_prefix(PathBuf::from(s)).to_string_lossy().into_owned();
-        assert_eq!(plain(r"\\?\C:\Users\me\video.mp4"), r"C:\Users\me\video.mp4");
-        assert_eq!(plain(r"\\?\UNC\server\share\v.mp4"), r"\\server\share\v.mp4");
+        let plain = |s: &str| {
+            without_verbatim_prefix(PathBuf::from(s))
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(
+            plain(r"\\?\C:\Users\me\video.mp4"),
+            r"C:\Users\me\video.mp4"
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\v.mp4"),
+            r"\\server\share\v.mp4"
+        );
         assert_eq!(plain("/home/me/v.mp4"), "/home/me/v.mp4");
         assert_eq!(plain(r"\\?\Volume{1234}\v.mp4"), r"\\?\Volume{1234}\v.mp4");
     }
 
     fn tiny_silent_video(path: &Path) {
         assert!(ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
-            "-c:v", "mpeg4", path.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-c:v",
+            "mpeg4",
+            path.to_str().unwrap(),
         ]));
     }
 
@@ -1122,21 +1273,34 @@ mod tests {
         config.recording_start_epoch = Some(1_765_000_000.0);
         let result = process_session_with_receipt(&config, Some(&receipt), |_| {}).unwrap();
 
-        assert!(video.is_file(), "keep-copy never moves or deletes the input");
+        assert!(
+            video.is_file(),
+            "keep-copy never moves or deletes the input"
+        );
         let kept = result.kept_video_path.clone().unwrap();
-        assert_eq!(fs::read(&kept).unwrap(), fs::read(&video).unwrap(), "byte-identical copy");
+        assert_eq!(
+            fs::read(&kept).unwrap(),
+            fs::read(&video).unwrap(),
+            "byte-identical copy"
+        );
         assert!(!base.join("receipt.json.tmp").exists());
 
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
         let object = json.as_object().unwrap();
         let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["input", "prompt", "report", "session", "version", "video"]);
+        assert_eq!(
+            keys,
+            ["input", "prompt", "report", "session", "version", "video"]
+        );
         let session = absolute_path(&result.session_dir);
         assert_eq!(json["version"], 1);
         assert_eq!(json["input"], absolute_path(&video).to_str().unwrap());
         assert_eq!(json["session"], session.to_str().unwrap());
-        assert_eq!(json["report"], session.join("FEEDBACK.md").to_str().unwrap());
+        assert_eq!(
+            json["report"],
+            session.join("FEEDBACK.md").to_str().unwrap()
+        );
         assert_eq!(json["video"], absolute_path(&kept).to_str().unwrap());
         assert!(kept.starts_with(&result.session_dir));
         assert_eq!(json["prompt"], result.prompt.as_str());
@@ -1155,7 +1319,8 @@ mod tests {
         config.recording_start_epoch = Some(1_765_000_100.0);
         let receipt2 = base.join("receipt2.json");
         process_session_with_receipt(&config, Some(&receipt2), |_| {}).unwrap();
-        let json2: serde_json::Value = serde_json::from_slice(&fs::read(&receipt2).unwrap()).unwrap();
+        let json2: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt2).unwrap()).unwrap();
         assert!(json2["video"].is_null());
         let _ = fs::remove_dir_all(&base);
     }
@@ -1180,8 +1345,13 @@ mod tests {
         // A microphone file that only has computer sound: the video cannot be kept as complete
         let audio = base.join("computer.mka");
         assert!(ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-            "-metadata:s:a:0", "title=Computer sound", audio.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-metadata:s:a:0",
+            "title=Computer sound",
+            audio.to_str().unwrap(),
         ]));
         config.recording_start_epoch = Some(1_765_000_100.0);
         config.separate_audio_path = Some(audio.clone());
@@ -1193,7 +1363,11 @@ mod tests {
         assert!(!receipt.exists() && !base.join("receipt.json.tmp").exists());
         assert!(video.is_file() && audio.is_file());
         #[cfg(unix)]
-        assert_eq!(fs::read_link(&latest).unwrap(), before, "`latest` still points at the earlier session");
+        assert_eq!(
+            fs::read_link(&latest).unwrap(),
+            before,
+            "`latest` still points at the earlier session"
+        );
         assert!(latest.join("FEEDBACK.md").is_file());
         assert_eq!(
             fs::canonicalize(&latest).unwrap(),
@@ -1210,19 +1384,44 @@ mod tests {
         let video = base.join("screen.mp4");
         let mic = base.join("mic.wav");
         assert!(ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
-            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
-            "-map", "0:v", "-map", "1:a", "-metadata:s:a:0", "handler_name=Computer sound",
-            "-c:v", "mpeg4", "-c:a", "aac", video.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-metadata:s:a:0",
+            "handler_name=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            video.to_str().unwrap(),
         ]));
-        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        assert!(ffmpeg_ok(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            mic.to_str().unwrap()
+        ]));
         let original = fs::read(&video).unwrap();
         let mut config = ProcessConfig::new(video.clone(), base.clone());
         config.separate_audio_path = Some(mic.clone());
         config.keep_copy = true;
         let kept = keep_recording(&config, &session, Some(0)).unwrap();
         assert_eq!(kept.extension().unwrap(), "mov");
-        assert_eq!(fs::read(&video).unwrap(), original, "the input video is not touched");
+        assert_eq!(
+            fs::read(&video).unwrap(),
+            original,
+            "the input video is not touched"
+        );
         assert!(mic.is_file());
         let _ = fs::remove_dir_all(&base);
     }
@@ -1237,23 +1436,62 @@ mod tests {
         let video = base.join("screen.mkv");
         let mic = base.join("mic.wav");
         assert!(ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
-            "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
-            "-i", srt.to_str().unwrap(),
-            "-map", "0:v", "-map", "1:a", "-map", "2:s", "-metadata:s:a:0", "title=Computer sound",
-            "-c:v", "mpeg4", "-c:a", "libopus", "-c:s", "srt", video.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-i",
+            srt.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:s",
+            "-metadata:s:a:0",
+            "title=Computer sound",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "libopus",
+            "-c:s",
+            "srt",
+            video.to_str().unwrap(),
         ]));
-        assert!(ffmpeg_ok(&["-f", "lavfi", "-i", "sine=frequency=440:duration=2", mic.to_str().unwrap()]));
+        assert!(ffmpeg_ok(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            mic.to_str().unwrap()
+        ]));
         let mut config = ProcessConfig::new(video.clone(), base.clone());
         config.separate_audio_path = Some(mic.clone());
         match keep_recording(&config, &session, Some(0)) {
             Ok(kept) => {
                 let streams = std::process::Command::new("ffprobe")
-                    .args(["-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
+                    .args([
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "s",
+                        "-show_entries",
+                        "stream=codec_type",
+                        "-of",
+                        "csv=p=0",
+                    ])
                     .arg(&kept)
                     .output()
                     .unwrap();
-                assert_eq!(String::from_utf8_lossy(&streams.stdout).trim(), "subtitle", "the subtitle was dropped");
+                assert_eq!(
+                    String::from_utf8_lossy(&streams.stdout).trim(),
+                    "subtitle",
+                    "the subtitle was dropped"
+                );
                 assert!(!video.exists());
             }
             Err(err) => {
@@ -1267,9 +1505,18 @@ mod tests {
 
     fn audio_video(path: &Path, title: Option<&str>) {
         let mut args = vec![
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=2",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-            "-map", "0:v", "-map", "1:a",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
         ];
         let meta = title.map(|t| format!("title={t}"));
         if let Some(meta) = &meta {
@@ -1283,7 +1530,10 @@ mod tests {
         titles
             .iter()
             .enumerate()
-            .map(|(i, t)| media::AudioStream { index_in_audio: i, title: t.map(str::to_string) })
+            .map(|(i, t)| media::AudioStream {
+                index_in_audio: i,
+                title: t.map(str::to_string),
+            })
             .collect()
     }
 
@@ -1377,7 +1627,10 @@ mod tests {
         config.keep_video = true;
 
         // the receipt is the recording (also spelled another way): refused, before any work
-        for spelled in [video.clone(), base.join("sub").join("..").join("screen.mp4")] {
+        for spelled in [
+            video.clone(),
+            base.join("sub").join("..").join("screen.mp4"),
+        ] {
             fs::create_dir_all(base.join("sub")).unwrap();
             let err = process_session_with_receipt(&config, Some(&spelled), |_| {}).unwrap_err();
             assert!(matches!(err, CoreError::Usage(_)), "{err:?}");
@@ -1421,10 +1674,16 @@ mod tests {
         assert!(fresh.is_file());
 
         // publishing over a file that appeared meanwhile fails and leaves it alone
-        let before: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let before: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         let err = write_receipt(&fresh, &video, None, &result).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        let mut after: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let mut after: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         let mut before = before;
         before.sort();
         after.sort();

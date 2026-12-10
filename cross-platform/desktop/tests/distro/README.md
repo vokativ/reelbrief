@@ -43,8 +43,8 @@ results/<date>.md       the table
 
 ## Check 1: build matrix (what it proves)
 
-One container per distro. Packages: the distro's own `qt6` base, declarative (+ QuickShapes/shader tools), wayland
-plugin, QtDBus, and `layer-shell-qt` where the distro packages the Qt 6 build. Then `cmake` configure, build,
+One container per distro. Packages: the distro's own `qt6` base, declarative (+ QuickShapes/shader tools), multimedia
+(the phone-mode microphone; with a backend plugin), wayland plugin, QtDBus, and `layer-shell-qt` where the distro packages the Qt 6 build. Then `cmake` configure, build,
 `ctest` offscreen (`ui`, `control`, `screenshot`, `qmllint`), and `--screenshot` into `results/<id>/shots/`.
 `LANG=C.UTF-8` is set in every container (a plain container has the `C` locale, where Qt prints a locale warning that
 a real desktop session never shows).

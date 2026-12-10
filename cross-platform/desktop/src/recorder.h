@@ -1,6 +1,7 @@
 #pragma once
 #include <QByteArray>
 #include <QObject>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 
@@ -29,6 +30,18 @@ struct RecordingResult {
     // sound (title "Computer sound").
     bool microphone = false;
     bool computerSound = false;
+    // Pixel size of the video; 0 when unknown (click positions in events.json need it).
+    int videoWidth = 0;
+    int videoHeight = 0;
+    // Phone recordings (see androidrecorder.h). The host microphone as a file of its own (WAV) when it is not a
+    // track of `filePath`; empty = none.
+    QString audioPath;
+    // The device log recorded alongside (`adb logcat -v epoch,usec`); empty = none.
+    QString logPath;
+    // Format of `logPath` as the CLI's --log-format takes it ("android"); empty when there is no log.
+    QString logFormat;
+    // What the brief calls the source ("Android · Pixel 8"); empty = "Desktop".
+    QString sourceLabel;
 };
 
 // Screen + sound capture of one platform. Everything is asynchronous: start() and stop() return at once and
@@ -47,6 +60,9 @@ public:
     // The caller is done with the last result: the notes are made, or it gave up. Until then the recording's
     // name stays claimed, so no other recording can be given a name the last one still uses.
     virtual void releaseRecording() {}
+    // The part of the desktop the video shows, in physical screen pixels (virtual-desktop coordinates), valid from
+    // started() until finished(). Empty when unknown or when the source is not this computer's screen (a phone).
+    virtual QRect captureRect() const { return {}; }
 
 signals:
     void started(qint64 startEpochMs);
@@ -67,7 +83,6 @@ inline const QString kMicrophoneTitle = QStringLiteral("Microphone");
 inline const QString kComputerSoundTitle = QStringLiteral("Computer sound");
 inline const QString kNeedsGsr = QStringLiteral("Recording needs gpu-screen-recorder on this computer for now.");
 inline const QString kNeedsFfmpeg = QStringLiteral("Recording needs ffmpeg on this computer for now.");
-inline const QString kNotOnWindows = QStringLiteral("Recording isn't available on Windows yet.");
 
 // Titles of the audio tracks that are recorded, in file order. Empty when no sound is recorded.
 QStringList audioTrackTitles(const RecordingOptions &options);
@@ -82,6 +97,12 @@ struct GsrCapture {
 QStringList gsrArguments(const GsrCapture &capture);
 // ffmpeg command line that turns gpu-screen-recorder's .mkv into the .mp4 with titled audio tracks.
 QStringList remuxArguments(const QString &input, const QString &output, const RecordingOptions &options);
+// Windows: ffmpeg command line that muxes the native capture's pieces into the final .mp4 in one pass: the video
+// stream is copied, each WAV (in the device's own format) is encoded to AAC. `micWav` is used only when
+// options.microphone, `soundWav` only when options.computerSound; titles, handler names and dispositions follow
+// remuxArguments. With both switches off it is a plain stream copy of the video.
+QStringList winMuxArguments(const QString &video, const QString &micWav, const QString &soundWav, const QString &output,
+                            const RecordingOptions &options);
 
 // The `<output>.ts` file written by `-write-first-frame-ts yes`: a header line, then "<monotonic us>\t<realtime us>".
 // Returns the realtime part as epoch milliseconds, nothing while the numbers line is missing or incomplete.
@@ -110,10 +131,10 @@ inline const QString kReservationSuffix = QStringLiteral(".reserved");
 QString reserveRecordingStem(const QString &dir, const QString &baseName,
                              const std::function<void(const QString &stem)> &beforeClaim = {});
 
-// Whether a captured .mkv has picture. NoVideo only when ffprobe ran, exited 0 and listed streams without a
-// video one. Unknown for everything else (no ffprobe, it hung, crashed, failed or said something unreadable):
-// such a file is kept, never deleted.
+// Whether a captured recording file (.mkv on Linux, the intermediate .mp4 on Windows) has picture. NoVideo only
+// when ffprobe ran, exited 0 and listed streams without a video one. Unknown for everything else (no ffprobe, it
+// hung, crashed, failed or said something unreadable): such a file is kept, never deleted.
 enum class VideoProbe { Video, NoVideo, Unknown };
-VideoProbe probeVideo(const QString &mkv);
+VideoProbe probeVideo(const QString &file);
 
 } // namespace recorder

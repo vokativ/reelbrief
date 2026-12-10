@@ -1,11 +1,15 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use reelbrief_core::deps::check_dependencies;
+use reelbrief_core::deps::inspect_dependencies;
 use reelbrief_core::diff::Sensitivity;
 use reelbrief_core::logs::DeviceLogPlatform;
 use reelbrief_core::models::RecordingEventLog;
-use reelbrief_core::whisper::WhisperConfig;
-use reelbrief_core::{process_session_with_receipt, ProcessConfig, ProcessingStage};
-use std::path::PathBuf;
+use reelbrief_core::review::{self, ReviewEdits, ReviewError};
+use reelbrief_core::whisper::{HardwareBackend, WhisperConfig};
+use reelbrief_core::{
+    preflight_review_receipt, process_session_with_receipt, review_prompt, write_review_receipt,
+    ProcessConfig, ProcessingStage,
+};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -43,7 +47,30 @@ impl From<CliLogFormat> for DeviceLogPlatform {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Check local tools (ffmpeg, ffprobe, whisper-cli, adb, scrcpy) and print install help.
-    Doctor,
+    Doctor {
+        /// Print one JSON object for the desktop app instead of text, and exit 0 whenever it was printed
+        /// (`ready` in it says whether a brief can be made).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply "Check your notes" edits to a finished brief (remove notes, fix wording, set types) and rewrite
+    /// its FEEDBACK.md, transcript.md and session.json, or list suggested note types with --suggest.
+    Review {
+        /// The brief's folder (`feedback/<session>`), the one with session.json in it.
+        session: PathBuf,
+
+        /// `edits.json` with the changes: `{"sortIntoTypes":true,"notes":[{"index":1,"removed":false,"text":"…","kind":"bug"}]}`.
+        #[arg(long, required_unless_present = "suggest")]
+        notes: Option<PathBuf>,
+
+        /// Print suggested note types as JSON and change nothing.
+        #[arg(long, conflicts_with_all = ["notes", "receipt"])]
+        suggest: bool,
+
+        /// Write a JSON receipt `{"version":1,"session":…,"report":…,"prompt":…}` to this path once the edits are saved; never on failure, and a file that is already there is never replaced (the review is refused before it starts).
+        #[arg(long)]
+        receipt: Option<PathBuf>,
+    },
 }
 
 /// Turn a local screen recording into an issue-first feedback brief: spoken notes, before/after screenshots
@@ -131,17 +158,101 @@ fn parse_job(value: &str) -> Result<String, String> {
     reelbrief_core::validate_job_id(value).map(|()| value.to_string())
 }
 
+fn doctor(json: bool) -> ExitCode {
+    let inspection = inspect_dependencies();
+    let status = &inspection.status;
+    if json {
+        let report = status.doctor_json(&inspection.paths, HardwareBackend::detect());
+        println!("{report}");
+        return ExitCode::SUCCESS;
+    }
+    print!("{}", status.format_doctor_report());
+    if status.is_feedback_ready() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn review_failure(err: &ReviewError) -> ExitCode {
+    eprintln!("reelbrief-cli error: {err}");
+    if matches!(err, ReviewError::InvalidEdits(_)) {
+        ExitCode::from(2)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run_review(
+    session: &Path,
+    notes: Option<&Path>,
+    suggest: bool,
+    receipt: Option<&Path>,
+) -> ExitCode {
+    if suggest {
+        return match review::load_session(session) {
+            Ok(metadata) => {
+                println!("{}", review::suggestions_report(&metadata));
+                ExitCode::SUCCESS
+            }
+            Err(err) => review_failure(&err),
+        };
+    }
+    let Some(notes) = notes else {
+        eprintln!("Missing `--notes <edits.json>`. Run `reelbrief-cli review --help` for usage.");
+        return ExitCode::from(2);
+    };
+    if let Some(receipt) = receipt {
+        if let Err(reason) = preflight_review_receipt(receipt) {
+            eprintln!("reelbrief-cli error: {reason}");
+            return ExitCode::from(2);
+        }
+    }
+    let edits = match ReviewEdits::load(notes) {
+        Ok(edits) => edits,
+        Err(err) => return review_failure(&err),
+    };
+    let saved = match review::review_session(session, &edits) {
+        Ok(saved) => saved,
+        Err(err) => return review_failure(&err),
+    };
+
+    let prompt = review_prompt(session, &saved);
+    if let Some(receipt) = receipt {
+        if let Err(err) = write_review_receipt(receipt, session, &prompt) {
+            eprintln!(
+                "reelbrief-cli error: the reviewed brief was saved in {}, but the handoff file {} could not be written: {err}",
+                session.display(),
+                receipt.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+
+    println!("Session ID: {}", saved.session_id);
+    println!(
+        "Notes: {} ({} flagged) · Images: {}",
+        saved.active_notes().count(),
+        saved.flagged_count(),
+        saved.image_count()
+    );
+    println!("Report: {}", session.join("FEEDBACK.md").display());
+    println!("\nAI Prompt:\n{prompt}");
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    if matches!(cli.command, Some(Commands::Doctor)) {
-        let status = check_dependencies();
-        print!("{}", status.format_doctor_report());
-        return if status.is_feedback_ready() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
+    match cli.command {
+        Some(Commands::Doctor { json }) => return doctor(json),
+        Some(Commands::Review {
+            session,
+            notes,
+            suggest,
+            receipt,
+        }) => return run_review(&session, notes.as_deref(), suggest, receipt.as_deref()),
+        None => {}
     }
 
     let Some(video) = cli.video else {
@@ -293,8 +404,58 @@ mod tests {
     #[test]
     fn parses_doctor_subcommand() {
         let parsed = Cli::try_parse_from(["reelbrief-cli", "doctor"]).expect("doctor should parse");
-        assert!(matches!(parsed.command, Some(Commands::Doctor)));
+        assert!(matches!(
+            parsed.command,
+            Some(Commands::Doctor { json: false })
+        ));
         assert!(parsed.video.is_none());
+    }
+
+    #[test]
+    fn parses_doctor_json() {
+        let parsed = Cli::try_parse_from(["reelbrief-cli", "doctor", "--json"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Some(Commands::Doctor { json: true })
+        ));
+    }
+
+    #[test]
+    fn parses_review_with_notes_and_receipt() {
+        let parsed = Cli::try_parse_from([
+            "reelbrief-cli",
+            "review",
+            "feedback/2026-12-07_10-33-46",
+            "--notes",
+            "edits.json",
+            "--receipt",
+            "receipt.json",
+        ])
+        .unwrap();
+        let Some(Commands::Review {
+            session,
+            notes,
+            suggest,
+            receipt,
+        }) = parsed.command
+        else {
+            panic!("expected the review subcommand");
+        };
+        assert_eq!(session, PathBuf::from("feedback/2026-12-07_10-33-46"));
+        assert_eq!(notes, Some(PathBuf::from("edits.json")));
+        assert_eq!(receipt, Some(PathBuf::from("receipt.json")));
+        assert!(!suggest);
+    }
+
+    #[test]
+    fn review_needs_notes_unless_suggesting_and_suggesting_changes_nothing() {
+        assert!(Cli::try_parse_from(["reelbrief-cli", "review", "s"]).is_err());
+        assert!(Cli::try_parse_from(["reelbrief-cli", "review", "s", "--suggest"]).is_ok());
+        for conflicting in [["--notes", "e.json"], ["--receipt", "r.json"]] {
+            let mut args = vec!["reelbrief-cli", "review", "s", "--suggest"];
+            args.extend(conflicting);
+            assert!(Cli::try_parse_from(args).is_err(), "{conflicting:?}");
+        }
     }
 
     #[test]
@@ -303,7 +464,10 @@ mod tests {
         assert_eq!(ok.job.as_deref(), Some("ab12-CD"));
         let long = "a".repeat(65);
         for bad in ["", "a b", "a/b", "a_b", long.as_str()] {
-            assert!(Cli::try_parse_from(["reelbrief-cli", "v.mp4", "--job", bad]).is_err(), "{bad:?}");
+            assert!(
+                Cli::try_parse_from(["reelbrief-cli", "v.mp4", "--job", bad]).is_err(),
+                "{bad:?}"
+            );
         }
     }
 }

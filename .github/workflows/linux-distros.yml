@@ -170,7 +170,7 @@ jobs:
         run: |
           # cmake + Qt: the PKGBUILD builds the tray app too (makepkg does not install makedepends without -s)
           pacman -Syu --noconfirm --needed base-devel git rustup ffmpeg cmake qt6-base qt6-declarative qt6-shadertools \
-            qt6-wayland layer-shell-qt gpu-screen-recorder
+            qt6-multimedia qt6-multimedia-ffmpeg qt6-wayland layer-shell-qt gpu-screen-recorder
           useradd -m builder
           mkdir -p /home/builder/pkg
           # The tarball name carries the version; its top directory is the same name

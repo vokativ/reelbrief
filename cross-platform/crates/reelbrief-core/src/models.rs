@@ -216,6 +216,17 @@ impl NoteKind {
     }
 }
 
+/// Who decided a note's type. The brief tells the AI assistant to trust the reviewer and treat
+/// automatic suggestions as hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteKindSource {
+    /// Set by the person reviewing the notes.
+    Reviewer,
+    /// Guessed automatically from the note's words alone (no screenshots).
+    Model,
+}
+
 /// A normalized rectangle (0...1, top-left origin) inside a video frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedRect {
@@ -369,6 +380,9 @@ pub struct FeedbackNote {
     // Review edits (made after recording)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<NoteKind>,
+    /// Who set `kind` (absent in briefs made before this existed: treated as the reviewer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_source: Option<NoteKindSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_text: Option<String>,
     #[serde(default)]
@@ -390,6 +404,7 @@ impl FeedbackNote {
             window_title: None,
             log_snippet: None,
             kind: None,
+            kind_source: None,
             edited_text: None,
             is_removed: false,
         }
@@ -401,6 +416,11 @@ impl FeedbackNote {
             Some(edited) if !edited.is_empty() => edited,
             _ => &self.text,
         }
+    }
+
+    /// The type is an automatic guess the reviewer has not confirmed.
+    pub fn is_kind_suggested(&self) -> bool {
+        self.kind.is_some() && self.kind_source == Some(NoteKindSource::Model)
     }
 }
 
@@ -440,6 +460,16 @@ impl SessionMetadata {
     /// Notes that were not removed in review.
     pub fn active_notes(&self) -> impl Iterator<Item = &FeedbackNote> {
         self.notes.iter().filter(|n| !n.is_removed)
+    }
+
+    /// The same session with every note type removed (the reviewer didn't sort the notes).
+    pub fn without_types(&self) -> Self {
+        let mut copy = self.clone();
+        for note in &mut copy.notes {
+            note.kind = None;
+            note.kind_source = None;
+        }
+        copy
     }
 
     pub fn flagged_count(&self) -> usize {

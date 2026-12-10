@@ -12,7 +12,7 @@ option(REELBRIEF_BUILD_TESTS "Build the ctest suite" ON)
 # Qt 6.4 is the floor (Ubuntu 24.04 and Linux Mint 22 ship 6.4.2). Developed on 6.12; the Windows target is 6.8.
 # 6.5+ features are behind version checks: QStyleHints::colorScheme (Linux reads the portal instead).
 set(REELBRIEF_MIN_QT 6.4)
-find_package(Qt6 ${REELBRIEF_MIN_QT} REQUIRED COMPONENTS Core Gui Widgets Qml Quick)
+find_package(Qt6 ${REELBRIEF_MIN_QT} REQUIRED COMPONENTS Core Gui Widgets Qml Quick Multimedia)
 qt_standard_project_setup()
 # Policies exist only in newer Qt; setting them NEW keeps the same behaviour on 6.4 (where they do not exist).
 if(QT_KNOWN_POLICY_QTP0001)
@@ -90,12 +90,23 @@ qt_add_qml_module(reelbrief-ui
     src/fonts.h src/fonts.cpp
     src/recorder.h src/recorder.cpp
     src/screenshot.h src/screenshot.cpp
+    src/tools.h src/tools.cpp
+    src/micrecorder.h src/micrecorder.cpp
+    src/androidrecorder.h src/androidrecorder.cpp
+    src/hotkeys.h src/hotkeys.cpp
+    src/inputlog.h src/inputlog.cpp
 )
 # Linux capture backend: gpu-screen-recorder + ffmpeg (both run as programs, nothing is linked). Other
 # platforms get a recorder that says plainly that recording is not available yet.
 if(UNIX AND NOT APPLE)
   target_sources(reelbrief-ui PRIVATE src/gsrrecorder.h src/gsrrecorder.cpp)
   target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_GSR=1)
+endif()
+# Windows capture backend: Desktop Duplication + WASAPI (microphone, loopback) + Media Foundation, then an ffmpeg
+# stream-copy remux for the titled audio tracks.
+if(WIN32)
+  target_sources(reelbrief-ui PRIVATE src/winrecorder.h src/winrecorder.cpp src/winmedia.h src/winmedia.cpp)
+  target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_WIN_RECORDER=1)
 endif()
 
 # The OFL fonts are compiled into the binary: nothing is installed system-wide and every machine
@@ -110,7 +121,7 @@ set_source_files_properties("${FONT_MONO}"  PROPERTIES QT_RESOURCE_ALIAS fonts/J
 qt_add_resources(reelbrief-ui fonts PREFIX / FILES "${FONT_BOLD}" "${FONT_XBOLD}" "${FONT_MONO}")
 
 target_include_directories(reelbrief-ui PUBLIC src)
-target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Multimedia)
 if(MSVC)
   target_compile_options(reelbrief-ui PRIVATE /W4)
 else()
@@ -128,8 +139,10 @@ if(REELBRIEF_HAVE_LAYER_SHELL)
   endif()
 endif()
 if(WIN32)
-  # SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) keeps the pill out of screen capture.
-  target_link_libraries(reelbrief-ui PUBLIC user32)
+  # user32: SetWindowDisplayAffinity (pill out of capture), RegisterHotKey, low-level mouse hook, SetWinEventHook.
+  # d3d11/dxgi/mf*/avrt/ksuser: the recorder. uiautomationcore/oleaut32/version: names of clicked buttons and apps.
+  target_link_libraries(reelbrief-ui PUBLIC user32 ole32 oleaut32 d3d11 dxgi mfplat mfreadwrite mfuuid mf avrt ksuser
+                                            uiautomationcore version)
 endif()
 
 # --- The app --------------------------------------------------------------------------------
@@ -189,6 +202,28 @@ if(REELBRIEF_BUILD_TESTS)
   target_link_libraries(test_brief PRIVATE reelbrief-ui Qt6::Test)
   add_test(NAME brief COMMAND test_brief)
   set_tests_properties(brief PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `android`: phone mode's pure parts (adb device list, scrcpy/logcat command lines, tool lookup, WAV header).
+  qt_add_executable(test_android tests/android_tests.cpp)
+  target_include_directories(test_android PRIVATE tests)
+  target_link_libraries(test_android PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME android COMMAND test_android)
+  set_tests_properties(android PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `inputlog`: click/app-switch events (screen to video pixels, events.json entries, what is never logged).
+  qt_add_executable(test_inputlog tests/inputlog_tests.cpp)
+  target_link_libraries(test_inputlog PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME inputlog COMMAND test_inputlog)
+  set_tests_properties(inputlog PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  if(WIN32)
+    # `winrecorder`: the Windows recorder's pure parts and, on a real desktop, a short capture.
+    qt_add_executable(test_winrecorder tests/winrecorder_tests.cpp)
+    target_include_directories(test_winrecorder PRIVATE tests)
+    target_link_libraries(test_winrecorder PRIVATE reelbrief-ui Qt6::Test)
+    add_test(NAME winrecorder COMMAND test_winrecorder)
+    set_tests_properties(winrecorder PROPERTIES ENVIRONMENT "${TEST_ENV}")
+  endif()
 
   # `qmllint`: zero warnings across the QML module.
   add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)

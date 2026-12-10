@@ -29,3 +29,6 @@ feedback/
 
 # Python caches (CI helper scripts)
 __pycache__/
+
+# Code-signing keys (make-dev-cert.ps1 writes its dev.pfx under cross-platform/target/, already ignored)
+*.pfx

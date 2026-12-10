@@ -89,8 +89,7 @@ On macOS 15 (Sequoia) and newer, the first time ReelBrief records directly, macO
 
 > **Decision (2026-12-07):** Windows ships **only through the Microsoft Store (MSIX)**. The publisher is an individual
 > outside the US/Canada, so Azure Artifact Signing isn't available, and a paid OV certificate isn't worth it while the
-> Store signs for free. No direct `.msi`/`.exe` downloads for now. MSIX also gives toasts an app identity (AUMID) and
-> allows the borderless-capture capability.
+> Store signs for free. No direct `.msi`/`.exe` downloads for now. MSIX also gives toasts an app identity (AUMID).
 
 Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** SmartScreen blocker. You have three ways to solve it:
 
@@ -101,22 +100,52 @@ Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** 
 | **Traditional OV / EV Code Signing Cert** (DigiCert, Sectigo, SSL.com) | **~$250–$600/yr** | Global (requires hardware USB token or cloud HSM) | EV/OV certs build reputation; slower & pricier than Azure Artifact Signing | Direct `.exe`/`.msi` if outside US/Canada and not using the Store |
 
 ### Recommended Windows Path: Microsoft Store (MSIX) First
-If you already have a **Microsoft Partner Center** account (for example, from Edge Extensions):
-1. **Enroll in Windows & Xbox** inside Partner Center (**$0** — Microsoft removed the individual registration fee) and reserve the app name **ReelBrief**.
-2. **Update `cross-platform/packaging/windows/AppxManifest.xml`** with your Partner Center `Publisher` CN (`CN=XXXXXXXX-XXXX-...`) and `Identity Name`.
-3. **Build the `.msix` package** on Windows (Qt 6.8 MSVC kit, Visual Studio Build Tools, Rust, Windows SDK):
+
+1. **Partner Center and the app name.** Follow [Is my Partner Center account ready for Windows apps?](#is-my-partner-center-account-ready-for-windows-apps) below: it ends with the three identity values (`Package/Identity/Name`, `Package/Identity/Publisher`, `Package/Properties/PublisherDisplayName`) you need in step 3.
+2. **Tile images** (only when `Resources\AppIcon.png` changes): `cross-platform\packaging\windows\make-assets.ps1` regenerates every scale and target size in `packaging\windows\Assets`; the PNGs are committed.
+3. **Build the `.msix`** on Windows (Qt 6.8 MSVC kit **with the Qt Multimedia module** (`modules: qtmultimedia` in `install-qt-action`, or `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtmultimedia`), Visual Studio Build Tools with the C++ workload, Rust, Windows SDK):
    ```powershell
    cd cross-platform\desktop
    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREELBRIEF_BUILD_TESTS=OFF "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
    cmake --build build
-   .\tools\stage-windows.ps1 -BuildDir build -OutDir stage
+   .\tools\stage-windows.ps1 -BuildDir build -OutDir stage            # Qt DLLs and plugins, Visual C++ runtime, licences
    cd ..
-   .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -Publisher "CN=XXXXXXXX-XXXX-..."
+   .\packaging\windows\fetch-tools.ps1                                # FFmpeg, whisper.cpp, speech models -> target\bundled-tools
+   .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -ToolsDir target\bundled-tools -Version 1.0.0.0 -Store `
+       -IdentityName "<Package/Identity/Name>" -Publisher "<Package/Identity/Publisher>" -PublisherDisplayName "<Package/Properties/PublisherDisplayName>"
    ```
-   This builds the tray app (`reelbrief-desktop.exe` + Qt DLLs via `windeployqt`) and `reelbrief-cli.exe`, stages them with `AppxManifest.xml`, the tile images in `packaging\windows\Assets` and the licence texts, and packs `ReelBrief-<version>-x64.msix` using `makeappx.exe`. The release workflow (`cross-platform.yml`, `package-windows`) runs the same steps. See [WINDOWS_HANDOFF.md](WINDOWS_HANDOFF.md) for what is still unverified on a real Windows machine.
-4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run local `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps.
-5. **Submit `ReelBrief-<version>-x64.msix`**: Microsoft reviews and **signs the MSIX automatically** — users install with one click, zero SmartScreen popups, and automatic background updates.
+   The package holds the tray app (`reelbrief-desktop.exe` + Qt DLLs via `windeployqt`), `reelbrief-cli.exe`, and, because the speech model is core functionality, everything the notes need, so users install nothing else for a voice brief: `tools\` (`ffmpeg.exe`, `ffprobe.exe` from the BtbN **LGPL** shared FFmpeg build, `whisper-cli.exe` and their DLLs), `models\` (`ggml-base.en.bin`, `ggml-silero-v5.1.2.bin`) and `licenses\` (their licence texts plus `BUNDLED-COMPONENTS.txt` with versions and SHA-256). `fetch-tools.ps1` verifies every download against a pinned SHA-256 (FFmpeg: against the checksums file BtbN publishes with the build, or `-FfmpegSha256`) and fails on any mismatch. `adb` and `scrcpy` for phone mode are **not** bundled: users install them with `winget install -e --id Genymobile.scrcpy` (scrcpy ships adb). `build-msix.ps1` also runs `makepri` (so Windows picks the right tile for the display scale) and packs `dist\ReelBrief-<version>-x64.msix`, printing its SHA-256. With `-Store` it refuses a placeholder identity or the development publisher. The release workflow (`cross-platform.yml`, `package-windows`) runs the same steps; set the repository variables `MSIX_PUBLISHER`, `MSIX_IDENTITY_NAME` and `MSIX_PUBLISHER_DISPLAY_NAME` (Settings, Secrets and variables, Actions, Variables; or `gh variable set MSIX_PUBLISHER --body "CN=..."`) and it builds a Store package with them. See [WINDOWS_HANDOFF.md](WINDOWS_HANDOFF.md) for what is still unverified on a real Windows machine.
+   After install, `reelbrief-cli` and `reelbrief-desktop` (for `--toggle` / `--flag` from scripts) work from any console through app execution aliases (Settings, Apps, Advanced app settings, App execution aliases).
+4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run its bundled `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps. The `microphone` capability is not restricted. Packaged desktop apps also need a **privacy policy URL**: state that recordings, voice and screenshots stay on this computer and nothing is uploaded.
+5. **Submit `ReelBrief-<version>-x64.msix`**: Microsoft reviews and **signs the MSIX automatically**: users install with one click, zero SmartScreen popups, and automatic background updates. [Microsoft's readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist) lists what else fails uploads (identity match, four-part version, Windows App Certification Kit).
 6. *(Not planned)* Direct GitHub Releases `.msi`/`.exe` downloads would need an OV certificate (Azure Artifact Signing is US/Canada-only for individuals). Point Windows users to the Store listing.
+
+### Local test install (sideload)
+Test the real package on your own PC before uploading anything. A sideloaded package must be signed by a certificate Windows trusts, so use a throw-away self-signed one whose subject (`CN=ReelBrief Dev`) becomes the package's `Publisher`. Requires the same build inputs as above (stage + `fetch-tools.ps1`).
+```powershell
+cd cross-platform
+# Once: create the dev certificate (target\dev-cert\dev.pfx, not tracked by git) and trust it. -Trust shows one UAC prompt;
+# without it the script prints the one elevated command (Import-Certificate ... Cert:\LocalMachine\TrustedPeople) to run yourself.
+.\packaging\windows\make-dev-cert.ps1 -Trust
+# Every build: pack, sign and install (removes an installed ReelBrief first)
+.\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -ToolsDir target\bundled-tools `
+    -SignPfx target\dev-cert\dev.pfx -SignPassword reelbrief-dev -Install
+```
+Without `-Install`, run `Add-AppxPackage dist\ReelBrief-0.1.0.0-x64.msix` yourself. Start ReelBrief from the Start menu. To uninstall and clean up:
+```powershell
+Get-AppxPackage -Name Vokativ.ReelBrief | Remove-AppxPackage
+.\packaging\windows\make-dev-cert.ps1 -Untrust      # removes the trust again (UAC prompt)
+Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=ReelBrief Dev' | Remove-Item
+```
+Do not distribute packages signed this way or hand the `.cer` to other people (trusting it lets its owner install packages on your PC). `build-msix.ps1 -Store` rejects the dev publisher on purpose.
+
+### Is my Partner Center account (from an Edge extension) ready for Windows apps?
+Partner Center gives access per workspace, and an account opened to publish Edge add-ons need not include the Microsoft Store developer account that Windows apps use. (Older guides send you to *Account settings → Programs* to enrol in "Windows & Xbox"; Microsoft's current guide instead gives a new Store developer account the **Apps & Games** workspace directly, with no registration fee.) Check, in this order:
+1. Open <https://aka.ms/submitwindowsapp> (the Partner Center **Apps & Games** page) signed in with the same Microsoft account. If an **Apps & Games** overview with a **New product** button appears, the account is ready: skip to step 4.
+2. Otherwise open Partner Center, **Settings** (gear) → **Account settings** → **My access** and look under *Request access and help*: if **Windows and Xbox** is listed with other people, ask an Owner or Manager to give you a role (Developer, Manager or Owner) under *Account settings → User management*. A single-person Edge account has no one to ask, so continue with step 3.
+3. Create the free Microsoft Store developer account at <https://storedeveloper.microsoft.com> (**Get started for free**, **Individual developer**; sign in with the same Microsoft account; government ID and selfie verification; no fee). This is the only supported entry point for the fee-free flow; new accounts can take a few minutes (up to about 30) before the Apps & Games tile appears. Sources: [Steps to open a developer account](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/open-a-developer-account), [Pages or capabilities aren't appearing](https://learn.microsoft.com/en-us/partner-center/account-settings/pages-or-capabilities-not-showing).
+4. **Apps & Games** → **New product** → **MSIX or PWA app** → enter `ReelBrief`, **Check availability**, **Reserve product name** (a reservation lapses after three months unused). [Reserve your MSIX app's name](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/reserve-your-apps-name).
+5. Open the new product, expand **Product management** → **Product identity**. Copy **Package/Identity/Name**, **Package/Identity/Publisher** (`CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`) and **Package/Properties/PublisherDisplayName**. [View app identity details](https://learn.microsoft.com/en-us/windows/apps/publish/view-app-identity-details). Pass them to `build-msix.ps1 -IdentityName ... -Publisher ... -PublisherDisplayName ... -Store`, and set them as the repository variables `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY_NAME` for CI.
 
 ### Windows Release Checks
 There is no notarization step: Microsoft certifies and re-signs the package inside the Store. These checks keep track of which build you submitted and which one users get.
