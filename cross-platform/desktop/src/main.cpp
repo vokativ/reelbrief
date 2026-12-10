@@ -270,13 +270,13 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    // First launch: walk through the setup (never on the offscreen platform, so tests and screenshots stay quiet).
-    // Windows: a plain launch shows the window like any program's (the setup, when it is the first, docks beside it).
+    // Launch shows the panel only. The setup opens by itself on the first launch alone, and only when the engine
+    // check says something is missing (never on the offscreen platform, so tests and screenshots stay quiet).
     const bool plainLaunch = commandFromArgs(args).isEmpty();
-    if (!offscreen && !Prefs::instance()->hasCompletedOnboarding())
-        controller.showSetup();
-    else if (plainLaunch && platform.panelFramed())
+    if (plainLaunch && platform.panelFramed())
         controller.showPanel();
+    if (!offscreen)
+        controller.setupIfEngineMissing();
     if (commandFromArgs(args) == u"panel")
         controller.showPanel();
 

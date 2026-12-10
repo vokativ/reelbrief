@@ -222,6 +222,10 @@ public slots:
     // else the panel closes when one opens.
     void showSettings();
     void showSetup();
+    // First launch only: runs the engine check in the background and opens Setup when the engine is not ready (a
+    // required tool or the voice model is missing, or the engine was not found). When everything is there the
+    // onboarding is marked done silently. The microphone never opens Setup (the panel shows it).
+    void setupIfEngineMissing();
     void showReview(const QString &sessionDir);
     // The review window saved its edits: the notes (and the AI prompt) of the last brief are the reviewed ones.
     void briefReviewed(const QString &reportPath, const QString &prompt);

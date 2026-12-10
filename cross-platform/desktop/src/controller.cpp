@@ -5,6 +5,7 @@
 #include "prefs.h"
 #include "recorder.h"
 #include "sounds.h"
+#include "setupcheck.h"
 #include "tools.h"
 
 #include <QClipboard>
@@ -16,8 +17,10 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QJSValue>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QtQml/qqml.h>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScreen>
@@ -1607,6 +1610,32 @@ void Controller::showSettings()
 void Controller::showSetup()
 {
     showWindow(m_setupWindow, u"SetupWindow"_s);
+}
+
+void Controller::setupIfEngineMissing()
+{
+    Prefs *prefs = Prefs::instance();
+    if (prefs->hasCompletedOnboarding())
+        return;
+    ensureEngine();
+    const int id = qmlTypeId("ReelBrief", 1, 0, "SetupCheck");
+    const QJSValue instance = id < 0 ? QJSValue() : m_engine->singletonInstance<QJSValue>(id);
+    auto *check = qobject_cast<SetupCheck *>(instance.toQObject());
+    if (!check)
+        return;
+    // refresh() emits changed() when it starts (checking) and when it ends; only the ending one decides.
+    auto *conn = new QMetaObject::Connection;
+    *conn = connect(check, &SetupCheck::changed, this, [this, check, prefs, conn]() {
+        if (check->checking())
+            return;
+        QObject::disconnect(*conn);
+        delete conn;
+        if (check->ready() && check->error().isEmpty())
+            prefs->setHasCompletedOnboarding(true);
+        else
+            showSetup();
+    });
+    check->refresh();
 }
 
 void Controller::showReview(const QString &sessionDir)
