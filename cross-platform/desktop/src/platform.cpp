@@ -97,6 +97,13 @@ Platform::Platform(bool watchSettings, QObject *parent) : QObject(parent)
 #endif
 #endif
 
+#ifdef Q_OS_WIN
+    // An ordinary program on Windows: a title bar, a taskbar button, no closing when it loses focus.
+    m_panelFramed = QGuiApplication::platformName() != u"offscreen";
+#endif
+    if (qEnvironmentVariableIsSet("REELBRIEF_PANEL_WINDOW"))
+        m_panelFramed = !m_layerShell && qEnvironmentVariable("REELBRIEF_PANEL_WINDOW") == u"1";
+
     // Qt's own idea of light/dark: native on Windows 11/macOS/GNOME, "unknown" on a bare Wayland compositor.
     // QStyleHints::colorScheme is Qt 6.5+; on 6.4 (Ubuntu 24.04, Mint 22) Linux gets it from the portal below.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
@@ -281,6 +288,13 @@ void Platform::configurePanel(QWindow *window)
         return;
     }
 #endif
+    if (m_panelFramed) {
+        // An ordinary window: title bar with Minimize and Close, fixed size, a taskbar button. Closing only hides it
+        // (the tray keeps the app). The first position is the controller's (it remembers where the user put it).
+        window->setFlags(Qt::Window | Qt::CustomizeWindowHint | Qt::WindowTitleHint | Qt::WindowSystemMenuHint
+                         | Qt::WindowMinimizeButtonHint | Qt::WindowCloseButtonHint | Qt::MSWindowsFixedSizeDialogHint);
+        return;
+    }
     // Tool keeps the panel out of the taskbar/window list, on top like the pill; it stays focusable (Esc, focus loss).
     window->setFlags(Qt::Window | Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);
     if (QScreen *screen = QGuiApplication::primaryScreen()) {

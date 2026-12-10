@@ -50,6 +50,17 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.1.0" date="2026-12-10">
+      <description>
+        <p>The desktop app for Windows and Linux:</p>
+        <ul>
+          <li>Built-in screen, microphone and computer sound recording on Windows, with screen choice and "only this app"</li>
+          <li>Android phone mode: phone screen, device logs captured while you record, and your voice, lined up in one brief</li>
+          <li>Global shortcuts, flags, optional click logging on Windows, and a Check Your Notes window</li>
+          <li>Setup and Settings windows, sound cues and Brief Ready notifications</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-05">
       <description>
         <p>Initial release. Record your screen while talking, and ReelBrief turns it into something an AI assistant can act on:</p>

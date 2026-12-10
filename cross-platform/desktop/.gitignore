@@ -1,1 +1,5 @@
 build/
+
+# The sound cues are checked in (the repository ignores *.wav elsewhere).
+!assets/sounds/*.wav
+stage/

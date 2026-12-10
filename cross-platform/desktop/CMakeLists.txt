@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(reelbrief-desktop VERSION 0.1.0 LANGUAGES CXX)
+project(reelbrief-desktop VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,7 @@ option(REELBRIEF_BUILD_TESTS "Build the ctest suite" ON)
 # Qt 6.4 is the floor (Ubuntu 24.04 and Linux Mint 22 ship 6.4.2). Developed on 6.12; the Windows target is 6.8.
 # 6.5+ features are behind version checks: QStyleHints::colorScheme (Linux reads the portal instead).
 set(REELBRIEF_MIN_QT 6.4)
-find_package(Qt6 ${REELBRIEF_MIN_QT} REQUIRED COMPONENTS Core Gui Widgets Qml Quick)
+find_package(Qt6 ${REELBRIEF_MIN_QT} REQUIRED COMPONENTS Core Gui Widgets Qml Quick Multimedia)
 qt_standard_project_setup()
 # Policies exist only in newer Qt; setting them NEW keeps the same behaviour on 6.4 (where they do not exist).
 if(QT_KNOWN_POLICY_QTP0001)
@@ -67,7 +67,14 @@ set(QML_FILES
   MenuRow.qml
   PillWindow.qml
   PanelWindow.qml
-  AboutWindow.qml)
+  AboutWindow.qml
+  SourcePicker.qml
+  ProjectPicker.qml
+  SettingsRow.qml
+  SetupWindow.qml
+  SettingsWindow.qml
+  ReviewWindow.qml
+  RecordingPromptWindow.qml)
 set(QML_SOURCES)
 foreach(f IN LISTS QML_FILES)
   set(path "${CMAKE_CURRENT_SOURCE_DIR}/src/qml/${f}")
@@ -80,6 +87,8 @@ qt_add_qml_module(reelbrief-ui
   URI ReelBrief
   VERSION 1.0
   RESOURCE_PREFIX /qt/qml
+  # ReviewModel is a QAbstractListModel: qmllint finds that type in QtQml.Models.
+  DEPENDENCIES QtQml.Models
   OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ReelBrief
   QML_FILES ${QML_SOURCES}
   SOURCES
@@ -90,12 +99,28 @@ qt_add_qml_module(reelbrief-ui
     src/fonts.h src/fonts.cpp
     src/recorder.h src/recorder.cpp
     src/screenshot.h src/screenshot.cpp
+    src/tools.h src/tools.cpp
+    src/micrecorder.h src/micrecorder.cpp
+    src/androidrecorder.h src/androidrecorder.cpp
+    src/hotkeys.h src/hotkeys.cpp
+    src/inputlog.h src/inputlog.cpp
+    src/prefs.h src/prefs.cpp
+    src/sounds.h src/sounds.cpp
+    src/setupcheck.h src/setupcheck.cpp
+    src/reviewmodel.h src/reviewmodel.cpp
+    src/appwindows.h src/appwindows.cpp
 )
 # Linux capture backend: gpu-screen-recorder + ffmpeg (both run as programs, nothing is linked). Other
 # platforms get a recorder that says plainly that recording is not available yet.
 if(UNIX AND NOT APPLE)
   target_sources(reelbrief-ui PRIVATE src/gsrrecorder.h src/gsrrecorder.cpp)
   target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_GSR=1)
+endif()
+# Windows capture backend: Desktop Duplication + WASAPI (microphone, loopback) + Media Foundation, then an ffmpeg
+# stream-copy remux for the titled audio tracks.
+if(WIN32)
+  target_sources(reelbrief-ui PRIVATE src/winrecorder.h src/winrecorder.cpp src/winmedia.h src/winmedia.cpp)
+  target_compile_definitions(reelbrief-ui PUBLIC REELBRIEF_HAVE_WIN_RECORDER=1)
 endif()
 
 # The OFL fonts are compiled into the binary: nothing is installed system-wide and every machine
@@ -109,8 +134,20 @@ set_source_files_properties("${FONT_XBOLD}" PROPERTIES QT_RESOURCE_ALIAS fonts/B
 set_source_files_properties("${FONT_MONO}"  PROPERTIES QT_RESOURCE_ALIAS fonts/JetBrainsMono.ttf)
 qt_add_resources(reelbrief-ui fonts PREFIX / FILES "${FONT_BOLD}" "${FONT_XBOLD}" "${FONT_MONO}")
 
+# The Mac app's sound cues as WAV (QSoundEffect plays WAV only), compiled into the binary.
+file(GLOB SOUND_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/sounds/*.wav")
+foreach(f IN LISTS SOUND_FILES)
+  get_filename_component(name "${f}" NAME)
+  set_source_files_properties("${f}" PROPERTIES QT_RESOURCE_ALIAS "sounds/${name}")
+endforeach()
+qt_add_resources(reelbrief-ui sounds PREFIX / FILES ${SOUND_FILES})
+
+# The Mac app icon (Resources/AppIcon.png, 128 px): the panel header shows it (:/icons/appicon.png).
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/assets/appicon.png" PROPERTIES QT_RESOURCE_ALIAS icons/appicon.png)
+qt_add_resources(reelbrief-ui icons PREFIX / FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/appicon.png")
+
 target_include_directories(reelbrief-ui PUBLIC src)
-target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Multimedia)
 if(MSVC)
   target_compile_options(reelbrief-ui PRIVATE /W4)
 else()
@@ -128,8 +165,11 @@ if(REELBRIEF_HAVE_LAYER_SHELL)
   endif()
 endif()
 if(WIN32)
-  # SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) keeps the pill out of screen capture.
-  target_link_libraries(reelbrief-ui PUBLIC user32)
+  # user32: SetWindowDisplayAffinity (pill out of capture), RegisterHotKey, low-level mouse hook, SetWinEventHook.
+  # d3d11/dxgi/mf*/avrt/ksuser: the recorder. uiautomationcore/oleaut32/version: names of clicked buttons and apps.
+  # runtimeobject: Windows Runtime (the microphone access check and request, setupcheck.cpp).
+  target_link_libraries(reelbrief-ui PUBLIC user32 ole32 oleaut32 d3d11 dxgi mfplat mfreadwrite mfuuid mf avrt ksuser
+                                            uiautomationcore version dwmapi runtimeobject)
 endif()
 
 # --- The app --------------------------------------------------------------------------------
@@ -137,6 +177,11 @@ qt_add_executable(reelbrief-desktop WIN32 src/main.cpp src/tray.h src/tray.cpp)
 if(WIN32)
   # The exe's own icon (Explorer, taskbar, Task Manager); the tray icon is painted at run time.
   target_sources(reelbrief-desktop PRIVATE assets/reelbrief.rc)
+  if(MSVC)
+    # Application manifest (per-monitor DPI awareness, Windows 10/11, long paths). CMake merges a .manifest listed in
+    # the sources into the one it embeds, so it does not clash with the linker's default.
+    target_sources(reelbrief-desktop PRIVATE assets/reelbrief.manifest)
+  endif()
 endif()
 target_link_libraries(reelbrief-desktop PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Widgets)
 target_compile_definitions(reelbrief-desktop PRIVATE REELBRIEF_VERSION="${PROJECT_VERSION}")
@@ -189,6 +234,35 @@ if(REELBRIEF_BUILD_TESTS)
   target_link_libraries(test_brief PRIVATE reelbrief-ui Qt6::Test)
   add_test(NAME brief COMMAND test_brief)
   set_tests_properties(brief PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `android`: phone mode's pure parts (adb device list, scrcpy/logcat command lines, tool lookup, WAV header).
+  qt_add_executable(test_android tests/android_tests.cpp)
+  target_include_directories(test_android PRIVATE tests)
+  target_link_libraries(test_android PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME android COMMAND test_android)
+  set_tests_properties(android PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `review`: the Check Your Notes model (session.json, suggestions, edits.json) and the setup check (doctor --json).
+  qt_add_executable(test_review tests/review_tests.cpp)
+  target_include_directories(test_review PRIVATE tests)
+  target_link_libraries(test_review PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Test)
+  add_test(NAME review COMMAND test_review)
+  set_tests_properties(review PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `inputlog`: click/app-switch events (screen to video pixels, events.json entries, what is never logged).
+  qt_add_executable(test_inputlog tests/inputlog_tests.cpp)
+  target_link_libraries(test_inputlog PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME inputlog COMMAND test_inputlog)
+  set_tests_properties(inputlog PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  if(WIN32)
+    # `winrecorder`: the Windows recorder's pure parts and, on a real desktop, a short capture.
+    qt_add_executable(test_winrecorder tests/winrecorder_tests.cpp)
+    target_include_directories(test_winrecorder PRIVATE tests)
+    target_link_libraries(test_winrecorder PRIVATE reelbrief-ui Qt6::Test)
+    add_test(NAME winrecorder COMMAND test_winrecorder)
+    set_tests_properties(winrecorder PROPERTIES ENVIRONMENT "${TEST_ENV}")
+  endif()
 
   # `qmllint`: zero warnings across the QML module.
   add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)

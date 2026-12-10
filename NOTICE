@@ -10,8 +10,32 @@ Third-party components distributed with or used by ReelBrief:
 - Barlow Condensed and JetBrains Mono fonts (desktop UI on Linux and Windows),
   licensed under the SIL Open Font License 1.1.
   Texts: cross-platform/desktop/assets/fonts/OFL-*.txt
-- Qt 6 (desktop UI on Linux and Windows) is used as a dynamically linked
-  library under the GNU LGPL v3. See https://www.qt.io/licensing/
-- ffmpeg, scrcpy, Android platform-tools (adb) and whisper.cpp are separate
-  programs that ReelBrief runs; they are installed separately and keep their
-  own licenses.
+- Qt 6 (desktop UI on Linux and Windows), including Qt Multimedia (microphone
+  capture for Android phone recordings), is used as dynamically linked
+  libraries under the GNU LGPL v3. See https://www.qt.io/licensing/
+
+Bundled in the Windows package (Microsoft Store / MSIX). Each is a separate
+program or data file that ReelBrief runs or reads; none is linked into
+ReelBrief. The exact versions and SHA-256 checksums are listed in
+licenses\BUNDLED-COMPONENTS.txt inside the package.
+
+- FFmpeg (tools\ffmpeg.exe, tools\ffprobe.exe and their DLLs), the "LGPL
+  shared" build from the BtbN FFmpeg-Builds project (no libx264 and no other
+  GPL parts), licensed under the GNU LGPL v3. The licence text is
+  licenses\FFmpeg-LGPL-3.0.txt. Source code: https://ffmpeg.org/download.html;
+  build scripts: https://github.com/BtbN/FFmpeg-Builds.
+- whisper.cpp (tools\whisper-cli.exe and its ggml DLLs), copyright 2023-2026
+  The ggml authors, licensed under the MIT License
+  (licenses\whisper.cpp-MIT.txt). https://github.com/ggml-org/whisper.cpp
+- Whisper "base.en" speech model (models\ggml-base.en.bin): OpenAI Whisper
+  weights, copyright 2022 OpenAI, converted to ggml format by the whisper.cpp
+  project, licensed under the MIT License (licenses\Speech-models-MIT.txt).
+- Silero VAD v5.1.2 voice-activity-detection model
+  (models\ggml-silero-v5.1.2.bin), copyright 2020-present Silero Team,
+  converted to ggml format by ggml-org, licensed under the MIT License
+  (licenses\Speech-models-MIT.txt).
+
+scrcpy and the Android platform-tools (adb) are separate programs that
+ReelBrief runs for Android phone recordings; on every system they are
+installed separately and keep their own licenses. Outside the Windows package,
+ffmpeg and whisper.cpp are likewise installed separately.

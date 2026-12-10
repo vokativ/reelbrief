@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSettings>
 #include <QString>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -47,6 +48,18 @@ inline QString testSocketName(const QString &dir)
 #endif
 }
 
+// The settings file the binary reads in these tests: what would pop up windows or play sounds on a desktop is off
+// (the review window after every brief). Returns true so it can run once, in a static initialiser.
+inline bool writeQuietSettings(const QString &configDir)
+{
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configDir);
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
+    settings.setValue(u"reviewAfterRecording"_s, false);
+    settings.setValue(u"soundsEnabled"_s, false);
+    settings.sync();
+    return true;
+}
+
 // An environment that cannot touch the user's session: no compositor, no D-Bus portal, own socket.
 inline QProcessEnvironment isolatedEnvironment(const QString &socket)
 {
@@ -63,6 +76,8 @@ inline QProcessEnvironment isolatedEnvironment(const QString &socket)
     env.insert(u"REELBRIEF_SOCKET"_s, socket);
     // No capture, and not the user's settings (switches, config file).
     static const QTemporaryDir configDir;
+    static const bool quiet = writeQuietSettings(configDir.path());
+    Q_UNUSED(quiet)
     env.insert(u"REELBRIEF_FAKE_RECORDER"_s, u"1"_s);
     env.insert(u"REELBRIEF_CONFIG_DIR"_s, configDir.path());
     return env;

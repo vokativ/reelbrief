@@ -134,6 +134,8 @@ public:
             QSettings settings(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
             settings.setValue(u"mode"_s, mode);
             settings.setValue(u"saveFolder"_s, docs);
+            settings.setValue(u"reviewAfterRecording"_s, false); // no review window after a brief
+            settings.setValue(u"soundsEnabled"_s, false);
             settings.setValue(u"videosFolder"_s, videos);
             settings.sync();
         }
@@ -265,6 +267,26 @@ class ControlTests : public QObject {
         m_instanceErr += fromProcessOutput(m_instance.readAllStandardError());
     }
 
+    // A second instance on a socket of its own with the fake microphone at `fake`; true once it answers.
+    bool startMicInstance(QProcess &instance, QProcessEnvironment &env, const QString &socketSuffix, const QString &fake)
+    {
+        env = m_env;
+        env.insert(u"REELBRIEF_SOCKET"_s, m_socket + socketSuffix);
+        env.insert(u"REELBRIEF_FAKE_MICROPHONE"_s, fake);
+        instance.setProcessEnvironment(env);
+        instance.start(binaryPath(), {});
+        if (!instance.waitForStarted(5000))
+            return false;
+        QElapsedTimer waited;
+        waited.start();
+        while (waited.elapsed() < 10000) {
+            if (runBinary({u"--status"_s}, env).out.trimmed() == u"ok idle")
+                return true;
+            QTest::qWait(50);
+        }
+        return false;
+    }
+
 private slots:
     void initTestCase()
     {
@@ -373,7 +395,7 @@ private slots:
     void panelAndCopyAnswer()
     {
         QCOMPARE(run({u"--panel"_s}).out.trimmed(), u"ok"_s);
-        // A plain second launch only opens/closes the panel of the running instance and exits 0.
+        // A plain second launch brings the panel of the running instance forward (a popup panel opens/closes) and exits 0.
         const RunResult second = run({});
         QCOMPARE(second.exitCode, 0);
         QCOMPARE(run({u"--copy"_s}).out.trimmed(), u"ok"_s);
@@ -409,6 +431,110 @@ private slots:
         QCOMPARE(r.out.trimmed(), u"error: no recording yet"_s);
         QCOMPARE(runBinary({u"--quit"_s}, env).exitCode, 0);
         QVERIFY(instance.waitForFinished(10000));
+    }
+
+    // The microphone is off for this app in Windows: Record does not start and --toggle says why (exit 1).
+    void aBlockedMicrophoneIsAnErrorWithTheSentence()
+    {
+        QProcessEnvironment env = m_env;
+        env.insert(u"REELBRIEF_SOCKET"_s, m_socket + u"-nomic"_s);
+        env.insert(u"REELBRIEF_FAKE_MICROPHONE"_s, u"app"_s);
+        QProcess instance;
+        instance.setProcessEnvironment(env);
+        instance.start(binaryPath(), {});
+        QVERIFY(instance.waitForStarted(5000));
+        RunResult r;
+        QElapsedTimer waited;
+        waited.start();
+        do {
+            r = runBinary({u"--status"_s}, env);
+            if (r.exitCode == 0)
+                break;
+            QTest::qWait(50);
+        } while (waited.elapsed() < 10000);
+        QCOMPARE(r.out.trimmed(), u"ok idle"_s);
+        r = runBinary({u"--toggle"_s}, env);
+        QCOMPARE(r.exitCode, 1);
+        QCOMPARE(r.out.trimmed(), u"error: Microphone access is off for ReelBrief. Turn it on in Windows Settings."_s);
+        QCOMPARE(runBinary({u"--status"_s}, env).out.trimmed(), u"ok idle"_s);
+        QCOMPARE(runBinary({u"--quit"_s}, env).exitCode, 0);
+        QVERIFY(instance.waitForFinished(10000));
+        // A failed Record says so in the panel or the tray, never on stderr.
+        const QStringList lines = QString::fromLocal8Bit(instance.readAllStandardError()).split(u'\n', Qt::SkipEmptyParts);
+        for (const QString &line : lines)
+            QVERIFY2(line.trimmed() == u"pill-surface: window", qPrintable(lines.join(u" // "_s)));
+    }
+
+    // Windows has not been asked yet: the shortcut and --toggle never ask (there is no window to show the question
+    // in): no recording, one error line with what to do, exit 1. The debugging commands show the state, and
+    // --mic-request asks the way a click would.
+    void aMicrophoneNotAskedYetIsAnErrorAndTheSocketNeverAsks()
+    {
+        QProcess instance;
+        QProcessEnvironment env;
+        QVERIFY(startMicInstance(instance, env, u"-promptmic"_s, u"prompt"_s));
+        RunResult r = runBinary({u"--toggle"_s}, env);
+        QCOMPARE(r.exitCode, 1);
+        QCOMPARE(r.out.trimmed(),
+                 u"error: ReelBrief needs your permission to use the microphone. Open ReelBrief and press Allow microphone."_s);
+        QCOMPARE(runBinary({u"--status"_s}, env).out.trimmed(), u"ok idle"_s);
+        QCOMPARE(runBinary({u"--mic-status"_s}, env).out.trimmed(), u"ok prompt rungs=0,0 settings=0 told=0"_s); // nothing was asked
+
+        // Nothing can be asked in this fake, so the ladder ends in Windows Settings.
+        r = runBinary({u"--mic-request"_s}, env);
+        QCOMPARE(r.exitCode, 0);
+        QVERIFY2(r.out.trimmed().startsWith(u"ok asking"), qPrintable(r.out));
+        QElapsedTimer waited;
+        waited.start();
+        QString status;
+        while (waited.elapsed() < 10000) {
+            status = runBinary({u"--mic-status"_s}, env).out.trimmed();
+            if (status == u"ok prompt rungs=1,1 settings=1 told=0")
+                break;
+            QTest::qWait(50);
+        }
+        QCOMPARE(status, u"ok prompt rungs=1,1 settings=1 told=0"_s);
+        QCOMPARE(runBinary({u"--quit"_s}, env).exitCode, 0);
+        QVERIFY(instance.waitForFinished(10000));
+        const QStringList lines = QString::fromLocal8Bit(instance.readAllStandardError()).split(u'\n', Qt::SkipEmptyParts);
+        for (const QString &line : lines)
+            QVERIFY2(line.trimmed() == u"pill-surface: window", qPrintable(lines.join(u" // "_s)));
+    }
+
+    // The question gets a yes: the state follows without anyone looking at the panel.
+    void aMicrophoneQuestionAnsweredYesMakesItAllowed()
+    {
+        QProcess instance;
+        QProcessEnvironment env;
+        QVERIFY(startMicInstance(instance, env, u"-yesmic"_s, u"prompt:allow"_s));
+        QVERIFY(runBinary({u"--mic-request"_s}, env).out.trimmed().startsWith(u"ok asking"));
+        QElapsedTimer waited;
+        waited.start();
+        QString status;
+        while (waited.elapsed() < 10000) {
+            status = runBinary({u"--mic-status"_s}, env).out.trimmed();
+            if (status.startsWith(u"ok allowed"))
+                break;
+            QTest::qWait(50);
+        }
+        QVERIFY2(status.startsWith(u"ok allowed rungs=1,0 settings=0 "), qPrintable(status));
+        QCOMPARE(runBinary({u"--quit"_s}, env).exitCode, 0);
+        QVERIFY(instance.waitForFinished(10000));
+    }
+
+    // `--mic-probe` needs no running instance and prints one line of JSON.
+    void theMicrophoneProbePrintsOneJsonLine()
+    {
+        const RunResult r = runBinary({u"--mic-probe"_s}, m_env);
+        QCOMPARE(r.exitCode, 0);
+        QCOMPARE(r.out.trimmed().count(u'\n'), 0);
+        const QJsonDocument doc = QJsonDocument::fromJson(r.out.trimmed().toUtf8());
+        QVERIFY2(doc.isObject(), qPrintable(r.out));
+        QVERIFY(doc.object().contains(u"supported"_s));
+#ifdef Q_OS_WIN
+        for (const char *key : {"packaged", "appCapability", "deviceAccessInformation", "consentStore", "wasapi"})
+            QVERIFY2(doc.object().contains(QLatin1StringView(key)), key);
+#endif
     }
 
     void quitStopsTheInstanceAndRemovesTheSocket()

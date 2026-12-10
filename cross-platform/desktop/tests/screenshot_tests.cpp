@@ -59,8 +59,8 @@ private slots:
         // Rendered at 2x so docs stay sharp.
         QVERIFY(images[u"pill-recording.png"_s].width() > 600);
 
-        // The key caps are orange only in the flagged pill (Theme.flag = rgb(1.00, 0.58, 0.00)).
-        const QRgb flag = qRgb(255, 148, 0);
+        // The key caps are orange only in the flagged pill (Theme.flag = #FF9F0A).
+        const QRgb flag = qRgb(255, 159, 10);
         const int lit = countColor(images[u"pill-flagged.png"_s], flag);
         const int unlit = countColor(images[u"pill-recording.png"_s], flag);
         QVERIFY2(lit > 3 * unlit && lit > 1500, qPrintable(u"orange pixels lit=%1 unlit=%2"_s.arg(lit).arg(unlit)));

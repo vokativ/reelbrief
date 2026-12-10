@@ -1,5 +1,5 @@
 Name:           reelbrief
-Version:        0.1.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Turn local screen and voice recordings into notes and before/after screenshots
 

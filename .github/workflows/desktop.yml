@@ -52,8 +52,9 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
+          # qt6-multimedia + its FFmpeg backend: the phone-mode microphone (QAudioSource)
           pacman -Syu --noconfirm --needed base-devel git cmake ninja \
-            qt6-base qt6-declarative qt6-wayland qt6-shadertools layer-shell-qt ttf-dejavu
+            qt6-base qt6-declarative qt6-wayland qt6-shadertools qt6-multimedia qt6-multimedia-ffmpeg layer-shell-qt ttf-dejavu
           install -d -m 700 "$XDG_RUNTIME_DIR"
 
       - uses: actions/checkout@v4
@@ -87,13 +88,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build \
-            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-wayland \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-multimedia-dev qt6-wayland \
             libgl-dev libvulkan-dev libxkbcommon-dev \
             qml6-module-qtqml qml6-module-qtqml-workerscript qml6-module-qtquick \
             qml6-module-qtquick-window qml6-module-qtquick-shapes qml6-module-qtquick-templates \
             fonts-dejavu-core
           install -d -m 700 "$XDG_RUNTIME_DIR"
-          dpkg-query -W qt6-base-dev qt6-declarative-dev
+          dpkg-query -W qt6-base-dev qt6-declarative-dev qt6-multimedia-dev
 
       - name: Build and test (bin/test, offscreen)
         run: '"$DESKTOP_DIR/bin/test"'
@@ -105,7 +106,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Qt Quick (qtdeclarative), Widgets, Test and the shader tools are part of the base install; no extra modules.
+      # Qt Quick (qtdeclarative), Widgets, Test and the shader tools are part of the base install; Qt Multimedia
+      # (QAudioSource for the phone-mode microphone) is an extra module.
       - name: Install Qt 6.8
         uses: jurplel/install-qt-action@v4
         with:
@@ -113,6 +115,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
+          modules: qtmultimedia
           cache: true
 
       - uses: ilammy/msvc-dev-cmd@v1
@@ -149,8 +152,9 @@ jobs:
           path: screenshots/*.png
           if-no-files-found: warn
 
-      # What the MSIX packaging will consume: the exe plus every Qt DLL, plugin and QML module it needs, and the
-      # licence texts. tools/stage-windows.ps1 is the same script packaging runs (build-msix.ps1 -DesktopStage).
+      # What the MSIX packaging will consume: the exe plus every Qt DLL, plugin (Multimedia's included) and QML
+      # module it needs, the Visual C++ runtime and the licence texts. tools/stage-windows.ps1 is the same script
+      # packaging runs (build-msix.ps1 -DesktopStage).
       - name: Stage with windeployqt
         if: ${{ !cancelled() && hashFiles('build/reelbrief-desktop.exe') != '' }}
         run: ./${{ env.DESKTOP_DIR }}/tools/stage-windows.ps1 -BuildDir build -OutDir stage

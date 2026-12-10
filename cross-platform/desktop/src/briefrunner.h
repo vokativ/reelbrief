@@ -2,6 +2,7 @@
 #include <atomic>
 #include <QByteArray>
 #include <QDateTime>
+#include <QJsonArray>
 #include <QList>
 #include <QObject>
 #include <QProcess>
@@ -31,6 +32,14 @@ struct Job {
     // Brief + Video: the CLI copies the recording into the session folder (--keep-video --keep-copy). It never moves
     // or deletes the recording itself: that is the app's decision, once the copy is verified.
     bool keepVideo = false;
+    // Phone recordings and the settings of the brief (all optional: empty = the CLI's default).
+    QString audio;        // --audio: the microphone as a file of its own (the phone's WAV)
+    QString logs;         // --logs: the device log
+    QString logFormat;    // --log-format ("android")
+    QString sourceLabel;  // --source-label: what the brief calls the source ("Desktop", "Android · Pixel 8")
+    QString language;     // --language: spoken language; empty = detect
+    QString sensitivity;  // --sensitivity: "low" | "medium" | "high"
+    bool noSubtitles = false; // --no-subtitles: no .srt next to the kept video
 };
 
 // What the CLI's receipt (version 2) says. Paths are absolute, with forward slashes.
@@ -45,9 +54,23 @@ struct Receipt {
 
 // reelbrief-cli's arguments (without the program name).
 QStringList cliArguments(const Job &job);
-// The `events.json` the CLI reads (RecordingEventLog in reelbrief-core): the flags with their times. The video
-// size is left out when it is 0 (it only matters for click positions).
-QByteArray eventsJson(const QList<Flag> &flags, int videoWidth = 0, int videoHeight = 0);
+// The `events.json` the CLI reads (RecordingEventLog in reelbrief-core): the flags with their times, plus the
+// recorded clicks and app switches (`inputEvents`: inputlog::toJsonArray), all in time order (a flag comes before an
+// input event of the same time). The video size is left out when it is 0 (it only matters for click positions).
+// `accessibilityLabels` says the clicks were named, and is written only then.
+QByteArray eventsJson(const QList<Flag> &flags, int videoWidth = 0, int videoHeight = 0,
+                      const QJsonArray &inputEvents = {}, bool accessibilityLabels = false);
+// ffmpeg's command line (without the program name) that puts a phone's microphone recording into its video:
+// the picture is copied, the sound becomes one AAC track titled "Microphone". `output` must not exist yet.
+QStringList phoneMuxArguments(const QString &video, const QString &micWav, const QString &output);
+// What a finished session says about itself (its session.json): active notes, flagged ones and distinct pictures.
+struct SessionStats {
+    bool valid = false; // false when session.json is missing or unreadable
+    int notes = 0;
+    int flagged = 0;
+    int images = 0;
+};
+SessionStats sessionStats(const QString &sessionDir);
 // Mac naming: ReelBrief_<yyyy-MM-dd_HH-mm-ss>.mp4
 QString videoFileName(const QDateTime &time);
 // `name` in `dir`; when that exists already `name_2.ext`, `name_3.ext`, ...
@@ -55,6 +78,10 @@ QString uniqueFilePath(const QString &dir, const QString &name);
 // A path as the CLI writes it, in the form the app uses: forward slashes, cleaned, and without the `\\?\` prefix
 // that Windows gives canonical paths.
 QString cliPath(const QString &path);
+// Two spellings of one existing file (or folder): the same volume and file id, not the same text. Relative or
+// absolute, other case or slashes on Windows, a hard link, and the packaged app's virtualized path against the
+// real one all name one file; a byte-identical copy does not. False when either does not exist.
+bool sameFile(const QString &a, const QString &b);
 // A fresh id for one CLI run: a UUID without braces (letters, digits and dashes only, as `--job` wants).
 QString newJobId();
 // The file inside a session folder in which the CLI records the job it claimed that folder for.
@@ -77,6 +104,10 @@ struct ReceiptCheck {
     // Set (from any thread) to give up: the byte comparison stops at its next chunk and the verdict is never complete.
     const std::atomic_bool *stop = nullptr;
     bool wantVideo = false;    // Brief + Video: the receipt must name a kept copy
+    // The CLI was given a separate --audio file: the kept video is then a new .mov that combines the two, so it can
+    // not equal the recording byte for byte. It must be a regular, non-empty file inside the session that is not the
+    // recording (nor a link to it); its content is the CLI's own check.
+    bool separateAudio = false;
 };
 struct Verdict {
     Receipt receipt;
@@ -84,8 +115,8 @@ struct Verdict {
     // session folder directly under <projectDir>/feedback that this job created and that carries this job's id in
     // `.reelbrief-job`.
     bool notes = false;
-    // (wantVideo) the kept video is a regular file inside that session folder, not the recording itself, and holds
-    // exactly the recording's bytes.
+    // (wantVideo) the kept video is a regular file inside that session folder and not the recording itself (nor a link
+    // to it); without a separate audio file it also holds exactly the recording's bytes.
     bool video = false;
     bool complete = false; // notes && (video || !wantVideo): only then may the recording and its events go
     QString why;           // the first thing that was wrong; for logs and tests

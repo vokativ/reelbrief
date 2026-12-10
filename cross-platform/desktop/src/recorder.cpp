@@ -1,7 +1,11 @@
 #include "recorder.h"
 
-#ifdef REELBRIEF_HAVE_GSR
+#include "tools.h"
+
+#if defined(REELBRIEF_HAVE_GSR)
 #include "gsrrecorder.h"
+#elif defined(REELBRIEF_HAVE_WIN_RECORDER)
+#include "winrecorder.h"
 #endif
 
 #include <QDateTime>
@@ -66,6 +70,38 @@ QStringList remuxArguments(const QString &input, const QString &output, const Re
     return args;
 }
 
+QStringList winMuxArguments(const QString &video, const QString &micWav, const QString &soundWav, const QString &output,
+                            const RecordingOptions &options)
+{
+    // Same conventions as remuxArguments: `-n` (the output is a name this run owns), titles in both `title` and
+    // `handler_name`, the first audio track is the default one.
+    QStringList args = {u"-n"_s, u"-hide_banner"_s, u"-loglevel"_s, u"error"_s, u"-i"_s, video};
+    // Input 0 is the video; the WAVs follow in track order.
+    if (options.microphone)
+        args << u"-i"_s << micWav;
+    if (options.computerSound)
+        args << u"-i"_s << soundWav;
+    args << u"-map"_s << u"0:v:0"_s;
+    const int inputs = int(options.microphone) + int(options.computerSound);
+    for (int i = 1; i <= inputs; ++i)
+        args << u"-map"_s << u"%1:a:0"_s.arg(i);
+    // The video is already H.264. The WAVs are in whatever format the device mixes (float, up to 7.1, 44.1 to 192
+    // kHz): AAC at 48 kHz stereo plays everywhere, and `aac` is in every ffmpeg build, LGPL ones included.
+    args << u"-c:v"_s << u"copy"_s;
+    const QStringList titles = audioTrackTitles(options);
+    if (!titles.isEmpty())
+        args << u"-c:a"_s << u"aac"_s << u"-b:a"_s << u"160k"_s << u"-ar"_s << u"48000"_s << u"-ac"_s << u"2"_s;
+    for (int i = 0; i < titles.size(); ++i) {
+        const QString track = u"a:%1"_s.arg(i);
+        args << u"-metadata:s:%1"_s.arg(track) << u"title=%1"_s.arg(titles.at(i))
+             << u"-metadata:s:%1"_s.arg(track) << u"handler_name=%1"_s.arg(titles.at(i))
+             << u"-disposition:%1"_s.arg(track) << (i == 0 ? u"default"_s : u"0"_s);
+    }
+    // The intermediate video has its index at the end; the final file is played from disk and by browsers.
+    args << u"-movflags"_s << u"+faststart"_s << output;
+    return args;
+}
+
 std::optional<qint64> parseFirstFrameTs(const QByteArray &contents)
 {
     // A header line ("monotonic_microsec<TAB>realtime_microsec") and then one line of two numbers. Only
@@ -126,7 +162,8 @@ CaptureMode captureMode(const QString &captureOverride, const QString &sessionTy
 QString reserveRecordingStem(const QString &dir, const QString &baseName, const std::function<void(const QString &)> &beforeClaim)
 {
     // Every file a recording can leave behind counts as taken: a kept .mkv or a finished .mp4 keeps its name.
-    static const QStringList kTaken = {u".mkv"_s, u".mkv.ts"_s, u".partial.mp4"_s, u".mp4"_s};
+    static const QStringList kTaken = {u".mkv"_s,       u".mkv.ts"_s,    u".partial.mp4"_s, u".mp4"_s,
+                                       u".video.mp4"_s, u".mic.wav"_s,   u".sound.wav"_s};
     const auto taken = [](const QString &stem) {
         for (const QString &suffix : kTaken)
             if (QFile::exists(stem + suffix))
@@ -154,14 +191,14 @@ QString reserveRecordingStem(const QString &dir, const QString &baseName, const 
     return {};
 }
 
-VideoProbe probeVideo(const QString &mkv)
+VideoProbe probeVideo(const QString &file)
 {
-    const QString ffprobe = QStandardPaths::findExecutable(u"ffprobe"_s);
+    const QString ffprobe = tools::find(u"ffprobe"_s);
     if (ffprobe.isEmpty())
         return VideoProbe::Unknown;
     QProcess process;
     process.setStandardInputFile(QProcess::nullDevice());
-    process.start(ffprobe, {u"-v"_s, u"error"_s, u"-show_entries"_s, u"stream=codec_type"_s, u"-of"_s, u"json"_s, mkv});
+    process.start(ffprobe, {u"-v"_s, u"error"_s, u"-show_entries"_s, u"stream=codec_type"_s, u"-of"_s, u"json"_s, file});
     if (!process.waitForFinished(3000)) {
         process.kill();
         process.waitForFinished(1000);
@@ -217,19 +254,12 @@ private:
     qint64 m_startEpochMs = 0;
 };
 
-#ifndef REELBRIEF_HAVE_GSR
+#if !defined(REELBRIEF_HAVE_GSR) && !defined(REELBRIEF_HAVE_WIN_RECORDER)
 // No capture backend on this platform yet.
 class UnavailableRecorder : public Recorder {
 public:
     using Recorder::Recorder;
-    QString unavailableReason() const override
-    {
-#ifdef Q_OS_WIN
-        return recorder::kNotOnWindows;
-#else
-        return u"Recording isn't available on this system yet."_s;
-#endif
-    }
+    QString unavailableReason() const override { return u"Recording isn't available on this system yet."_s; }
     void start(const RecordingOptions &) override { emit failed(unavailableReason()); }
     void stop() override { emit finished({}); }
 };
@@ -241,8 +271,10 @@ Recorder *createRecorder(QObject *parent)
 {
     if (const QString fake = qEnvironmentVariable("REELBRIEF_FAKE_RECORDER"); !fake.isEmpty() && fake != u"0")
         return new FakeRecorder(fake != u"unavailable", parent);
-#ifdef REELBRIEF_HAVE_GSR
+#if defined(REELBRIEF_HAVE_GSR)
     return new GsrRecorder(parent);
+#elif defined(REELBRIEF_HAVE_WIN_RECORDER)
+    return new WinRecorder(parent);
 #else
     return new UnavailableRecorder(parent);
 #endif

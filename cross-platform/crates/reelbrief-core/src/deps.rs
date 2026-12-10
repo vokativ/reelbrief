@@ -1,8 +1,10 @@
-use crate::whisper;
+use crate::whisper::{self, HardwareBackend};
 use serde::{Deserialize, Serialize};
 use std::env;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Plain-words name of ffmpeg lacking the HEVC/H.264 decoders in missing-item lists.
 const VIDEO_CODECS_LABEL: &str = "video codecs (H.265)";
@@ -514,13 +516,45 @@ pub fn detect_package_manager(os: HostOs) -> PackageManager {
     }
 }
 
-/// Check `PATH` and common OS install locations for ReelBrief's local tools.
+/// Where each tool was found (`None` = missing) and where the two models are expected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundPaths {
+    pub ffmpeg: Option<PathBuf>,
+    pub ffprobe: Option<PathBuf>,
+    pub whisper_cli: Option<PathBuf>,
+    pub adb: Option<PathBuf>,
+    pub scrcpy: Option<PathBuf>,
+    /// The voice model the engine would use ([`whisper::default_model_path`]), present or not.
+    pub voice_model: PathBuf,
+    /// The silence detector model path ([`whisper::default_vad_model_path`]), present or not.
+    pub vad_model: PathBuf,
+}
+
+/// [`check_dependencies`] with the paths that were found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inspection {
+    pub status: DependencyStatus,
+    pub paths: FoundPaths,
+}
+
+/// Check the app's own folder, `PATH` and common OS install locations for ReelBrief's local tools.
 pub fn check_dependencies() -> DependencyStatus {
+    inspect_dependencies().status
+}
+
+/// Same checks as [`check_dependencies`], keeping where everything was found.
+pub fn inspect_dependencies() -> Inspection {
     let os = detect_host_os();
     let package_manager = detect_package_manager(os);
     let ffmpeg = find_tool("ffmpeg", &["ffmpeg"]);
+    let ffprobe = find_tool("ffprobe", &["ffprobe"]);
+    let whisper_cli = find_whisper_cli();
+    let adb = find_tool("adb", &["adb"]);
+    let scrcpy = find_tool("scrcpy", &["scrcpy"]);
+    let voice_model = whisper::default_model_path();
+    let vad_model = whisper::default_vad_model_path();
 
-    DependencyStatus {
+    let status = DependencyStatus {
         os,
         package_manager,
         distro_ids: if os == HostOs::Linux {
@@ -531,13 +565,131 @@ pub fn check_dependencies() -> DependencyStatus {
             Vec::new()
         },
         has_ffmpeg: ffmpeg.is_some(),
-        has_ffprobe: find_tool("ffprobe", &["ffprobe"]).is_some(),
+        has_ffprobe: ffprobe.is_some(),
         has_video_decoders: ffmpeg.as_deref().is_some_and(ffmpeg_reads_screen_video),
-        has_whisper_cli: find_whisper_cli().is_some(),
-        has_whisper_model: is_valid_model_file(&whisper::default_model_path()),
+        has_whisper_cli: whisper_cli.is_some(),
+        has_whisper_model: is_valid_model_file(&voice_model),
         has_vad_model: whisper::installed_vad_model().is_some(),
-        has_adb: find_tool("adb", &["adb"]).is_some(),
-        has_scrcpy: find_tool("scrcpy", &["scrcpy"]).is_some(),
+        has_adb: adb.is_some(),
+        has_scrcpy: scrcpy.is_some(),
+    };
+    Inspection {
+        status,
+        paths: FoundPaths {
+            ffmpeg,
+            ffprobe,
+            whisper_cli,
+            adb,
+            scrcpy,
+            voice_model,
+            vad_model,
+        },
+    }
+}
+
+impl DependencyStatus {
+    /// The `reelbrief-cli doctor --json` report, one JSON object for the desktop app's Setup window:
+    ///
+    /// - `version` (1), `os` (`windows`/`linux`/`macos`/`other`)
+    /// - `ready`: the brief can be made (ffmpeg, ffprobe, video codecs, whisper-cli, voice model)
+    /// - `androidReady`: adb and scrcpy are there; `missing`: plain names of what `ready` still lacks
+    /// - `backend` / `backendName`: the speech-to-text acceleration that would be used (`vulkan`, `Vulkan`)
+    /// - `tools`: `{name, found, path, required, hint}` for ffmpeg, ffprobe, whisper-cli, adb, scrcpy;
+    ///   `path` is null when missing, `hint` (an install command or a one-line instruction) is null when found
+    /// - `videoDecoders`: `{found, required, hint}`, whether ffmpeg reads H.265 / H.264 recordings
+    /// - `voiceModel` / `vadModel`: `{found, path, valid, required, hint}`; `found` = a file is there,
+    ///   `valid` = it is complete (the voice model is checked by size, type and SHA-256)
+    pub fn doctor_json(&self, paths: &FoundPaths, backend: HardwareBackend) -> serde_json::Value {
+        let path_text =
+            |path: &Option<PathBuf>| path.as_deref().map(|p| p.to_string_lossy().into_owned());
+        let tool = |name: &str, found: bool, path: &Option<PathBuf>, required: bool| {
+            let hint = if found {
+                None
+            } else {
+                self.hint_without(|only| match name {
+                    "ffmpeg" | "ffprobe" => {
+                        only.has_ffmpeg = false;
+                        only.has_ffprobe = false;
+                    }
+                    "whisper-cli" => only.has_whisper_cli = false,
+                    "adb" => only.has_adb = false,
+                    _ => only.has_scrcpy = false,
+                })
+            };
+            serde_json::json!({
+                "name": name,
+                "found": found,
+                "path": path_text(path),
+                "required": required,
+                "hint": hint,
+            })
+        };
+        let model = |path: &Path, found: bool, valid: bool, required: bool, hint: String| {
+            let hint = (!valid).then_some(hint);
+            serde_json::json!({
+                "found": found,
+                "path": path.to_string_lossy(),
+                "valid": valid,
+                "required": required,
+                "hint": hint,
+            })
+        };
+        let decoders_hint = (self.has_ffmpeg && !self.has_video_decoders)
+            .then(|| self.hint_without(|only| only.has_video_decoders = false))
+            .flatten();
+
+        serde_json::json!({
+            "version": 1,
+            "os": self.os,
+            "ready": self.is_feedback_ready(),
+            "androidReady": self.is_android_ready(),
+            "missing": self.missing_feedback_tools(),
+            "backend": backend,
+            "backendName": backend.to_string(),
+            "tools": [
+                tool("ffmpeg", self.has_ffmpeg, &paths.ffmpeg, true),
+                tool("ffprobe", self.has_ffprobe, &paths.ffprobe, true),
+                tool("whisper-cli", self.has_whisper_cli, &paths.whisper_cli, true),
+                tool("adb", self.has_adb, &paths.adb, false),
+                tool("scrcpy", self.has_scrcpy, &paths.scrcpy, false),
+            ],
+            "videoDecoders": {
+                "found": self.has_video_decoders,
+                "required": true,
+                "hint": decoders_hint,
+            },
+            "voiceModel": model(
+                &paths.voice_model,
+                paths.voice_model.is_file(),
+                self.has_whisper_model,
+                true,
+                self.model_download_command(),
+            ),
+            "vadModel": model(
+                &paths.vad_model,
+                paths.vad_model.is_file(),
+                self.has_vad_model,
+                false,
+                self.vad_model_download_command(),
+            ),
+        })
+    }
+
+    /// The install command for what `lack` marks as missing, with everything else counted as present.
+    fn hint_without(&self, lack: impl FnOnce(&mut DependencyStatus)) -> Option<String> {
+        let mut only = DependencyStatus {
+            has_ffmpeg: true,
+            has_ffprobe: true,
+            has_video_decoders: true,
+            has_whisper_cli: true,
+            has_whisper_model: true,
+            has_vad_model: true,
+            has_adb: true,
+            has_scrcpy: true,
+            ..self.clone()
+        };
+        lack(&mut only);
+        only.install_command_for(true)
     }
 }
 
@@ -745,8 +897,44 @@ pub fn find_whisper_cli() -> Option<PathBuf> {
     find_tool("whisper-cli", &["whisper-cli", "whisper-cpp"])
 }
 
-/// Search `PATH` and common OS directories for a binary name.
+/// Where the running program lives, resolved: the Microsoft Store's app execution alias
+/// (`reelbrief-cli.exe` under `WindowsApps`) may report its own path instead of the install folder's, so
+/// this canonicalizes it. The bundled tools and models sit in or below this folder. `None` when the
+/// program's path cannot be told.
+pub fn exe_dir() -> Option<PathBuf> {
+    static DIR: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        let exe = env::current_exe().ok()?;
+        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        crate::without_verbatim_prefix(exe)
+            .parent()
+            .map(Path::to_path_buf)
+    });
+    DIR.clone()
+}
+
+/// Search the app's own folder and its `tools` subfolder (where the packaged app bundles ffmpeg and
+/// whisper-cli), then `PATH`, then common OS directories, for a binary name.
 pub fn find_tool(primary: &str, aliases: &[&str]) -> Option<PathBuf> {
+    let dirs = search_dirs(exe_dir().as_deref(), env::var_os("PATH").as_deref());
+    find_tool_in(primary, aliases, &dirs)
+}
+
+/// The folders [`find_tool`] looks in, best first: the program's folder `exe_dir`, its `tools`
+/// subfolder, the folders of `path_var`, then [`common_search_dirs`].
+fn search_dirs(exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = exe_dir {
+        dirs.push(dir.to_path_buf());
+        dirs.push(dir.join("tools"));
+    }
+    if let Some(path_var) = path_var {
+        dirs.extend(env::split_paths(path_var));
+    }
+    dirs.extend(common_search_dirs());
+    dirs
+}
+
+fn find_tool_in(primary: &str, aliases: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut names: Vec<String> = Vec::new();
     for &alias in aliases {
         if cfg!(windows) {
@@ -758,27 +946,9 @@ pub fn find_tool(primary: &str, aliases: &[&str]) -> Option<PathBuf> {
         names.push(primary.to_string());
     }
 
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            for name in &names {
-                let candidate = dir.join(name);
-                if is_executable_file(&candidate) {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-
-    for dir in common_search_dirs() {
-        for name in &names {
-            let candidate = dir.join(name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-
-    None
+    dirs.iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| is_executable_file(candidate))
 }
 
 /// A regular file the user can run (on Unix: with an execute bit; a stray data file named like a tool
@@ -845,16 +1015,63 @@ fn common_search_dirs() -> Vec<PathBuf> {
                     .join("Links"),
             );
             dirs.push(
-                PathBuf::from(local_app_data)
+                PathBuf::from(&local_app_data)
                     .join("Android")
                     .join("Sdk")
                     .join("platform-tools"),
             );
+            dirs.extend(winget_scrcpy_dirs(
+                &PathBuf::from(&local_app_data)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Packages"),
+            ));
         }
         dirs.push(PathBuf::from("C:\\Program Files\\ffmpeg\\bin"));
     }
 
     dirs
+}
+
+/// The folders winget unpacks scrcpy into (it makes no `Links` shim for it), newest version first:
+/// `<packages_dir>\Genymobile.scrcpy_*\scrcpy-win*-v<version>`. scrcpy's own `adb` sits in the same folder.
+#[cfg(any(target_os = "windows", test))]
+fn winget_scrcpy_dirs(packages_dir: &Path) -> Vec<PathBuf> {
+    fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
+            .collect()
+    }
+    /// Numeric parts of the version after the last `-v` of a folder name (`scrcpy-win64-v10.0` -> [10, 0]).
+    fn version(name: &str) -> Vec<u64> {
+        name.rsplit_once("-v")
+            .map(|(_, version)| {
+                version
+                    .split('.')
+                    .map(|part| part.parse().unwrap_or(0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    let mut found: Vec<(Vec<u64>, String, PathBuf)> = Vec::new();
+    for (package_name, package) in subdirs(packages_dir) {
+        if !package_name.to_ascii_lowercase().starts_with("genymobile.scrcpy_") {
+            continue;
+        }
+        for (name, path) in subdirs(&package) {
+            if name.to_ascii_lowercase().starts_with("scrcpy-win") {
+                found.push((version(&name), name, path));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    found.into_iter().map(|(_, _, path)| path).collect()
 }
 
 #[cfg(test)]
@@ -1233,7 +1450,10 @@ mod tests {
                     "mv "
                 })
                 .unwrap();
-            assert!(check < place, "{os}: check the file before moving it into place");
+            assert!(
+                check < place,
+                "{os}: check the file before moving it into place"
+            );
         }
         let mac =
             status_missing_all(HostOs::MacOs, PackageManager::Brew).vad_model_download_command();
@@ -1250,7 +1470,10 @@ mod tests {
         assert!(status.install_command().is_none());
 
         let report = status.format_doctor_report();
-        assert!(report.contains("[--] silence detector (optional"), "{report}");
+        assert!(
+            report.contains("[--] silence detector (optional"),
+            "{report}"
+        );
         assert!(report.contains("ggml-silero-v5.1.2.bin"));
         assert!(report.contains("Everything needed for local feedback notes is ready."));
 
@@ -1273,5 +1496,221 @@ mod tests {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(is_executable_file(&tool));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn executable(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        });
+        std::fs::write(&file, "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        file
+    }
+
+    #[test]
+    fn search_order_is_app_folder_then_tools_then_path_then_common_dirs() {
+        let app = PathBuf::from("app");
+        let path_var = env::join_paths(["first", "second"]).unwrap();
+        let dirs = search_dirs(Some(&app), Some(&path_var));
+        assert_eq!(
+            dirs[..4],
+            [
+                PathBuf::from("app"),
+                PathBuf::from("app").join("tools"),
+                PathBuf::from("first"),
+                PathBuf::from("second"),
+            ]
+        );
+        assert_eq!(dirs[4..], common_search_dirs()[..]);
+
+        // Without a known app folder the lookup is what it always was
+        assert_eq!(
+            search_dirs(None, Some(&path_var))[0],
+            PathBuf::from("first")
+        );
+    }
+
+    #[test]
+    fn winget_scrcpy_folders_come_newest_version_first_compared_numerically() {
+        let root = std::env::temp_dir().join(format!("reelbrief-winget-pkgs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let package = root.join("Genymobile.scrcpy_Microsoft.Winget.Source_8wekyb3d8bbwe");
+        for version in ["3.3.2", "5.0.1", "10.0"] {
+            std::fs::create_dir_all(package.join(format!("scrcpy-win64-v{version}"))).unwrap();
+        }
+        // Other packages, stray files and other folders are ignored
+        std::fs::create_dir_all(root.join("Other.Package_x").join("scrcpy-win64-v99.0")).unwrap();
+        std::fs::create_dir_all(package.join("docs")).unwrap();
+        std::fs::write(package.join("scrcpy-win64-v77.0"), "x").unwrap();
+
+        let dirs = winget_scrcpy_dirs(&root);
+        assert_eq!(
+            dirs,
+            [
+                package.join("scrcpy-win64-v10.0"),
+                package.join("scrcpy-win64-v5.0.1"),
+                package.join("scrcpy-win64-v3.3.2"),
+            ]
+        );
+
+        let scrcpy = executable(&package.join("scrcpy-win64-v5.0.1"), "scrcpy");
+        let adb = executable(&package.join("scrcpy-win64-v5.0.1"), "adb");
+        assert_eq!(find_tool_in("scrcpy", &["scrcpy"], &dirs), Some(scrcpy));
+        assert_eq!(find_tool_in("adb", &["adb"], &dirs), Some(adb));
+
+        assert!(winget_scrcpy_dirs(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_bundled_tools_in_the_app_folder_and_its_tools_subfolder() {
+        let app =
+            std::env::temp_dir().join(format!("reelbrief-bundled-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app);
+        std::fs::create_dir_all(&app).unwrap();
+        let find = |name: &str| find_tool_in(name, &[name], &search_dirs(Some(&app), None));
+
+        let in_tools = executable(&app.join("tools"), "reelbrief-bundled-a");
+        assert_eq!(find("reelbrief-bundled-a"), Some(in_tools));
+        assert_eq!(find("reelbrief-bundled-missing"), None);
+
+        // The same name next to the program wins over the one in tools\
+        let beside = executable(&app, "reelbrief-bundled-b");
+        executable(&app.join("tools"), "reelbrief-bundled-b");
+        assert_eq!(find("reelbrief-bundled-b"), Some(beside));
+        let _ = std::fs::remove_dir_all(&app);
+    }
+
+    #[test]
+    fn a_folder_named_like_a_tool_is_not_a_tool() {
+        let app =
+            std::env::temp_dir().join(format!("reelbrief-bundled-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app);
+        let file_name = if cfg!(windows) {
+            "reelbrief-bundled-c.exe"
+        } else {
+            "reelbrief-bundled-c"
+        };
+        std::fs::create_dir_all(app.join("tools").join(file_name)).unwrap();
+        assert_eq!(
+            find_tool_in(
+                "reelbrief-bundled-c",
+                &["reelbrief-bundled-c"],
+                &search_dirs(Some(&app), None)
+            ),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&app);
+    }
+
+    fn found_paths() -> FoundPaths {
+        FoundPaths {
+            ffmpeg: Some(PathBuf::from("C:/app/tools/ffmpeg.exe")),
+            ffprobe: Some(PathBuf::from("C:/app/tools/ffprobe.exe")),
+            whisper_cli: Some(PathBuf::from("C:/app/tools/whisper-cli.exe")),
+            adb: Some(PathBuf::from("C:/sdk/adb.exe")),
+            scrcpy: None,
+            voice_model: PathBuf::from("C:/app/models/ggml-base.en.bin"),
+            vad_model: PathBuf::from("C:/app/models/ggml-silero-v5.1.2.bin"),
+        }
+    }
+
+    #[test]
+    fn doctor_json_reports_found_tools_without_install_hints() {
+        let mut status = status_missing_all(HostOs::Windows, PackageManager::Winget);
+        status.has_ffmpeg = true;
+        status.has_ffprobe = true;
+        status.has_video_decoders = true;
+        status.has_whisper_cli = true;
+        status.has_whisper_model = true;
+        status.has_adb = true;
+        let json = status.doctor_json(&found_paths(), HardwareBackend::Vulkan);
+
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["os"], "windows");
+        assert_eq!(json["ready"], true);
+        assert_eq!(json["androidReady"], false);
+        assert_eq!(json["backend"], "vulkan");
+        assert_eq!(json["backendName"], "Vulkan");
+        assert_eq!(json["missing"].as_array().unwrap().len(), 0);
+
+        let tools = json["tools"].as_array().unwrap();
+        let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["ffmpeg", "ffprobe", "whisper-cli", "adb", "scrcpy"]);
+        assert_eq!(tools[0]["found"], true);
+        assert_eq!(tools[0]["path"], "C:/app/tools/ffmpeg.exe");
+        assert_eq!(tools[0]["required"], true);
+        assert!(
+            tools[0]["hint"].is_null(),
+            "nothing to install for a tool that was found"
+        );
+        assert!(tools[2]["hint"].is_null());
+        assert_eq!(tools[3]["required"], false);
+        assert_eq!(tools[4]["found"], false);
+        assert!(tools[4]["path"].is_null());
+        assert_eq!(tools[4]["hint"], "winget install -e --id Genymobile.scrcpy");
+
+        assert_eq!(json["videoDecoders"]["found"], true);
+        assert!(json["videoDecoders"]["hint"].is_null());
+        assert_eq!(json["voiceModel"]["valid"], true);
+        assert_eq!(json["voiceModel"]["path"], "C:/app/models/ggml-base.en.bin");
+        assert_eq!(json["voiceModel"]["required"], true);
+        assert!(json["voiceModel"]["hint"].is_null());
+        assert_eq!(json["vadModel"]["valid"], false);
+        assert_eq!(json["vadModel"]["required"], false);
+        assert!(json["vadModel"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("ggml-silero-v5.1.2.bin"));
+    }
+
+    #[test]
+    fn doctor_json_is_not_ready_and_hints_only_for_what_is_missing() {
+        let mut status = status_missing_all(HostOs::Windows, PackageManager::Winget);
+        status.has_ffmpeg = true;
+        status.has_ffprobe = true;
+        status.has_video_decoders = true;
+        let mut paths = found_paths();
+        paths.whisper_cli = None;
+        let json = status.doctor_json(&paths, HardwareBackend::Cpu);
+
+        assert_eq!(json["ready"], false);
+        assert_eq!(
+            json["missing"],
+            serde_json::json!(["whisper-cli", "voice model"])
+        );
+        let whisper_cli = &json["tools"][2];
+        assert_eq!(whisper_cli["found"], false);
+        let hint = whisper_cli["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("whisper-cli.exe") && !hint.contains("Gyan.FFmpeg"),
+            "{hint}"
+        );
+        assert!(json["tools"][0]["hint"].is_null());
+        assert_eq!(json["voiceModel"]["valid"], false);
+        assert!(json["voiceModel"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Invoke-WebRequest"));
+    }
+
+    #[test]
+    fn doctor_json_explains_ffmpeg_without_video_codecs() {
+        let status = fedora_with_ffmpeg_free();
+        let json = status.doctor_json(&found_paths(), HardwareBackend::Cpu);
+        assert_eq!(json["ready"], false);
+        assert_eq!(json["videoDecoders"]["found"], false);
+        assert!(json["videoDecoders"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("dnf swap -y ffmpeg-free ffmpeg"));
+        assert!(json["tools"][0]["hint"].is_null());
     }
 }

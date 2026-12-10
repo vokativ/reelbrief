@@ -1,6 +1,6 @@
 # Maintainer: Vokativ <maintainers@vokativ.dev>
 pkgname=reelbrief
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Turn local screen and voice recordings into written notes and before/after screenshots"
 arch=('x86_64' 'aarch64')
@@ -8,7 +8,8 @@ url="https://github.com/vokativ/reelbrief"
 license=('Apache-2.0')
 # gpu-screen-recorder does the recording; layer-shell-qt is found at build time, so an optdepend would ship the
 # frameless-window fallback to everyone who didn't happen to have it installed while building.
-depends=('ffmpeg' 'gcc-libs' 'qt6-base' 'qt6-declarative' 'qt6-wayland' 'layer-shell-qt' 'gpu-screen-recorder')
+# qt6-multimedia (+ its FFmpeg backend, so the choice of backend is not left to the solver) records the phone-mode microphone.
+depends=('ffmpeg' 'gcc-libs' 'qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'qt6-wayland' 'layer-shell-qt' 'gpu-screen-recorder')
 # Rust 1.88+ is needed; no version here because rustup provides an unversioned `cargo` (Arch is rolling)
 makedepends=('cargo' 'cmake' 'qt6-shadertools')
 optdepends=(

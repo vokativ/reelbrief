@@ -7,9 +7,20 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QSet>
 #include <QUuid>
 
-#ifndef Q_OS_WIN
+#include <algorithm>
+
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <csignal>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -31,27 +42,97 @@ QStringList cliArguments(const Job &job)
         args << u"--receipt"_s << job.receiptFile;
     if (!job.jobId.isEmpty())
         args << u"--job"_s << job.jobId;
+    if (!job.audio.isEmpty())
+        args << u"--audio"_s << job.audio;
+    if (!job.logs.isEmpty())
+        args << u"--logs"_s << job.logs;
+    if (!job.logFormat.isEmpty())
+        args << u"--log-format"_s << job.logFormat;
+    if (!job.sourceLabel.isEmpty())
+        args << u"--source-label"_s << job.sourceLabel;
+    if (!job.language.isEmpty())
+        args << u"--language"_s << job.language;
+    if (!job.sensitivity.isEmpty())
+        args << u"--sensitivity"_s << job.sensitivity;
+    if (job.noSubtitles)
+        args << u"--no-subtitles"_s;
     if (job.keepVideo)
         args << u"--keep-video"_s << u"--keep-copy"_s;
     return args;
 }
 
-QByteArray eventsJson(const QList<Flag> &flags, int videoWidth, int videoHeight)
+QByteArray eventsJson(const QList<Flag> &flags, int videoWidth, int videoHeight, const QJsonArray &inputEvents,
+                      bool accessibilityLabels)
 {
-    QJsonArray events;
+    QList<QJsonObject> all;
+    all.reserve(flags.size() + inputEvents.size());
     for (const Flag &flag : flags) {
-        events.append(QJsonObject{
+        all.append(QJsonObject{
             {u"timeSec"_s, qRound64(flag.timeSec * 1000.0) / 1000.0},
             {u"kind"_s, u"flag"_s},
             {u"flagSource"_s, flag.viaKeys ? u"hotkey"_s : u"button"_s},
         });
     }
+    for (const QJsonValue &event : inputEvents)
+        if (event.isObject())
+            all.append(event.toObject());
+    // Stable: at the same time a flag stays before the click that came with it.
+    std::stable_sort(all.begin(), all.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value(u"timeSec"_s).toDouble() < b.value(u"timeSec"_s).toDouble();
+    });
+    QJsonArray events;
+    for (const QJsonObject &event : std::as_const(all))
+        events.append(event);
     QJsonObject log{{u"version"_s, 1}, {u"events"_s, events}};
     if (videoWidth > 0 && videoHeight > 0) {
         log.insert(u"videoWidth"_s, videoWidth);
         log.insert(u"videoHeight"_s, videoHeight);
     }
+    if (accessibilityLabels)
+        log.insert(u"accessibilityLabels"_s, true);
     return QJsonDocument(log).toJson(QJsonDocument::Compact);
+}
+
+QStringList phoneMuxArguments(const QString &video, const QString &micWav, const QString &output)
+{
+    return {u"-hide_banner"_s, u"-nostdin"_s, u"-loglevel"_s, u"error"_s, u"-y"_s,
+            u"-i"_s, video, u"-i"_s, micWav,
+            u"-map"_s, u"0:v"_s, u"-map"_s, u"1:a"_s,
+            u"-c:v"_s, u"copy"_s, u"-c:a"_s, u"aac"_s,
+            u"-metadata:s:a:0"_s, u"title=Microphone"_s,
+            u"-metadata:s:a:0"_s, u"handler_name=Microphone"_s,
+            output};
+}
+
+SessionStats sessionStats(const QString &sessionDir)
+{
+    SessionStats stats;
+    QFile file(QDir(sessionDir).filePath(u"session.json"_s));
+    if (!file.open(QIODevice::ReadOnly))
+        return stats;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject() || !doc.object().value(u"notes"_s).isArray())
+        return stats;
+    QSet<QString> images;
+    for (const QJsonValue &value : doc.object().value(u"notes"_s).toArray()) {
+        const QJsonObject note = value.toObject();
+        if (note.value(u"isRemoved"_s).toBool())
+            continue;
+        ++stats.notes;
+        if (note.value(u"isFlagged"_s).toBool())
+            ++stats.flagged;
+        for (const QJsonValue &shotValue : note.value(u"shots"_s).toArray()) {
+            const QJsonObject shot = shotValue.toObject();
+            for (const QString &key : {u"imagePath"_s, u"beforeImagePath"_s, u"contextImagePath"_s}) {
+                const QString path = shot.value(key).toString();
+                if (!path.isEmpty())
+                    images.insert(path);
+            }
+        }
+    }
+    stats.images = int(images.size());
+    stats.valid = true;
+    return stats;
 }
 
 QString videoFileName(const QDateTime &time)
@@ -95,6 +176,92 @@ QStringList sessionFolders(const QString &projectDir)
         .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
 }
 
+namespace {
+struct FileIdentity {
+    quint64 volume = 0;
+    quint8 id[16] = {};
+};
+
+#ifdef Q_OS_WIN
+// Who a file is, independent of how it is spelled: the volume and the file's id (not a path: the packaged app's
+// virtualized view of a folder and its real location are two paths of one file).
+bool fileIdentity(const QString &path, FileIdentity *out)
+{
+    if (path.isEmpty())
+        return false;
+    const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+    const HANDLE h = ::CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = false;
+    FILE_ID_INFO info;
+    if (::GetFileInformationByHandleEx(h, FileIdInfo, &info, sizeof(info))) {
+        out->volume = info.VolumeSerialNumber;
+        static_assert(sizeof(info.FileId.Identifier) == sizeof(out->id));
+        std::copy(std::begin(info.FileId.Identifier), std::end(info.FileId.Identifier), out->id);
+        ok = true;
+    } else {
+        BY_HANDLE_FILE_INFORMATION old;
+        if (::GetFileInformationByHandle(h, &old)) {
+            out->volume = old.dwVolumeSerialNumber;
+            const quint64 index = (quint64(old.nFileIndexHigh) << 32) | old.nFileIndexLow;
+            for (int i = 0; i < 8; ++i)
+                out->id[i] = quint8(index >> (8 * i));
+            ok = true;
+        }
+    }
+    ::CloseHandle(h);
+    return ok;
+}
+#else
+bool fileIdentity(const QString &path, FileIdentity *out)
+{
+    if (path.isEmpty())
+        return false;
+    struct stat st;
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+        return false;
+    out->volume = quint64(st.st_dev);
+    const quint64 inode = quint64(st.st_ino);
+    for (int i = 0; i < 8; ++i)
+        out->id[i] = quint8(inode >> (8 * i));
+    return true;
+}
+#endif
+
+bool sameIdentity(const FileIdentity &a, const FileIdentity &b)
+{
+    return a.volume == b.volume && std::equal(std::begin(a.id), std::end(a.id), std::begin(b.id));
+}
+
+// `file` lies inside the folder `folder` (at any depth), by the identity of the folders on its way up.
+bool isInsideFolder(const QString &file, const QString &folder)
+{
+    FileIdentity target;
+    if (!fileIdentity(folder, &target))
+        return false;
+    QString dir = QFileInfo(file).canonicalFilePath();
+    for (int depth = 0; !dir.isEmpty() && depth < 64; ++depth) {
+        const QString parent = QFileInfo(dir).absolutePath();
+        if (parent.isEmpty() || parent == dir)
+            return false;
+        FileIdentity other;
+        if (fileIdentity(parent, &other) && sameIdentity(other, target))
+            return true;
+        dir = parent;
+    }
+    return false;
+}
+} // namespace
+
+bool sameFile(const QString &a, const QString &b)
+{
+    FileIdentity ia, ib;
+    return fileIdentity(a, &ia) && fileIdentity(b, &ib) && sameIdentity(ia, ib);
+}
+
 bool reportIsFromThisJob(const QString &projectDir, const QString &reportPath, const QStringList &sessionsBefore,
                          const QDateTime &jobStart)
 {
@@ -107,25 +274,14 @@ bool reportIsFromThisJob(const QString &projectDir, const QString &reportPath, c
     const QString name = session.fileName();
     if (name.isEmpty() || name == u"latest" || session.isSymLink() || !session.isDir() || sessionsBefore.contains(name))
         return false;
-    const QString root = QDir(QDir(projectDir).filePath(u"feedback"_s)).canonicalPath();
-    if (root.isEmpty() || QDir(session.absolutePath()).canonicalPath() != root)
+    // The session folder sits directly in <projectDir>/feedback: the same folder, whatever the spelling or a
+    // virtualized view of it.
+    if (!sameFile(session.absolutePath(), QDir(projectDir).filePath(u"feedback"_s)))
         return false;
     const QDateTime earliest = jobStart.addSecs(-2);
     return report.lastModified() >= earliest && report.metadataChangeTime() >= earliest;
 }
 
-namespace {
-bool sameFile(const QString &a, const QString &b)
-{
-#ifndef Q_OS_WIN
-    struct stat sa, sb;
-    if (::stat(QFile::encodeName(a).constData(), &sa) == 0 && ::stat(QFile::encodeName(b).constData(), &sb) == 0)
-        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
-#endif
-    const QString ca = QFileInfo(a).canonicalFilePath();
-    return !ca.isEmpty() && ca == QFileInfo(b).canonicalFilePath();
-}
-} // namespace
 
 namespace {
 // Both files hold the same bytes. Reads them in chunks, so a long recording is never in memory at once. `stop`
@@ -224,8 +380,7 @@ Verdict verifyReceipt(const ReceiptCheck &check)
     // It is about this recording ...
     if (!QDir::isAbsolutePath(r.input))
         return reject(u"the receipt's recording is not an absolute path"_s);
-    const QString inputCanonical = QFileInfo(r.input).canonicalFilePath();
-    if (inputCanonical.isEmpty() || inputCanonical != QFileInfo(check.source).canonicalFilePath())
+    if (!sameFile(r.input, check.source))
         return reject(u"the receipt is about another recording"_s);
 
     // ... and its report is the FEEDBACK.md of a session folder this job made.
@@ -247,20 +402,23 @@ Verdict verifyReceipt(const ReceiptCheck &check)
         return v;
     }
 
-    // Brief + Video: a copy of the recording inside the session, that holds the same bytes.
+    // Brief + Video: a copy of the recording inside the session.
     if (r.video.isEmpty() || !QDir::isAbsolutePath(r.video))
         return reject(u"the receipt names no kept video"_s);
     const QFileInfo kept(r.video);
-    const QString sessionCanonical = QFileInfo(r.session).canonicalFilePath();
     if (kept.isSymLink() || !kept.isFile() || kept.size() <= 0)
         return reject(u"the kept video is not a file"_s);
-    if (sessionCanonical.isEmpty() || !kept.canonicalFilePath().startsWith(sessionCanonical + u'/'))
+    if (!isInsideFolder(r.video, r.session))
         return reject(u"the kept video is not inside the session folder"_s);
     const QFileInfo original(check.source);
     if (!original.isFile() || sameFile(r.video, check.source))
         return reject(u"the kept video is the recording itself"_s);
-    if (kept.size() != original.size() || !sameContents(r.video, check.source, check.stop))
+    // With a separate audio file the kept video is the CLI's combined .mov (a new file): there are no bytes to compare.
+    // Otherwise it is the recording's own copy, and holds exactly its bytes.
+    if (!check.separateAudio && (kept.size() != original.size() || !sameContents(r.video, check.source, check.stop)))
         return reject(stopped() ? u"it was stopped"_s : u"the kept video differs from the recording"_s);
+    if (stopped())
+        return reject(u"it was stopped"_s);
     v.video = true;
     v.complete = true;
     return v;

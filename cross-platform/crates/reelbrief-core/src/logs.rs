@@ -220,8 +220,11 @@ pub fn parse_ios_ndjson(content: &str, recording_start_epoch: f64) -> Vec<Device
     entries
 }
 
-/// Slice logs within `[moment_sec - 8s, moment_sec + 2s]`, filter OS noise,
-/// prioritize errors and entries closest to `moment_sec`, and return sorted chronologically.
+/// Slice logs within `[moment_sec - 8s, moment_sec + 2s]`.
+///
+/// Pipeline: drop OS noise (unless it is a crash/FATAL/ANR/HTTP 4xx-5xx), collapse identical
+/// entries (same level + tag + message) into one line marked `(repeated Nx)`, rank by severity
+/// then closeness to `moment_sec` when over `max_lines`, and return sorted chronologically.
 pub fn slice_logs_for_moment(
     entries: &[DeviceLogEntry],
     moment_sec: f64,
@@ -230,25 +233,74 @@ pub fn slice_logs_for_moment(
     let start_sec = moment_sec - LOG_WINDOW_BEFORE_SEC;
     let end_sec = moment_sec + LOG_WINDOW_AFTER_SEC;
 
-    let mut candidates: Vec<&DeviceLogEntry> = entries
+    let mut in_window: Vec<&DeviceLogEntry> = entries
         .iter()
         .filter(|e| e.relative_sec >= start_sec && e.relative_sec <= end_sec)
-        .filter(|e| e.is_error || !is_noisy_entry(e))
+        .filter(|e| !is_noisy_entry(e))
         .collect();
+    in_window.sort_by(|a, b| a.relative_sec.total_cmp(&b.relative_sec));
+
+    let mut candidates = collapse_duplicates(&in_window);
 
     if candidates.len() > max_lines {
         candidates.sort_by(|a, b| {
-            b.is_error.cmp(&a.is_error).then_with(|| {
+            severity_rank(a).cmp(&severity_rank(b)).then_with(|| {
                 let da = (a.relative_sec - moment_sec).abs();
                 let db = (b.relative_sec - moment_sec).abs();
                 da.total_cmp(&db)
             })
         });
         candidates.truncate(max_lines);
+        candidates.sort_by(|a, b| a.relative_sec.total_cmp(&b.relative_sec));
     }
 
-    candidates.sort_by(|a, b| a.relative_sec.total_cmp(&b.relative_sec));
-    candidates.into_iter().cloned().collect()
+    candidates
+}
+
+/// Merge entries with identical level + tag + message (timestamps ignored) into the first
+/// occurrence, appending `(repeated Nx)` to its message. Input must be chronological.
+fn collapse_duplicates(entries: &[&DeviceLogEntry]) -> Vec<DeviceLogEntry> {
+    let mut index: std::collections::HashMap<(&str, &str, &str), usize> =
+        std::collections::HashMap::new();
+    let mut out: Vec<(DeviceLogEntry, usize)> = Vec::new();
+
+    for entry in entries {
+        let key = (entry.level.as_str(), entry.tag.as_str(), entry.message.trim());
+        match index.get(&key) {
+            Some(&i) => {
+                out[i].1 += 1;
+                out[i].0.is_error |= entry.is_error;
+            }
+            None => {
+                index.insert(key, out.len());
+                out.push(((*entry).clone(), 1));
+            }
+        }
+    }
+
+    out.into_iter()
+        .map(|(mut entry, count)| {
+            if count > 1 {
+                entry.message = format!("{} (repeated {count}x)", entry.message.trim());
+            }
+            entry
+        })
+        .collect()
+}
+
+/// Lower is more important: crashes first, then errors, warnings, everything else.
+fn severity_rank(entry: &DeviceLogEntry) -> u8 {
+    if is_critical_entry(entry) {
+        0
+    } else if entry.level == "ERROR" {
+        1
+    } else if entry.is_error {
+        2
+    } else if entry.level == "WARN" {
+        3
+    } else {
+        4
+    }
 }
 
 fn normalize_android_level(token: &str) -> String {
@@ -273,62 +325,141 @@ fn normalize_ios_level(token: &str) -> String {
     }
 }
 
+/// Keywords that mean something is really broken, at any log level.
+fn has_strong_error_text(lower: &str) -> bool {
+    const STRONG_KEYWORDS: &[&str] = &[
+        "fatal",
+        "crash",
+        "anr ",
+        "sigsegv",
+        "sigabrt",
+        "segmentation fault",
+        "outofmemory",
+        "uncaught",
+        "unhandled",
+    ];
+
+    // "Crashlytics" is an SDK name, not a crash.
+    let text = lower.replace("crashlytics", "");
+    STRONG_KEYWORDS.iter().any(|kw| text.contains(kw)) || has_http_error_status(&text)
+}
+
+/// True for HTTP 4xx/5xx status codes like `HTTP 500`, `status=404`, `HTTP/1.1 503`, ` 500 `.
+fn has_http_error_status(lower: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "http/1.1 ",
+        "http/2 ",
+        "http ",
+        "status code ",
+        "status=",
+        "status: ",
+        "status ",
+    ];
+
+    fn starts_with_error_code(s: &str) -> bool {
+        let s = s.trim_start_matches([' ', ':', '=']);
+        let digits: Vec<char> = s.chars().take(4).collect();
+        digits.len() >= 3
+            && matches!(digits[0], '4' | '5')
+            && digits[1].is_ascii_digit()
+            && digits[2].is_ascii_digit()
+            && !digits.get(3).is_some_and(|c| c.is_ascii_digit())
+    }
+
+    if lower.contains(" 500 ") || lower.contains(" 404 ") {
+        return true;
+    }
+    MARKERS.iter().any(|marker| {
+        lower
+            .match_indices(marker)
+            .any(|(i, _)| starts_with_error_code(&lower[i + marker.len()..]))
+    })
+}
+
+/// Keywords that only matter when the line is at least a warning: an INFO/DEBUG line that merely
+/// mentions an exception or timeout (e.g. a handled `SettingNotFoundException`) is not an error.
+fn has_weak_error_text(lower: &str) -> bool {
+    lower.contains("exception") || lower.contains("timed out") || lower.contains("timeout")
+}
+
 fn is_error_entry(level: &str, tag: &str, message: &str) -> bool {
     if matches!(level, "ERROR" | "FATAL") {
         return true;
     }
 
     let combined = format!("{tag} {message}").to_ascii_lowercase();
-    const ERROR_KEYWORDS: &[&str] = &[
-        "fatal",
-        "exception",
-        "anr ",
-        "sigsegv",
-        "sigabrt",
-        "crash",
-        "outofmemory",
-        "unhandled",
-        "http 500",
-        "status 500",
-        "status=500",
-        "http 404",
-        "status 404",
-        "status=404",
-        " 500 ",
-        " 404 ",
-        "timed out",
-        "timeout",
-    ];
-
-    ERROR_KEYWORDS.iter().any(|kw| combined.contains(kw))
-}
-
-fn is_noisy_entry(entry: &DeviceLogEntry) -> bool {
-    const NOISY_TAGS: &[&str] = &[
-        "SurfaceFlinger",
-        "BufferQueueProducer",
-        "Choreographer",
-        "AudioFlinger",
-        "OpenGLRenderer",
-        "libEGL",
-        "ViewRootImpl",
-        "InputMethodManager",
-        "InsetsController",
-        "com.apple.runningboard",
-        "com.apple.frontboard",
-        "com.apple.UIKit",
-        "boringssl",
-    ];
-
-    if NOISY_TAGS
-        .iter()
-        .any(|noisy| entry.tag.eq_ignore_ascii_case(noisy) || entry.tag.contains(noisy))
-    {
+    if has_strong_error_text(&combined) {
         return true;
     }
+    level == "WARN" && has_weak_error_text(&combined)
+}
 
-    let msg_lower = entry.message.to_ascii_lowercase();
-    msg_lower.contains("vsync") || msg_lower.contains("skipped 0 frames")
+/// Crash-class entries that must survive noise filtering and win the line cap.
+fn is_critical_entry(entry: &DeviceLogEntry) -> bool {
+    entry.level == "FATAL"
+        || has_strong_error_text(&format!("{} {}", entry.tag, entry.message).to_ascii_lowercase())
+}
+
+/// Parse `N` from a Choreographer "Skipped N frames!" message.
+fn skipped_frames(message_lower: &str) -> Option<u32> {
+    let rest = message_lower.split("skipped ").nth(1)?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// Frame-skip counts at or above this are a real jank problem, not spam.
+const SEVERE_SKIPPED_FRAMES: u32 = 30;
+
+fn is_noisy_entry(entry: &DeviceLogEntry) -> bool {
+    // Lower-case substrings of OS/framework tags that flood logs.
+    const NOISY_TAGS: &[&str] = &[
+        "chatty",
+        "surfaceflinger",
+        "bufferqueue",
+        "choreographer",
+        "audiotrack",
+        "audioflinger",
+        "gralloc",
+        "hwcomposer",
+        "opengl",
+        "libegl",
+        "viewrootimpl",
+        "inputtransport",
+        "inputmethodmanager",
+        "insetscontroller",
+        "boringssl",
+        "springboard",
+        "com.apple.runningboard",
+        "com.apple.frontboard",
+        "com.apple.backboard",
+        "com.apple.skylight",
+        "com.apple.coreanalytics",
+        "com.apple.assertiond",
+        "com.apple.uikit",
+    ];
+    // Lower-case message fragments that are noise whatever the tag.
+    const NOISY_MESSAGES: &[&str] = &[
+        "gralloc",
+        "vsync",
+        "skipped 0 frames",
+        "reading a null string not supported here",
+    ];
+
+    if is_critical_entry(entry) {
+        return false;
+    }
+
+    let tag = entry.tag.to_ascii_lowercase();
+    let msg = entry.message.to_ascii_lowercase();
+
+    if tag.contains("choreographer") {
+        if let Some(n) = skipped_frames(&msg) {
+            return n < SEVERE_SKIPPED_FRAMES;
+        }
+    }
+
+    NOISY_TAGS.iter().any(|noisy| tag.contains(noisy))
+        || NOISY_MESSAGES.iter().any(|noisy| msg.contains(noisy))
 }
 
 fn find_after_nth_token(line: &str, n: usize) -> Option<&str> {
@@ -494,5 +625,100 @@ mod tests {
         // Error at t=3.0 must survive the cap alongside the closest info line at t=9.8.
         assert!(slice[0].is_error);
         assert_eq!(slice[1].relative_sec, 9.8);
+    }
+
+    fn entry(rel: f64, level: &str, tag: &str, message: &str) -> DeviceLogEntry {
+        DeviceLogEntry {
+            timestamp_epoch: 1_700_000_000.0 + rel,
+            relative_sec: rel,
+            level: level.into(),
+            tag: tag.into(),
+            message: message.into(),
+            is_error: is_error_entry(level, tag, message),
+        }
+    }
+
+    #[test]
+    fn real_android_noise_is_dropped_and_duplicates_collapse() {
+        let mut sample = String::new();
+        for i in 0..20 {
+            sample.push_str(&format!(
+                "1700000008.{i:03}000  1000  1001 E GRALLOC: [GrallocExtra-ERROR]: gralloc_extra_query:92 gralloc_extra_query with NULL handle: 0x0\n"
+            ));
+        }
+        for i in 0..3 {
+            sample.push_str(&format!(
+                "1700000008.{i:03}500  1000  1001 E Parcel: Reading a NULL string not supported here.\n"
+            ));
+        }
+        for i in 0..2 {
+            sample.push_str(&format!(
+                "1700000009.{i:03}000  1000  1002 I Finsky: SettingNotFoundException: finsky.flag_x\n"
+            ));
+        }
+        sample.push_str("1700000009.500000  1000  1003 W OkHttp: Retrying request\n");
+        sample.push_str("1700000009.600000  1000  1003 E OkHttp: HTTP 503 Service Unavailable\n");
+        sample.push_str("1700000009.700000  1000  1003 E OkHttp: HTTP 503 Service Unavailable\n");
+
+        let entries = parse_android_logcat(&sample, 1_700_000_000.0);
+        let slice = slice_logs_for_moment(&entries, 10.0, 25);
+
+        // No gralloc / Parcel spam survives.
+        assert!(slice.iter().all(|e| !e.message.to_lowercase().contains("gralloc")));
+        assert!(slice.iter().all(|e| e.tag != "Parcel"));
+
+        // Finsky INFO lines collapse to one line and are not flagged as errors.
+        let finsky: Vec<_> = slice.iter().filter(|e| e.tag == "Finsky").collect();
+        assert_eq!(finsky.len(), 1);
+        assert!(!finsky[0].is_error);
+        assert!(finsky[0].message.ends_with("(repeated 2x)"));
+
+        // HTTP errors are kept, collapsed, and flagged.
+        let http: Vec<_> = slice.iter().filter(|e| e.tag == "OkHttp" && e.is_error).collect();
+        assert_eq!(http.len(), 1);
+        assert_eq!(http[0].message, "HTTP 503 Service Unavailable (repeated 2x)");
+
+        assert_eq!(slice.len(), 3);
+    }
+
+    #[test]
+    fn info_exception_is_not_an_error_but_warn_exception_and_crashes_are() {
+        assert!(!is_error_entry("INFO", "Finsky", "SettingNotFoundException: x"));
+        assert!(is_error_entry("WARN", "Finsky", "SettingNotFoundException: x"));
+        assert!(is_error_entry("INFO", "ActivityManager", "ANR in com.example.app"));
+        assert!(is_error_entry("INFO", "App", "request failed: HTTP 404"));
+        assert!(is_error_entry("INFO", "App", "status=500"));
+        assert!(!is_error_entry("INFO", "App", "sent 5000 bytes, status=2000"));
+        assert!(!is_error_entry("INFO", "Crashlytics", "initialized"));
+        assert!(is_error_entry("ERROR", "Anything", "plain"));
+    }
+
+    #[test]
+    fn noise_tags_never_hide_crashes() {
+        let entries = vec![
+            entry(9.0, "ERROR", "SurfaceFlinger", "buffer queue overflow"),
+            entry(9.1, "FATAL", "AudioTrack", "died"),
+            entry(9.2, "ERROR", "libEGL", "app crashed in driver"),
+            entry(9.3, "WARN", "Choreographer", "Skipped 12 frames! The application may be doing too much work on its main thread."),
+            entry(9.4, "WARN", "Choreographer", "Skipped 120 frames! The application may be doing too much work on its main thread."),
+        ];
+        let slice = slice_logs_for_moment(&entries, 10.0, 25);
+        assert_eq!(slice.len(), 3);
+        assert_eq!(slice[0].tag, "AudioTrack");
+        assert_eq!(slice[1].tag, "libEGL");
+        assert!(slice[2].message.starts_with("Skipped 120 frames"));
+    }
+
+    #[test]
+    fn duplicates_collapse_before_the_line_cap() {
+        let mut entries = Vec::new();
+        for i in 0..30 {
+            entries.push(entry(5.0 + i as f64 * 0.01, "INFO", "UI", "Spinner shown"));
+        }
+        entries.push(entry(9.0, "INFO", "UI", "Button tapped"));
+        let slice = slice_logs_for_moment(&entries, 10.0, 2);
+        assert_eq!(slice.len(), 2);
+        assert_eq!(slice[0].message, "Spinner shown (repeated 30x)");
+        assert_eq!(slice[1].message, "Button tapped");
     }
 }

@@ -1,13 +1,17 @@
 #include "control.h"
 #include "controller.h"
 #include "fonts.h"
+#include "hotkeys.h"
 #include "platform.h"
+#include "prefs.h"
 #include "screenshot.h"
+#include "setupcheck.h"
 #include "tray.h"
 
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QQuickWindow>
 #include <QSocketNotifier>
 #include <QThread>
@@ -37,7 +41,7 @@ namespace {
 const char kUsage[] =
     "Usage: reelbrief-desktop [command]\n"
     "\n"
-    "  (no command)       start the tray app; when one is already running, open its panel\n"
+    "  (no command)       start the app; when one is already running, bring its panel forward\n"
     "  --panel            open/close the panel of the running instance\n"
     "  --toggle           start/stop recording            (exit 2: not running, 1: cannot record)\n"
     "  --flag             add a flag while recording      (exit 1: not recording)\n"
@@ -46,6 +50,7 @@ const char kUsage[] =
     "  --copy             copy the AI prompt to the clipboard\n"
     "  --quit             quit the running instance\n"
     "  --screenshot DIR   render the pill and panel offscreen into DIR/pill-*.png, DIR/panel-*.png\n"
+    "  --mic-probe [FILE] print what Windows says about this app's microphone access as one line of JSON (also into FILE)\n"
     "  --version, --help\n";
 
 #ifdef Q_OS_LINUX
@@ -54,10 +59,21 @@ int g_signalPipe[2];
 
 QString commandFromArgs(const QStringList &args)
 {
-    for (const char *name : {"toggle", "flag", "status", "last", "panel", "copy", "quit"})
+    for (const char *name : {"toggle", "flag", "status", "last", "panel", "copy", "quit", "mic-status", "mic-request"})
         if (args.contains(u"--%1"_s.arg(QLatin1StringView(name))))
             return QString::fromLatin1(name);
     return {};
+}
+
+// Asks the running instance to open its panel: `--panel` opens/closes it, a plain launch only brings it forward (the
+// instance decides what that means for its kind of panel). Windows lets only the process that has the user's attention
+// raise a window, so this one hands that right over first. Returns sendControlCommand's exit code (2: nothing runs).
+int openRunningInstance(const QString &command)
+{
+#ifdef Q_OS_WIN
+    AllowSetForegroundWindow(DWORD(-1)); // ASFRW_ANY: any process
+#endif
+    return sendControlCommand(command, true);
 }
 
 // Qt's offscreen platform looks for fonts in <Qt>/lib/fonts and complains on stderr when that is missing,
@@ -144,6 +160,19 @@ int main(int argc, char *argv[])
         }
         return runScreenshots(argc, argv, args.at(i + 1));
     }
+    // --mic-probe [FILE]: the oracles for the microphone access of this app (see the README). Needs no running instance;
+    // FILE is for a program started inside the MSIX package, which has no console to print to.
+    if (const int i = int(args.indexOf(u"--mic-probe"_s)); i >= 0) {
+        QCoreApplication probe(argc, argv);
+        const QByteArray json = setupcheck::microphoneProbeJson();
+        QTextStream(stdout) << json << '\n';
+        if (i + 1 < args.size() && !args.at(i + 1).startsWith(u"--")) {
+            QFile out(args.at(i + 1));
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(json + '\n') < 0)
+                return 1;
+        }
+        return 0;
+    }
     // `omarchy agent look app -- <bin>`: save the panel to that path and quit.
     if (const QString look = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !look.isEmpty()) {
         forceOffscreenRendering();
@@ -164,7 +193,8 @@ int main(int argc, char *argv[])
             return sendControlCommand(command);
         // A plain launch or `--panel` while an instance runs just opens its panel (single instance);
         // otherwise fall through and become the instance.
-        if (sendControlCommand(u"panel"_s, true) != 2)
+        const QString open = command == u"panel" ? u"panel"_s : u"launch"_s;
+        if (openRunningInstance(open) != 2)
             return 0;
     }
 
@@ -184,8 +214,9 @@ int main(int argc, char *argv[])
     });
     if (server.listen() == ControlServer::ListenResult::AlreadyRunning) {
         // Another instance holds the endpoint: still starting, or running. Open its panel like a plain second launch.
+        const QString open = commandFromArgs(args) == u"panel" ? u"panel"_s : u"launch"_s;
         for (int attempt = 0; attempt < 20; ++attempt) {
-            if (sendControlCommand(u"panel"_s, true) != 2)
+            if (openRunningInstance(open) != 2)
                 return 0;
             QThread::msleep(150);
         }
@@ -197,10 +228,19 @@ int main(int argc, char *argv[])
     Platform platform(true);
     Controller controller(&platform);
     controllerPtr = &controller;
-    // The offscreen platform (tests) has no tray host and Qt complains when asked for one.
+    // The offscreen platform (tests) has no tray host and Qt complains when asked for one; it also must not take the
+    // user's real shortcut keys.
+    const bool offscreen = QGuiApplication::platformName() == u"offscreen";
     std::optional<Tray> tray;
-    if (QGuiApplication::platformName() != u"offscreen")
+    if (!offscreen)
         tray.emplace(&controller);
+    // Ctrl+Shift+9 / Ctrl+Shift+8 (Windows; elsewhere GlobalHotkeys does nothing and the compositor binds --toggle / --flag).
+    // Made after the controller, so it goes first.
+    std::optional<GlobalHotkeys> hotkeys;
+    if (!offscreen) {
+        hotkeys.emplace();
+        controller.attachHotkeys(&*hotkeys);
+    }
 
     platform.hidePillFromCapture(true);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
@@ -230,6 +270,13 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    // Launch shows the panel only. The setup opens by itself on the first launch alone, and only when the engine
+    // check says something is missing (never on the offscreen platform, so tests and screenshots stay quiet).
+    const bool plainLaunch = commandFromArgs(args).isEmpty();
+    if (plainLaunch && platform.panelFramed())
+        controller.showPanel();
+    if (!offscreen)
+        controller.setupIfEngineMissing();
     if (commandFromArgs(args) == u"panel")
         controller.showPanel();
 

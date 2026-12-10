@@ -25,6 +25,10 @@ private:
     QAction *m_toggleAction;
     QAction *m_flagAction;
     QAction *m_cancelAction;
+    QAction *m_reviewAction;
+    QAction *m_openNotesAction;
+    bool m_messageOpensNotes = false; // what a click on the message in the tray does: the last one was "Brief Ready"
+    int m_iconKey = -1;               // which icon is set: the badge and the taskbar's colour
     // The About dialog: its own small QML engine, created the first time it is asked for.
     QQmlEngine *m_engine = nullptr;
     QPointer<QQuickWindow> m_about;

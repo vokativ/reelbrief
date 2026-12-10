@@ -70,11 +70,13 @@ impl HardwareBackend {
         {
             if env::var_os("OPENVINO_DIR").is_some() {
                 Self::OpenVino
-            } else if Path::new("C:\\Windows\\System32\\vulkan-1.dll").exists() {
+            } else if Path::new("C:\\Windows\\System32\\vulkan-1.dll").exists()
+                && resolve_whisper_binary(None)
+                    .map_or(true, |bin| build_has_vulkan(&bin))
+            {
                 Self::Vulkan
-            } else if Path::new("C:\\Windows\\System32\\DirectML.dll").exists() {
-                Self::DirectMl
             } else {
+                // whisper.cpp has no DirectML backend: without a Vulkan build it runs on the CPU.
                 Self::Cpu
             }
         }
@@ -104,6 +106,15 @@ impl HardwareBackend {
             Self::Cpu => vec!["--no-gpu"],
         }
     }
+}
+
+/// Whether the `whisper-cli` at `binary` ships a Vulkan GPU backend (`ggml-vulkan.dll` next to it).
+/// CPU-only builds (e.g. the Microsoft Store package) lack it. Without a parent folder, assume yes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_has_vulkan(binary: &Path) -> bool {
+    binary
+        .parent()
+        .map_or(true, |dir| dir.join("ggml-vulkan.dll").is_file())
 }
 
 pub use crate::models::TranscriptSegment;
@@ -170,8 +181,26 @@ impl WhisperConfig {
     }
 }
 
-/// Default local model path per OS (`ggml-base.en.bin`).
+/// File name of the default voice model.
+pub const DEFAULT_MODEL_FILE: &str = "ggml-base.en.bin";
+
+/// The voice model to use when none is given: the one that ships with the app (`models\` next to the
+/// running program, as in the Microsoft Store package) if it is there, else the per-user one
+/// ([`user_model_path`]).
 pub fn default_model_path() -> PathBuf {
+    default_model_path_in(crate::deps::exe_dir().as_deref())
+}
+
+/// [`default_model_path`] for a program in `exe_dir`.
+fn default_model_path_in(exe_dir: Option<&Path>) -> PathBuf {
+    exe_dir
+        .map(|dir| dir.join("models").join(DEFAULT_MODEL_FILE))
+        .filter(|bundled| bundled.is_file())
+        .unwrap_or_else(user_model_path)
+}
+
+/// Per-user voice model path per OS (`ggml-base.en.bin`): where the download command puts it.
+pub fn user_model_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
@@ -220,9 +249,14 @@ pub fn default_model_path() -> PathBuf {
 /// File name of the optional silence detector model that sits next to the voice model.
 pub const VAD_MODEL_FILE: &str = "ggml-silero-v5.1.2.bin";
 
-/// Where the silence detector model lives: the default models folder, whatever voice model is used.
+/// Where the silence detector model lives: next to the default voice model (the bundled `models\`
+/// folder or the per-user one), whatever voice model is used.
 pub fn default_vad_model_path() -> PathBuf {
-    default_model_path().with_file_name(VAD_MODEL_FILE)
+    default_vad_model_path_in(crate::deps::exe_dir().as_deref())
+}
+
+fn default_vad_model_path_in(exe_dir: Option<&Path>) -> PathBuf {
+    default_model_path_in(exe_dir).with_file_name(VAD_MODEL_FILE)
 }
 
 /// The silence detector model when it is installed (a non-empty file), else `None`.
@@ -319,7 +353,11 @@ pub fn whisper_args(
     }
     args.extend(config.backend.cli_args().into_iter().map(String::from));
     if let Some(vad_model) = vad_model {
-        args.extend(["--vad".into(), "-vm".into(), vad_model.to_string_lossy().into()]);
+        args.extend([
+            "--vad".into(),
+            "-vm".into(),
+            vad_model.to_string_lossy().into(),
+        ]);
     }
     args
 }
@@ -357,7 +395,13 @@ fn run_whisper(
     if attempt.is_err() && vad_model.is_some() {
         eprintln!("whisper-cli failed with the silence detector; retrying without it");
         attempt = run_whisper_once(
-            &binary, wav_path, &out_prefix, &json_path, config, word_level, None,
+            &binary,
+            wav_path,
+            &out_prefix,
+            &json_path,
+            config,
+            word_level,
+            None,
         );
     }
     let raw_json = attempt?;
@@ -380,7 +424,9 @@ fn run_whisper_once(
 ) -> Result<String, WhisperError> {
     let _ = fs::remove_file(json_path);
     let output = Command::new(binary)
-        .args(whisper_args(wav_path, out_prefix, config, word_level, vad_model))
+        .args(whisper_args(
+            wav_path, out_prefix, config, word_level, vad_model,
+        ))
         .output()?;
     if !output.status.success() {
         let _ = fs::remove_file(json_path);
@@ -523,6 +569,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vulkan_build_requires_ggml_vulkan_dll() {
+        let dir = std::env::temp_dir().join(format!("rb_vk_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("whisper-cli.exe");
+        std::fs::write(&bin, b"").unwrap();
+        std::fs::write(dir.join("ggml-cpu-x64.dll"), b"").unwrap();
+        assert!(!build_has_vulkan(&bin));
+        std::fs::write(dir.join("ggml-vulkan.dll"), b"").unwrap();
+        assert!(build_has_vulkan(&bin));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parses_whisper_json_offsets_and_filters_blank_audio() {
         let sample = r#"{
             "transcription": [
@@ -603,7 +662,13 @@ mod tests {
         assert!(!without.iter().any(|a| a == "--vad" || a == "-vm"));
 
         let vad = Path::new("/m/ggml-silero-v5.1.2.bin");
-        let with = whisper_args(Path::new("a.wav"), Path::new("out"), &config, true, Some(vad));
+        let with = whisper_args(
+            Path::new("a.wav"),
+            Path::new("out"),
+            &config,
+            true,
+            Some(vad),
+        );
         assert!(with
             .windows(3)
             .any(|w| w[0] == "--vad" && w[1] == "-vm" && w[2] == "/m/ggml-silero-v5.1.2.bin"));
@@ -620,5 +685,34 @@ mod tests {
             vec!["--ov-e-device", "NPU"]
         );
         assert!(HardwareBackend::Vulkan.cli_args().is_empty());
+    }
+
+    #[test]
+    fn the_bundled_models_folder_wins_when_it_has_the_voice_model() {
+        let exe_dir =
+            std::env::temp_dir().join(format!("reelbrief-bundle-test-{}", std::process::id()));
+        let models = exe_dir.join("models");
+        let _ = fs::remove_dir_all(&exe_dir);
+        fs::create_dir_all(&models).unwrap();
+
+        // An empty bundle folder (or none at all) falls back to the per-user model
+        assert_eq!(default_model_path_in(Some(&exe_dir)), user_model_path());
+        assert_eq!(default_model_path_in(None), user_model_path());
+
+        fs::write(models.join(DEFAULT_MODEL_FILE), b"lmgg").unwrap();
+        assert_eq!(
+            default_model_path_in(Some(&exe_dir)),
+            models.join(DEFAULT_MODEL_FILE)
+        );
+        // The silence detector is looked for next to whichever voice model is used
+        assert_eq!(
+            default_vad_model_path_in(Some(&exe_dir)),
+            models.join(VAD_MODEL_FILE)
+        );
+        assert_eq!(
+            default_vad_model_path_in(None),
+            user_model_path().with_file_name(VAD_MODEL_FILE)
+        );
+        let _ = fs::remove_dir_all(&exe_dir);
     }
 }

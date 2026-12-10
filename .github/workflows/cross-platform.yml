@@ -141,7 +141,7 @@ jobs:
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool" | sha256sum -c -
           chmod +x /tmp/appimagetool
           VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "${VERSION}" == "${GITHUB_REF_NAME}" ]]; then VERSION="0.1.0"; fi
+          if [[ "${VERSION}" == "${GITHUB_REF_NAME}" ]]; then VERSION="1.1.0"; fi
           APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=/tmp/appimagetool VERSION="${VERSION}" \
             bash packaging/linux/build-appimage.sh
 
@@ -181,6 +181,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
+          modules: qtmultimedia
           cache: true
 
       - uses: ilammy/msvc-dev-cmd@v1
@@ -197,13 +198,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
           .\tools\stage-windows.ps1 -BuildDir build -OutDir stage
 
+      # FFmpeg, whisper.cpp and the speech models go into the package (see packaging/windows/fetch-tools.ps1). The
+      # downloads are cached; the script re-checks every file's SHA-256 whether it came from the cache or not.
+      - name: Cache bundled-tool downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\reelbrief-tools-cache
+          key: windows-tools-${{ hashFiles('cross-platform/packaging/windows/fetch-tools.ps1') }}
+
+      - name: Fetch and verify the bundled tools
+        shell: pwsh
+        working-directory: cross-platform
+        run: .\packaging\windows\fetch-tools.ps1 -OutDir target\bundled-tools -CacheDir "$env:RUNNER_TEMP\reelbrief-tools-cache"
+
+      # A Store upload: AppxManifest.xml holds the identity Partner Center reserved for ReelBrief, and the Store signs it.
       - name: Build Windows release binary and MSIX package
         shell: pwsh
         working-directory: cross-platform
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $ver = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "$($Matches[1]).0" } else { "0.1.0.0" }
-          .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -Version $ver -Arch x64 -OutputDir dist
+          $ver = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "$($Matches[1]).0" } else { "1.1.0.0" }
+          $msix = @{ DesktopStage = "desktop\stage"; ToolsDir = "target\bundled-tools"; Version = $ver; Arch = "x64"; OutputDir = "dist"; Store = $true }
+          .\packaging\windows\build-msix.ps1 @msix
           Copy-Item target\release\reelbrief-cli.exe dist\reelbrief-cli-x64.exe
 
       - name: Upload Windows release artifacts
@@ -213,4 +229,4 @@ jobs:
           path: |
             cross-platform/dist/reelbrief-cli-x64.exe
             cross-platform/dist/*.msix
-            cross-platform/target/msix-stage/**
+            cross-platform/target/msix-stage/AppxManifest.xml

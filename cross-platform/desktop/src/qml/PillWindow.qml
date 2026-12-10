@@ -111,8 +111,18 @@ Window {
 
                 Column {
                     spacing: -3
+                    // The label is as wide as `REC · DESKTOP` whatever the source is (a phone's or an app's name is cut
+                    // short), so the pill never changes size from one recording to the next.
+                    LabelText {
+                        id: scopeWidth
+                        visible: false
+                        text: qsTr("REC · %1").arg("Desktop")
+                        font.pixelSize: 9
+                    }
                     LabelText {
                         id: scope
+                        width: Math.ceil(scopeWidth.implicitWidth)
+                        elide: Text.ElideRight
                         text: qsTr("REC · %1").arg(App.sourceLabel)
                         color: Theme.textOnGraphiteDim
                         font.pixelSize: 9
@@ -121,7 +131,7 @@ Window {
                         objectName: "timer"
                         text: App.elapsed
                         pixelSize: 28
-                        boxWidth: Math.ceil(scope.implicitWidth)
+                        boxWidth: Math.ceil(scopeWidth.implicitWidth)
                     }
                 }
             }
@@ -133,6 +143,8 @@ Window {
                 objectName: "flagColumn"
                 spacing: 7
                 anchors.verticalCenter: parent.verticalCenter
+                // Flags belong to the notes: in Video mode the key is dimmed and does nothing.
+                opacity: App.flagsAvailable ? 1 : 0.35
 
                 Item {
                     objectName: "keyHintBox"
@@ -198,7 +210,7 @@ Window {
                         }
                     }
                     // Fires when the button goes down, not when it is released.
-                    MouseArea { id: flagArea; anchors.fill: parent; onPressed: App.flagClick() }
+                    MouseArea { id: flagArea; anchors.fill: parent; enabled: App.flagsAvailable; onPressed: App.flagClick() }
 
                     // The count is a badge, so the button never changes size.
                     Rectangle {

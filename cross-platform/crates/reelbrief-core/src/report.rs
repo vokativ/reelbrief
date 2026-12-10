@@ -56,7 +56,7 @@ pub fn render_feedback_markdown(metadata: &SessionMetadata) -> String {
     }
     if metadata.reviewed_at.is_some() {
         lines.push(String::new());
-        lines.push("_The reviewer checked these notes after recording (removed noise, set types, fixed wording)._".into());
+        lines.push(format!("_{}_", review_summary(metadata)));
     }
     lines.push(String::new());
 
@@ -90,12 +90,22 @@ pub fn render_feedback_markdown(metadata: &SessionMetadata) -> String {
 
     lines.push("## Notes at a glance".into());
     lines.push(String::new());
+    if notes.iter().any(|n| n.is_kind_suggested()) {
+        lines.push("**About the Type column:** a plain type (e.g. `Bug`) was set by the reviewer — trust it. A type marked *(suggested)* is a quick automatic guess that only read the transcript, not the screenshots — use it as a weak hint; the reviewer's words and the images win.".into());
+        lines.push(String::new());
+    }
     lines.push("| # | Time | Type | What they said |".into());
     lines.push("|---|---|---|---|".into());
     for note in &notes {
         let mut kind = note
             .kind
-            .map(|k| k.display_name().to_string())
+            .map(|k| {
+                if note.is_kind_suggested() {
+                    format!("{} *(suggested)*", k.display_name())
+                } else {
+                    k.display_name().to_string()
+                }
+            })
             .unwrap_or_default();
         if note.is_flagged {
             kind = if kind.is_empty() {
@@ -141,7 +151,11 @@ fn render_note(note: &FeedbackNote) -> Vec<String> {
         heading.push_str(" · 🚩 Flagged");
     }
     if let Some(kind) = note.kind {
-        heading.push_str(&format!(" · {}", kind.display_name()));
+        if note.is_kind_suggested() {
+            heading.push_str(&format!(" · {} (suggested)", kind.display_name()));
+        } else {
+            heading.push_str(&format!(" · {}", kind.display_name()));
+        }
     }
     lines.push(heading);
     lines.push(String::new());
@@ -412,8 +426,9 @@ pub fn write_session_files(
     Ok((feedback_md, transcript_md, session_json))
 }
 
-/// Applies review edits: saves `metadata` (stamped with `reviewedAt`), rewrites FEEDBACK.md, and deletes
-/// images no remaining note uses.
+/// Applies review edits: saves `metadata` (stamped with `reviewedAt`) and rewrites FEEDBACK.md and
+/// transcript.md. Images of removed notes stay on disk, because Restore only flips `isRemoved`; deleting
+/// them would leave dead image links after a later Restore + Save (and notes can share one image).
 pub fn save_reviewed_session(
     metadata: &SessionMetadata,
     session_dir: &Path,
@@ -421,20 +436,38 @@ pub fn save_reviewed_session(
     let mut updated = metadata.clone();
     updated.reviewed_at = Some(now_iso8601());
     write_session_files(&updated, session_dir)?;
-
-    let keep: BTreeSet<&str> = updated
-        .active_notes()
-        .flat_map(|n| n.shots.iter().flat_map(|s| s.image_paths()))
-        .collect();
-    let all: BTreeSet<&str> = updated
-        .notes
-        .iter()
-        .flat_map(|n| n.shots.iter().flat_map(|s| s.image_paths()))
-        .collect();
-    for path in all.difference(&keep) {
-        let _ = fs::remove_file(session_dir.join(path));
-    }
     Ok(updated)
+}
+
+/// Says what the review actually changed, so the AI doesn't assume types were set when they weren't.
+fn review_summary(metadata: &SessionMetadata) -> String {
+    let removed = metadata.notes.iter().filter(|n| n.is_removed).count();
+    let edited = metadata
+        .active_notes()
+        .filter(|n| n.edited_text.as_deref().is_some_and(|e| e != n.text))
+        .count();
+    let typed = metadata
+        .active_notes()
+        .filter(|n| n.kind.is_some() && !n.is_kind_suggested())
+        .count();
+    let mut parts: Vec<String> = Vec::new();
+    if removed > 0 {
+        parts.push(format!("removed {removed} note{}", plural(removed)));
+    }
+    if edited > 0 {
+        parts.push(format!("fixed the wording of {edited}"));
+    }
+    if typed > 0 {
+        parts.push(format!("set the type of {typed}"));
+    }
+    if parts.is_empty() {
+        "The reviewer read these notes after recording and left them as they were.".into()
+    } else {
+        format!(
+            "The reviewer checked these notes after recording: {}.",
+            parts.join(", ")
+        )
+    }
 }
 
 /// Keeps screenshots and transcripts out of git: writes `feedback/.gitignore` containing `*`.
@@ -795,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn review_save_removes_unused_images() {
+    fn review_save_keeps_images_so_restore_still_works() {
         let project = temp_project("review");
         let meta = sample_metadata();
         let shots_dir = project.join("screenshots");
@@ -805,13 +838,42 @@ mod tests {
         }
         let updated = save_reviewed_session(&meta, &project).unwrap();
         assert!(updated.reviewed_at.is_some());
-        assert!(shots_dir.join("01a-after.png").is_file());
         assert!(
-            !shots_dir.join("03a.png").exists(),
-            "image of a removed note is deleted"
+            shots_dir.join("03a.png").is_file(),
+            "the image of a removed note stays for a later Restore"
         );
         let md = fs::read_to_string(project.join("FEEDBACK.md")).unwrap();
-        assert!(md.contains("_The reviewer checked these notes after recording"));
+        assert!(md.contains("_The reviewer checked these notes after recording: removed 1 note, set the type of 1._"));
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn review_summary_says_when_nothing_changed() {
+        let mut meta = sample_metadata();
+        meta.notes[0].kind = None;
+        meta.notes[2].is_removed = false;
+        meta.reviewed_at = Some("2026-12-05T15:00:00Z".into());
+        let md = render_feedback_markdown(&meta);
+        assert!(md.contains(
+            "_The reviewer read these notes after recording and left them as they were._"
+        ));
+    }
+
+    #[test]
+    fn suggested_types_are_marked_and_explained() {
+        let mut meta = sample_metadata();
+        meta.notes[0].kind_source = Some(crate::models::NoteKindSource::Model);
+        meta.reviewed_at = Some("2026-12-05T15:00:00Z".into());
+        let md = render_feedback_markdown(&meta);
+        assert!(md.contains("**About the Type column:**"));
+        assert!(md.contains("| 1 | 00:12 | 🚩 Bug *(suggested)* |"));
+        assert!(md.contains("## Note 1 · 00:12–00:16 · 🚩 Flagged · Bug (suggested)"));
+        // A suggestion does not count as a type the reviewer set
+        assert!(md.contains("_The reviewer checked these notes after recording: removed 1 note._"));
+
+        meta.notes[0].kind_source = Some(crate::models::NoteKindSource::Reviewer);
+        let md = render_feedback_markdown(&meta);
+        assert!(!md.contains("About the Type column"));
+        assert!(md.contains("| 1 | 00:12 | 🚩 Bug |"));
     }
 }

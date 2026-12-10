@@ -87,7 +87,7 @@ inline int run(int argc, char **argv)
         return false;
     };
     {
-        std::ofstream out(dir / "args.txt", std::ios::trunc);
+        std::ofstream out(dir / "args.txt", std::ios::binary | std::ios::trunc); // "\n" must stay "\n" on Windows
         for (const std::string &a : args)
             out << a << '\n';
     }

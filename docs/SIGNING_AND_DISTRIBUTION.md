@@ -87,10 +87,10 @@ On macOS 15 (Sequoia) and newer, the first time ReelBrief records directly, macO
 
 ## 2. Windows (Beating Microsoft SmartScreen)
 
-> **Decision (2026-12-07):** Windows ships **only through the Microsoft Store (MSIX)**. The publisher is an individual
-> outside the US/Canada, so Azure Artifact Signing isn't available, and a paid OV certificate isn't worth it while the
-> Store signs for free. No direct `.msi`/`.exe` downloads for now. MSIX also gives toasts an app identity (AUMID) and
-> allows the borderless-capture capability.
+> **Decision (2026-12-07), confirmed 2026-12-10:** Windows ships **only through the Microsoft Store (MSIX)**. The Partner
+> Center account is an **Individual** account registered in **Singapore**, so Azure Artifact Signing isn't available
+> (individuals: US and Canada only), and a paid OV certificate isn't worth it while the Store signs for free. No
+> direct `.msi`/`.exe` downloads for now. MSIX also gives toasts an app identity (AUMID).
 
 Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** SmartScreen blocker. You have three ways to solve it:
 
@@ -101,22 +101,61 @@ Unsigned `.exe` / `.msi` files trigger the blue **"Windows protected your PC"** 
 | **Traditional OV / EV Code Signing Cert** (DigiCert, Sectigo, SSL.com) | **~$250–$600/yr** | Global (requires hardware USB token or cloud HSM) | EV/OV certs build reputation; slower & pricier than Azure Artifact Signing | Direct `.exe`/`.msi` if outside US/Canada and not using the Store |
 
 ### Recommended Windows Path: Microsoft Store (MSIX) First
-If you already have a **Microsoft Partner Center** account (for example, from Edge Extensions):
-1. **Enroll in Windows & Xbox** inside Partner Center (**$0** — Microsoft removed the individual registration fee) and reserve the app name **ReelBrief**.
-2. **Update `cross-platform/packaging/windows/AppxManifest.xml`** with your Partner Center `Publisher` CN (`CN=XXXXXXXX-XXXX-...`) and `Identity Name`.
-3. **Build the `.msix` package** on Windows (Qt 6.8 MSVC kit, Visual Studio Build Tools, Rust, Windows SDK):
+
+1. **Partner Center and the app name.** Done: the product is reserved and its identity is in `AppxManifest.xml` (see [Partner Center account and product identity](#partner-center-account-and-product-identity) below). The first submission is due by **2027-03-10**.
+2. **Tile images** (only when `Resources\AppIcon.png` changes): `cross-platform\packaging\windows\make-assets.ps1` regenerates every scale and target size in `packaging\windows\Assets`; the PNGs are committed.
+3. **Build the `.msix`** on Windows (Qt 6.8 MSVC kit **with the Qt Multimedia module** (`modules: qtmultimedia` in `install-qt-action`, or `aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtmultimedia`), Visual Studio Build Tools with the C++ workload, Rust, Windows SDK):
    ```powershell
    cd cross-platform\desktop
    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREELBRIEF_BUILD_TESTS=OFF "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
    cmake --build build
-   .\tools\stage-windows.ps1 -BuildDir build -OutDir stage
+   .\tools\stage-windows.ps1 -BuildDir build -OutDir stage            # Qt DLLs and plugins, Visual C++ runtime, licences
    cd ..
-   .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -Publisher "CN=XXXXXXXX-XXXX-..."
+   .\packaging\windows\fetch-tools.ps1                                # FFmpeg, whisper.cpp, speech models -> target\bundled-tools
+   .\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -ToolsDir target\bundled-tools -Version 1.0.0.0 -Store
    ```
-   This builds the tray app (`reelbrief-desktop.exe` + Qt DLLs via `windeployqt`) and `reelbrief-cli.exe`, stages them with `AppxManifest.xml`, the tile images in `packaging\windows\Assets` and the licence texts, and packs `ReelBrief-<version>-x64.msix` using `makeappx.exe`. The release workflow (`cross-platform.yml`, `package-windows`) runs the same steps. See [WINDOWS_HANDOFF.md](WINDOWS_HANDOFF.md) for what is still unverified on a real Windows machine.
-4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run local `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps.
-5. **Submit `ReelBrief-<version>-x64.msix`**: Microsoft reviews and **signs the MSIX automatically** — users install with one click, zero SmartScreen popups, and automatic background updates.
-6. *(Not planned)* Direct GitHub Releases `.msi`/`.exe` downloads would need an OV certificate (Azure Artifact Signing is US/Canada-only for individuals). Point Windows users to the Store listing.
+   The package holds the tray app (`reelbrief-desktop.exe` + Qt DLLs via `windeployqt`), `reelbrief-cli.exe`, and, because the speech model is core functionality, everything the notes need, so users install nothing else for a voice brief: `tools\` (`ffmpeg.exe`, `ffprobe.exe` from the BtbN **LGPL** shared FFmpeg build, CPU `whisper-cli.exe` and their DLLs), `models\` (`ggml-base.en.bin`, `ggml-silero-v5.1.2.bin`) and `licenses\` (their licence texts plus `BUNDLED-COMPONENTS.txt` with versions and SHA-256). `fetch-tools.ps1` verifies every download against a pinned SHA-256 (FFmpeg: against the checksums file BtbN publishes with the build, or `-FfmpegSha256`) and fails on any mismatch. `adb` and `scrcpy` for phone mode are **not** bundled: users install them with `winget install -e --id Genymobile.scrcpy` (scrcpy ships adb). `build-msix.ps1` also runs `makepri` (so Windows picks the right tile for the display scale) and packs `dist\ReelBrief-<version>-x64.msix`, printing its SHA-256. `AppxManifest.xml` holds the Store identity, so `-Store` needs no identity parameters; it only refuses a placeholder identity or the development publisher. `-IdentityName`, `-Publisher` and `-PublisherDisplayName` still override the manifest (another Partner Center product, a test build). The release workflow (`cross-platform.yml`, `package-windows`) runs the same steps and builds with `-Store` when the repository variable `MSIX_PUBLISHER` is set (optionally with `MSIX_IDENTITY_NAME` and `MSIX_PUBLISHER_DISPLAY_NAME`; Settings, Secrets and variables, Actions, Variables). See [WINDOWS_HANDOFF.md](WINDOWS_HANDOFF.md) for what is still open.
+   After install, `reelbrief-cli` works from any console through an app execution alias (Settings, Apps, Advanced app settings, App execution aliases). The manifest has one `Application`, as the Store requires, and the schema allows one alias extension per application, so the tray app has no alias; start it from the Start menu.
+4. **Declare `runFullTrust` once in Partner Center**: Under *Submission → Properties → Restricted capabilities*, note that ReelBrief is a local desktop screen recorder and transcription utility that needs `runFullTrust` to capture screens and run its bundled `ffmpeg`/`whisper-cli`. This is routine for Win32/Rust desktop apps. The `microphone` capability is not restricted. Packaged desktop apps also need a **privacy policy URL**: state that recordings, voice and screenshots stay on this computer and nothing is uploaded.
+5. **Submit `ReelBrief-<version>-x64.msix`**: Microsoft reviews and **signs the MSIX automatically**: users install with one click, zero SmartScreen popups, and automatic background updates. [Microsoft's readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist) lists what else fails uploads (identity match, four-part version, Windows App Certification Kit).
+6. *(Not planned)* Direct GitHub Releases `.msi`/`.exe` downloads would need an OV certificate (Azure Artifact Signing is not available to an individual in Singapore). Point Windows users to the Store listing.
+
+### Local test install (sideload)
+Test the real package on your own PC before uploading anything. A sideloaded package must be signed by a certificate Windows trusts, so use a throw-away self-signed one whose subject (`CN=ReelBrief Dev`) becomes the package's `Publisher`. Requires the same build inputs as above (stage + `fetch-tools.ps1`).
+```powershell
+cd cross-platform
+# Once: create the dev certificate (target\dev-cert\dev.pfx, not tracked by git) and trust it. -Trust shows one UAC prompt;
+# without it the script prints the one elevated command (Import-Certificate ... Cert:\LocalMachine\TrustedPeople) to run yourself.
+.\packaging\windows\make-dev-cert.ps1 -Trust
+# Every build: pack, sign and install (removes an installed ReelBrief first)
+.\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -ToolsDir target\bundled-tools `
+    -SignPfx target\dev-cert\dev.pfx -SignPassword reelbrief-dev -Install
+```
+Without `-Install`, run `Add-AppxPackage dist\ReelBrief-1.1.0.0-x64.msix` yourself. Start ReelBrief from the Start menu. To uninstall and clean up:
+```powershell
+Get-AppxPackage -Name NemanjaG.ReelBrief | Remove-AppxPackage
+.\packaging\windows\make-dev-cert.ps1 -Untrust      # removes the trust again (UAC prompt)
+Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=ReelBrief Dev' | Remove-Item
+```
+Do not distribute packages signed this way or hand the `.cer` to other people (trusting it lets its owner install packages on your PC). `build-msix.ps1 -Store` rejects the dev publisher on purpose.
+
+### Partner Center account and product identity
+The Partner Center account is an **Individual** developer account, country **Singapore** (free, no registration fee). The Store is the only Windows channel it can use: Azure Artifact Signing is not available to individuals outside the US and Canada.
+
+The product **ReelBrief** was reserved on **2026-12-10** (*Apps & Games → New product → MSIX or PWA app → Reserve product name*). A reservation lapses after three months unused, so the **first submission is due by 2027-03-10** or the name has to be reserved again. [Reserve your MSIX app's name](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/reserve-your-apps-name).
+
+The identity (*Product management → Product identity*) is already in `cross-platform/packaging/windows/AppxManifest.xml`, so builds need no parameters for it:
+
+| Partner Center field | Value |
+| :--- | :--- |
+| `Package/Identity/Name` | `NemanjaG.ReelBrief` |
+| `Package/Identity/Publisher` | `CN=AE09B92B-C43C-409D-9D9D-39C7180403EF` |
+| `Package/Properties/PublisherDisplayName` | `Nemanja G` |
+| Store ID | `9N6X3ZPKLD3Q` |
+
+Partner Center rejects a package whose identity differs from these by one character ([View app identity details](https://learn.microsoft.com/en-us/windows/apps/publish/view-app-identity-details)). If the product is ever re-reserved, copy the three new values into `AppxManifest.xml` and into this table.
+
+If **Apps & Games** is missing for an account (a developer account opened only to publish Edge add-ons need not include it): open <https://aka.ms/submitwindowsapp>; if there is no **New product** button, create the free Store developer account at <https://storedeveloper.microsoft.com> (**Individual developer**, government ID and selfie verification; it can take up to about 30 minutes before the tile appears). Sources: [Steps to open a developer account](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/open-a-developer-account), [Pages or capabilities aren't appearing](https://learn.microsoft.com/en-us/partner-center/account-settings/pages-or-capabilities-not-showing).
 
 ### Windows Release Checks
 There is no notarization step: Microsoft certifies and re-signs the package inside the Store. These checks keep track of which build you submitted and which one users get.
@@ -132,11 +171,14 @@ There is no notarization step: Microsoft certifies and re-signs the package insi
    [xml](Get-Content dist\windows\target\msix-stage\AppxManifest.xml) | ForEach-Object { $_.Package.Identity }  # Name, Publisher, Version
    Get-FileHash dist\windows\dist\ReelBrief-X.Y.Z.0-x64.msix -Algorithm SHA256                             # record with the submission
    ```
-   `Publisher` must be the Partner Center `CN=…`, not the `REPLACE_WITH_…` placeholder. Partner Center rejects the upload otherwise.
+   `Publisher` must be the Partner Center `CN=AE09B92B-C43C-409D-9D9D-39C7180403EF`, not a `REPLACE_WITH_…` placeholder or `CN=ReelBrief Dev`. Partner Center rejects the upload otherwise.
 4. **After certification**: the Store package is re-signed, so its hash differs from your upload; check the version instead. Install it from the Store on a test machine:
    ```powershell
-   Get-AppxPackage -Name Vokativ.ReelBrief | Select-Object Name, Version, SignatureKind   # Version X.Y.Z.0, SignatureKind Store
+   Get-AppxPackage -Name NemanjaG.ReelBrief | Select-Object Name, Version, SignatureKind   # Version X.Y.Z.0, SignatureKind Store
    ```
+
+### Windows App Certification Kit (WACK)
+Run the kit on the Store package before submitting (`appcert.exe test -appxpackagepath <msix> -reportoutputpath report.xml`). The package passes the required tests: one `Application`, every image under 204,800 bytes (`make-assets.ps1` omits the scale-400 variants of the 150×150 and wide tiles, which cannot be that small), and a manifest embedded in `reelbrief-desktop.exe` that declares per-monitor DPI awareness. The one remaining finding is the optional "Blocked executables" test: it flags process-launch API references and strings such as `cmd`/`reg` inside Qt, FFmpeg, whisper and D3D DLLs. Microsoft documents that for Desktop Bridge apps this test is informational only and "If the flagged file(s) is part of your application, you may ignore the warning" ([Windows Desktop Bridge app tests](https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/windows-desktop-bridge-app-tests)); it only affects Windows 10 S mode, which cannot run `runFullTrust` apps anyway.
 
 ---
 
@@ -201,7 +243,7 @@ One version number per release, one tag: `vX.Y.Z`. The GitHub Release for that t
 | Linux | `cross-platform/packaging/linux/PKGBUILD`, `reelbrief.spec` | `pkgver`, `Version` |
 | Linux | `cross-platform/packaging/linux/com.reelbrief.app.metainfo.xml` | new `<release version="X.Y.Z" date="…">` entry |
 
-`v1.0.0` shipped macOS only. The Windows and Linux sources still say `0.1.0`, so the packages that tag's CI run built are not releases. The first Windows/Linux release bumps every source above to the next shared version.
+`v1.0.0` shipped macOS only. `v1.1.0` is the first shared release: macOS, the Windows MSIX (Microsoft Store) and the Linux packages all carry `1.1.0`.
 
 **Steps**:
 ```bash
