@@ -10,9 +10,10 @@ This is the same pipeline as the macOS app (`Sources/FeedbackCore`), built on `f
 
 ## First Try on a Windows or Linux PC (checklist)
 
-Linux also has the tray app with its own recorder (`desktop/`, see [its README](desktop/README.md)); Windows has the
-tray app without a recorder yet. Either way you can record with another tool and turn the video into a brief with the
-CLI, as below. About 15 minutes the first time.
+Both systems have the tray app (`desktop/`, see [its README](desktop/README.md)) with its own recorder: Windows records
+natively, Linux uses gpu-screen-recorder, and both can record an Android phone. The checklist below is for building and
+trying the engine itself: you can record with the app or any other tool and turn the video into a brief with the CLI.
+About 15 minutes the first time.
 
 1. **Install Rust** (the version is pinned in `rust-toolchain.toml`; rustup fetches it):
    - Windows: `winget install Rustlang.Rustup`, plus *Visual Studio Build Tools* with “Desktop development with C++”.
@@ -22,14 +23,16 @@ CLI, as below. About 15 minutes the first time.
 3. **Build and check:** in `cross-platform/`, run `cargo test`, then `cargo run --release -p reelbrief-cli -- doctor`.
    Everything should say OK.
 4. **Record 30–60 seconds while talking**, with the microphone on. Say “flag this” once:
-   - Windows: Snipping Tool → *Record* (`Win+Shift+R`), microphone on; or OBS Studio.
-   - Linux: OBS Studio (GNOME's built-in recorder saves no sound).
+   - Windows: ReelBrief itself (`reelbrief-desktop`), Snipping Tool → *Record* (`Win+Shift+R`) with the microphone on, or OBS Studio.
+   - Linux: ReelBrief itself, or OBS Studio (GNOME's built-in recorder saves no sound).
 5. **Make the brief:** `cargo run --release -p reelbrief-cli -- <video> --project <your project folder> --keep-video`
 6. **Check:** `feedback/<date_time>/FEEDBACK.md`, the pictures in `screenshots/`, and
    `ReelBrief_<date_time>.<ext>` + `.srt` next to it. Paste the printed AI prompt into your AI.
 7. **Note for later:** the `doctor` output, how long step 5 took, and anything odd in the brief.
 
 ## What You Need
+
+The Windows Microsoft Store package already carries `ffmpeg`, `ffprobe`, `whisper-cli` (CPU build), the voice model and the silence detector, so nothing below is needed there. The list is for building from source, running the CLI on its own, and Linux.
 
 1. **Rust toolchain via [rustup.rs](https://rustup.rs)**: the repo pins the exact version (1.100.1) in `rust-toolchain.toml` and rustup installs it on the first `cargo` run. Do not use a distro's older `rustc` package: the dependency lock needs Rust 1.88 or newer.
 2. **`ffmpeg` and `ffprobe`** in your `PATH`:
@@ -227,7 +230,7 @@ The CLI prints a ready-to-paste prompt that asks your AI assistant to turn the n
 
 `reelbrief-core` picks the best local backend automatically:
 
-- **Windows**: OpenVINO (if `OPENVINO_DIR` is set) → Vulkan → DirectML → CPU.
+- **Windows**: OpenVINO (if `OPENVINO_DIR` is set) → Vulkan (only when `vulkan-1.dll` exists **and** the `whisper-cli` in use has `ggml-vulkan.dll` next to it; the bundled CPU build does not) → CPU. whisper.cpp has no DirectML backend, so there is no DirectML step.
 - **Linux**: OpenVINO (if `OPENVINO_DIR` is set) → Vulkan (`/dev/dri`) → CPU.
 - **macOS**: CoreML / Metal.
 
@@ -239,12 +242,14 @@ Override anytime with `REELBRIEF_WHISPER_BACKEND=vulkan|openvino|directml|coreml
 
 ### Windows (Microsoft Store MSIX)
 
-1. Put your Partner Center Publisher ID in `packaging/windows/AppxManifest.xml` (or pass `-Publisher`).
-2. Run PowerShell from `cross-platform/`:
-   ```powershell
-   .\packaging\windows\build-msix.ps1 -Version "0.1.0.0" -Publisher "CN=YOUR-PUBLISHER-ID"
-   ```
-3. Upload `dist/ReelBrief-0.1.0.0-x64.msix` to Microsoft Partner Center.
+The manifest already holds the Store identity (`NemanjaG.ReelBrief`, `Publisher="CN=AE09B92B-C43C-409D-9D9D-39C7180403EF"`, display name "Nemanja G"), so a Store build needs no identity parameters. Run PowerShell from `cross-platform/` on Windows (Qt 6.8 MSVC kit with the Qt Multimedia module, Visual Studio Build Tools, Windows SDK):
+
+1. Build and stage the desktop app: `cd desktop; cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREELBRIEF_BUILD_TESTS=OFF "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"; cmake --build build; .\tools\stage-windows.ps1 -BuildDir build -OutDir stage; cd ..`
+2. Fetch the bundled tools (FFmpeg LGPL build, whisper.cpp CPU build, `ggml-base.en.bin`, `ggml-silero-v5.1.2.bin`; every download is checked against a pinned SHA-256): `.\packaging\windows\fetch-tools.ps1`
+3. Pack: `.\packaging\windows\build-msix.ps1 -DesktopStage desktop\stage -ToolsDir target\bundled-tools -Version 1.0.0.0 -Store`
+4. Upload `dist/ReelBrief-1.0.0.0-x64.msix` to Microsoft Partner Center. The Store signs it.
+
+The package holds `reelbrief-desktop.exe` with its Qt DLLs, `reelbrief-cli.exe`, `tools\`, `models\` and `licenses\`. After install, `reelbrief-cli` runs from any console (app execution alias; the Store allows one alias per app, so the desktop control commands are reached through the Ctrl+Shift+9/8 shortcuts and the tray instead). To test the real package on your own PC, sign it with a throw-away certificate (`make-dev-cert.ps1`, then `build-msix.ps1 -SignPfx ... -Install`). Details, Partner Center steps and release checks: [docs/SIGNING_AND_DISTRIBUTION.md](../docs/SIGNING_AND_DISTRIBUTION.md).
 
 ### Linux (`.deb`, `.rpm`, `.AppImage` + `zsync`, AUR & COPR)
 
@@ -274,5 +279,5 @@ Override anytime with `REELBRIEF_WHISPER_BACKEND=vulkan|openvino|directml|coreml
 
 - `crates/reelbrief-core` — the pipeline (`lib.rs`), data model / `session.json` (`models.rs`), note segmentation and voice flags (`segmenter.rs`), thumbnail diffing (`diff.rs`), screen-transition timeline (`timeline.rs`), shot planner (`planner.rs`), image renderer (`render.rs`), ffmpeg/ffprobe access (`media.rs`), local Whisper runner (`whisper.rs`), mobile log slicer (`logs.rs`), report writer (`report.rs`), dependency doctor (`deps.rs`), and OS capture backends (`capture.rs`).
 - `crates/reelbrief-cli` — Cross-platform command-line binary (`reelbrief-cli`) with `cargo-deb` and `cargo-generate-rpm` metadata.
-- `packaging/windows/` — Microsoft Store MSIX manifest and `build-msix.ps1`.
+- `packaging/windows/` — Microsoft Store MSIX manifest, `build-msix.ps1`, `fetch-tools.ps1` (bundled tools), `make-dev-cert.ps1` (sideload testing), `make-assets.ps1` (tiles).
 - `packaging/linux/` — `.desktop`, AppStream `metainfo.xml`, `build-appimage.sh` (`zsync`), `PKGBUILD`, and `reelbrief.spec`.

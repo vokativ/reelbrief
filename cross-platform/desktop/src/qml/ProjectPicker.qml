@@ -83,9 +83,9 @@ Item {
         width: picker.width - x
         height: picker.rowHeight
         radius: 8
-        color: fieldArea.containsMouse && picker.editable ? Theme.faint : "transparent"
+        color: fieldArea.containsMouse && picker.editable ? Theme.hairline : Theme.faint
         border.width: 1
-        border.color: picker.open ? Theme.ink : Qt.alpha(Theme.ink, 0.18)
+        border.color: picker.open ? Theme.accent : Qt.alpha(Theme.ink, 0.18)
         opacity: picker.editable ? 1 : 0.5
 
         activeFocusOnTab: picker.editable
@@ -111,8 +111,8 @@ Item {
             x: 10
             anchors.verticalCenter: parent.verticalCenter
             width: 16; height: 12
-            Rectangle { x: 0; y: 0; width: 7; height: 4; radius: 1.5; color: Theme.flag }
-            Rectangle { x: 0; y: 2; width: 16; height: 10; radius: 2; color: Theme.flag }
+            Rectangle { x: 0; y: 0; width: 7; height: 4; radius: 1.5; color: Theme.folder }
+            Rectangle { x: 0; y: 2; width: 16; height: 10; radius: 2; color: Theme.folder }
         }
         Text {
             id: nameLabel
@@ -123,7 +123,7 @@ Item {
             textFormat: Text.PlainText
             color: Theme.ink
             font.family: Theme.bodyFamily
-            font.pixelSize: 13
+            font.pixelSize: 12
             font.weight: Font.DemiBold
         }
         // A chevron that points down, drawn with two strokes.
@@ -230,7 +230,7 @@ Item {
                     Accessible.onPressAction: picker.choose(recent.modelData)
                     Rectangle {
                         x: 8; y: 15; width: 7; height: 7; radius: 3.5
-                        color: Theme.ink
+                        color: Theme.accent
                         visible: recent.current
                     }
                     Text {
@@ -242,7 +242,7 @@ Item {
                         textFormat: Text.PlainText
                         color: Theme.ink
                         font.family: Theme.bodyFamily
-                        font.pixelSize: 13
+                        font.pixelSize: 12
                         font.weight: recent.current ? Font.DemiBold : Font.Normal
                     }
                     Text {

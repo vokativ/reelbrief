@@ -78,6 +78,10 @@ QString uniqueFilePath(const QString &dir, const QString &name);
 // A path as the CLI writes it, in the form the app uses: forward slashes, cleaned, and without the `\\?\` prefix
 // that Windows gives canonical paths.
 QString cliPath(const QString &path);
+// Two spellings of one existing file (or folder): the same volume and file id, not the same text. Relative or
+// absolute, other case or slashes on Windows, a hard link, and the packaged app's virtualized path against the
+// real one all name one file; a byte-identical copy does not. False when either does not exist.
+bool sameFile(const QString &a, const QString &b);
 // A fresh id for one CLI run: a UUID without braces (letters, digits and dashes only, as `--job` wants).
 QString newJobId();
 // The file inside a session folder in which the CLI records the job it claimed that folder for.

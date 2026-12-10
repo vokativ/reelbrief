@@ -1,6 +1,6 @@
 # Maintainer: Vokativ <maintainers@vokativ.dev>
 pkgname=reelbrief
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Turn local screen and voice recordings into written notes and before/after screenshots"
 arch=('x86_64' 'aarch64')

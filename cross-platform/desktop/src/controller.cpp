@@ -22,8 +22,16 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QTextStream>
+#ifdef Q_OS_WIN
+#  include <QtGui/qscreen_platform.h>
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 #include <utility>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 
@@ -81,20 +89,134 @@ void revealInFolder(const QString &path)
 }
 
 #ifdef Q_OS_WIN
-// A screen as people know it: the monitor's name (else "Display 2"), and its size.
-QString screenLabel(const QScreen *screen)
+// The monitor Qt's `screen` is, nullptr when it cannot be told.
+HMONITOR monitorOf(const QScreen *screen)
 {
-    QString name = screen->model().trimmed();
-    if (name.isEmpty()) {
-        name = screen->name();
-        const QRegularExpressionMatch match = QRegularExpression(uR"(DISPLAY(\d+)$)"_s).match(name);
-        if (match.hasMatch())
-            name = u"Display %1"_s.arg(match.captured(1));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    if (auto *native = screen->nativeInterface<QNativeInterface::QWindowsScreen>())
+        return native->handle();
+    return nullptr;
+#else
+    // Older Qt: the monitor whose top-left corner is the screen's (Qt positions screens in physical pixels).
+    struct Search {
+        QPoint topLeft;
+        HMONITOR found = nullptr;
+    } search{screen->geometry().topLeft()};
+    EnumDisplayMonitors(
+        nullptr, nullptr,
+        [](HMONITOR m, HDC, LPRECT rect, LPARAM data) -> BOOL {
+            auto *s = reinterpret_cast<Search *>(data);
+            if (rect->left != s->topLeft.x() || rect->top != s->topLeft.y())
+                return TRUE;
+            s->found = m;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+#endif
+}
+
+// The name the Windows recorder matches against the DXGI output: the GDI device name ("\\.\DISPLAY1"). On Windows Qt 6
+// QScreen::name() is the monitor's friendly name instead, so ask the screen's monitor for its device name.
+QString screenDeviceName(const QScreen *screen)
+{
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    if (HMONITOR monitor = monitorOf(screen); monitor && GetMonitorInfoW(monitor, &info))
+        return QString::fromWCharArray(info.szDevice);
+    return screen->name(); // unknown: the backend reports "not connected" rather than recording the wrong screen
+}
+
+// The screen's own size in pixels (not Qt's scaled one: 150% would round to something that is not on the box).
+QSize screenPixels(const QScreen *screen)
+{
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    if (HMONITOR monitor = monitorOf(screen); monitor && GetMonitorInfoW(monitor, &info))
+        return QSize(info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top);
+    return screen->size() * screen->devicePixelRatio();
+}
+
+// The screen is the panel of a laptop (DisplayConfig says "internal" or "embedded"). False for anything else and for a
+// screen DisplayConfig knows nothing about (`gdiName` is "\\.\DISPLAY1").
+bool isInternalDisplay(const QString &gdiName)
+{
+    UINT32 pathCount = 0, modeCount = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS)
+        return false;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr)
+        != ERROR_SUCCESS)
+        return false;
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        const DISPLAYCONFIG_PATH_INFO &path = paths[i];
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS
+            || QString::fromWCharArray(source.viewGdiDeviceName).compare(gdiName, Qt::CaseInsensitive) != 0)
+            continue;
+        switch (path.targetInfo.outputTechnology) {
+        case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL:
+        case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED:
+        case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED:
+            return true;
+        default:
+            return false;
+        }
     }
-    const QSize size = screen->size() * screen->devicePixelRatio();
-    return u"%1 (%2\u00d7%3)"_s.arg(name).arg(size.width()).arg(size.height());
+    return false;
+}
+
+// What a screen is called in the list, by its role and not by its hardware: "Laptop screen" for a laptop's own panel,
+// "External screen" (numbered when there are several) for the others; on a computer without such a panel "Main
+// screen", "Second screen", "Third screen". `index` counts the screens (main first), `externalIndex` the external
+// ones among them up to this one.
+QString screenRole(bool internal, bool anyInternal, int index, int externalCount, int externalIndex)
+{
+    if (internal)
+        return u"Laptop screen"_s;
+    if (anyInternal)
+        return externalCount > 1 ? u"External screen %1"_s.arg(externalIndex) : u"External screen"_s;
+    switch (index) {
+    case 0:
+        return u"Main screen"_s;
+    case 1:
+        return u"Second screen"_s;
+    case 2:
+        return u"Third screen"_s;
+    default:
+        return u"Screen %1"_s.arg(index + 1);
+    }
 }
 #endif
+
+constexpr int kPanelMargin = 8;       // between the panel and the screen's edge
+constexpr int kDockGap = 8;           // between the panel and the side window beside it
+constexpr int kParkedWindow = -30000; // where Windows parks a minimized window: not a place anyone put it
+
+// `size` as near `at` as the screen's usable area allows (its top-left corner wins when it is too big).
+QPoint clampedInto(const QRect &area, const QPoint &at, const QSize &size)
+{
+    return QPoint(qMax(area.left(), qMin(at.x(), area.right() + 1 - size.width())),
+                  qMax(area.top(), qMin(at.y(), area.bottom() + 1 - size.height())));
+}
+
+// A window with its title bar and borders.
+QSize frameSizeOf(const QWindow *window)
+{
+    const QMargins margins = window->frameMargins();
+    return QSize(window->width() + margins.left() + margins.right(), window->height() + margins.top() + margins.bottom());
+}
+
+// The message of a recorder that failed because the microphone may not be used: the notice offers Windows Settings.
+bool isMicrophoneAccessMessage(const QString &message)
+{
+    return message.contains(u"microphone access"_s, Qt::CaseInsensitive);
+}
 } // namespace
 
 Controller::Controller(Platform *platform, QObject *parent)
@@ -145,6 +267,14 @@ Controller::Controller(Platform *platform, QObject *parent)
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &Controller::rebuildSources);
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, &Controller::rebuildSources);
     connect(Prefs::instance(), &Prefs::onlyAppChanged, this, &Controller::sourceLabelChanged);
+
+    // Windows' answer about the microphone: told when it changes, asked now and then while recording, and when a
+    // request ends.
+    MicrophoneGate *gate = MicrophoneGate::instance();
+    connect(gate, &MicrophoneGate::accessChanged, this, &Controller::onMicrophoneChanged);
+    connect(gate, &MicrophoneGate::askingChanged, this, &Controller::updateMicrophoneState);
+    connect(gate, &MicrophoneGate::requestFinished, this, &Controller::onMicrophoneRequestFinished);
+    connect(&m_micPoll, &QTimer::timeout, this, [] { MicrophoneGate::instance()->check(); });
 }
 
 Controller::~Controller()
@@ -270,14 +400,246 @@ void Controller::setVideosFolder(const QString &folder)
         emit videosFolderChanged();
 }
 
-void Controller::setNotice(const QString &notice, bool problem)
+// A failure is shown where the user is: the panel comes back when the user started from it (or was away while a
+// recording ran); a start from a shortcut with the panel closed gets the tray message (Tray, on noticeChanged).
+void Controller::reportProblem(const QString &message)
 {
-    if (notice == m_notice)
+    if (message.isEmpty())
+        return;
+    if (m_problemShowsPanel && !panelShowing())
+        showPanel(); // before the notice, so the tray does not repeat it in a balloon
+    setNotice(message, true, isMicrophoneAccessMessage(message) ? NoticeAction::Microphone : NoticeAction::None);
+}
+
+void Controller::setNotice(const QString &notice, bool problem, NoticeAction action)
+{
+    if (notice.isEmpty())
+        action = NoticeAction::None;
+    if (notice == m_notice && action == m_noticeAction)
         return;
     m_notice = notice;
+    m_noticeAction = action;
     emit noticeChanged();
     if (problem && !notice.isEmpty())
         sounds::play(sounds::Cue::Problem);
+}
+
+QString Controller::noticeAction() const
+{
+    return m_noticeAction == NoticeAction::Microphone ? u"microphone"_s : QString();
+}
+
+// ---- The microphone -------------------------------------------------------------------------------------------
+
+// Windows' answer now, remembered. Where Windows does not gate the microphone (Linux) it is always Allowed. Tests
+// (REELBRIEF_FAKE_RECORDER) choose the answer with REELBRIEF_FAKE_MICROPHONE, see MicrophoneGate.
+setupcheck::MicAccess Controller::readMicrophone()
+{
+    MicrophoneGate *gate = MicrophoneGate::instance();
+    m_micAccess = gate->applies() ? gate->check() : setupcheck::MicAccess::Allowed;
+    m_micRead = true;
+    return m_micAccess;
+}
+
+QString Controller::microphoneState() const
+{
+    using setupcheck::MicAccess;
+    switch (m_micAccess) {
+    case MicAccess::Allowed:
+        break;
+    case MicAccess::NoDevice:
+        return u"nodevice"_s;
+    case MicAccess::BlockedForApp:
+    case MicAccess::BlockedForAll:
+        return u"denied"_s;
+    case MicAccess::PromptRequired:
+        return MicrophoneGate::instance()->asking() ? u"asking"_s : u"prompt"_s;
+    }
+    return u"allowed"_s;
+}
+
+QString Controller::microphoneWarning() const
+{
+    const QString state = microphoneState();
+    if (state == u"allowed")
+        return {};
+    if (state == u"asking")
+        return u"Waiting for Windows\u2026 Answer its question about the microphone."_s;
+    return setupcheck::microphoneProblem(m_micAccess);
+}
+
+// The panel's warning (and the chip, the Record key) follow microphoneState().
+void Controller::updateMicrophoneState()
+{
+    const QString state = microphoneState();
+    if (state == m_micShownState)
+        return;
+    m_micShownState = state;
+    emit microphoneWarningChanged();
+}
+
+void Controller::refreshMicrophone()
+{
+    readMicrophone();
+    updateMicrophoneState();
+}
+
+void Controller::openMicrophoneSettings()
+{
+    MicrophoneGate::instance()->openSettingsAndWatch();
+}
+
+// Windows says the setting changed (the user used Settings, or answered Windows' question, or a policy arrived).
+void Controller::onMicrophoneChanged(setupcheck::MicAccess now, setupcheck::MicAccess before)
+{
+    using setupcheck::MicAccess;
+    m_micAccess = now;
+    updateMicrophoneState();
+    if (locked()) {
+        // Recording goes on (the screen and the computer's sound are still worth having); the rest has no voice.
+        if (m_recordedMic && before == MicAccess::Allowed && now != MicAccess::Allowed)
+            microphoneLost(now);
+        return;
+    }
+    if (m_phase != Phase::Idle || !m_captureMic)
+        return;
+    if (now == MicAccess::Allowed) {
+        // Never starts a recording by itself: the user is probably in Settings, and would record Settings.
+        if (before != MicAccess::Allowed && (m_notice.isEmpty() || m_noticeAction == NoticeAction::MicrophoneState))
+            setNotice(u"Microphone is ready."_s);
+    } else if (m_noticeAction == NoticeAction::MicrophoneState) {
+        setNotice(setupcheck::microphoneProblem(now), false, NoticeAction::MicrophoneState); // what is true now
+    }
+}
+
+void Controller::microphoneLost(setupcheck::MicAccess now)
+{
+    if (m_micLostAt >= 0)
+        return;
+    m_micLostAt = m_seconds;
+    m_micLostTo = now;
+    emit microphoneLostChanged();
+    setNotice(microphoneLostNote(), true, NoticeAction::Microphone); // the tray says it too (its message opens Settings)
+}
+
+QString Controller::microphoneLostNote() const
+{
+    if (m_micLostAt < 0)
+        return {};
+    const QString at = formatElapsed(m_micLostAt);
+    return m_micLostTo == setupcheck::MicAccess::NoDevice
+               ? u"The microphone was disconnected at %1; the rest has no voice."_s.arg(at)
+               : u"Windows turned the microphone off at %1; the rest has no voice."_s.arg(at);
+}
+
+// A request (Allow microphone, or a Record that asked) ended. A Record that asked goes on when the answer was yes;
+// otherwise the panel says what is the matter, with the buttons to deal with it.
+void Controller::onMicrophoneRequestFinished(setupcheck::MicAccess access)
+{
+    m_micAccess = access;
+    updateMicrophoneState();
+    if (!m_pendingStart)
+        return;
+    m_pendingStart = false;
+    if (m_phase != Phase::Idle)
+        return;
+    if (access == setupcheck::MicAccess::Allowed)
+        start(true);
+    else
+        reportMicrophoneProblem(access, true);
+}
+
+// Says what is the matter with the microphone in the panel (which is always shown for it: a tray message has no button
+// to fix it), and as the notice, which the control socket answers with. `asked`: the user clicked Record.
+void Controller::reportMicrophoneProblem(setupcheck::MicAccess access, bool asked)
+{
+    QString sentence;
+    if (MicrophoneGate::instance()->asking()) {
+        sentence = u"Windows is asking whether ReelBrief may use the microphone. Answer it first."_s;
+    } else {
+        sentence = setupcheck::microphoneProblem(access);
+        if (access == setupcheck::MicAccess::PromptRequired && !asked)
+            sentence += u" Open ReelBrief and press Allow microphone."_s;
+    }
+    if (sentence.isEmpty())
+        return;
+    showPanel();
+    setNotice(sentence, true, NoticeAction::MicrophoneState);
+}
+
+// Record with the microphone on while it is not allowed (or there is none). A click on Record asks Windows when it has
+// not been asked yet and goes on by itself on a yes; the hotkey, the socket and the tray never ask.
+bool Controller::microphoneBlocksStart(bool fromClick)
+{
+    MicrophoneGate *gate = MicrophoneGate::instance();
+    if (!m_captureMic || !gate->applies())
+        return false;
+    const setupcheck::MicAccess access = readMicrophone();
+    updateMicrophoneState();
+    if (access == setupcheck::MicAccess::Allowed)
+        return false;
+    if (access == setupcheck::MicAccess::PromptRequired && fromClick && !gate->asking()) {
+        m_pendingStart = true;
+        gate->request(); // start(true) follows from onMicrophoneRequestFinished on a yes
+        return true;
+    }
+    reportMicrophoneProblem(access, fromClick);
+    return true;
+}
+
+// The Microphone chip. Allowed: it switches the microphone off. Off: it switches it on (and fixes what is not allowed).
+// On but not allowed (the chip is orange): it fixes it, never turns it off; "Record without microphone" is the way out.
+void Controller::micChipClicked()
+{
+    if (locked())
+        return;
+    if (!m_captureMic) {
+        setCaptureMic(true);
+        fixMicrophone();
+        return;
+    }
+    if (readMicrophone() == setupcheck::MicAccess::Allowed) {
+        setCaptureMic(false);
+        updateMicrophoneState();
+    } else {
+        fixMicrophone();
+    }
+}
+
+void Controller::fixMicrophone()
+{
+    MicrophoneGate *gate = MicrophoneGate::instance();
+    if (!gate->applies())
+        return;
+    const setupcheck::MicAccess access = readMicrophone();
+    updateMicrophoneState();
+    if (gate->asking() || access == setupcheck::MicAccess::Allowed)
+        return;
+    if (access == setupcheck::MicAccess::NoDevice) {
+        setNotice(setupcheck::microphoneProblem(access), false, NoticeAction::MicrophoneState);
+        return;
+    }
+    gate->request(); // not asked: the ladder; off in Settings: opens it and watches
+}
+
+void Controller::recordWithoutMicrophone()
+{
+    if (m_phase != Phase::Idle)
+        return;
+    setCaptureMic(false);
+    start(true);
+}
+
+void Controller::cancelMicrophoneRequest()
+{
+    m_pendingStart = false;
+    MicrophoneGate::instance()->cancel();
+}
+
+void Controller::runNoticeAction()
+{
+    if (m_noticeAction == NoticeAction::Microphone)
+        openMicrophoneSettings();
 }
 
 void Controller::setPhase(Phase phase)
@@ -344,6 +706,11 @@ QString Controller::handleCommand(const QString &command)
         copyPrompt();
         return u"ok"_s;
     }
+    if (command == u"launch") {
+        // A plain second launch: an ordinary window comes forward; the popup panel opens and closes as it always did.
+        QTimer::singleShot(0, this, [this] { panelIsWindow() ? showPanel() : togglePanel(); });
+        return u"ok"_s;
+    }
     if (command == u"panel") {
         QTimer::singleShot(0, this, &Controller::togglePanel); // reply first, build the window after
         return u"ok"_s;
@@ -352,6 +719,19 @@ QString Controller::handleCommand(const QString &command)
         QTimer::singleShot(0, this, &Controller::quit);
         return u"ok"_s;
     }
+    // Debugging commands of the microphone flow (--mic-status, --mic-request; see the README): the state as last read
+    // (--mic-request reads it, and asks like a click on Allow microphone), and what was done about it: "rungs" are the
+    // requests of the ladder, "settings" how often Settings was opened, "told" how often Windows said by itself that the
+    // setting changed.
+    if (command == u"mic-status" || command == u"mic-request") {
+        if (command == u"mic-request")
+            fixMicrophone();
+        else if (!m_micRead)
+            refreshMicrophone();
+        const MicrophoneGate *gate = MicrophoneGate::instance();
+        return u"ok %1 rungs=%2,%3 settings=%4 told=%5"_s.arg(microphoneState()).arg(gate->requestsMade(1))
+            .arg(gate->requestsMade(2)).arg(gate->settingsOpened()).arg(gate->notifications());
+    }
     return u"error: unknown command '%1'"_s.arg(command);
 }
 
@@ -359,7 +739,7 @@ void Controller::toggle()
 {
     switch (m_phase) {
     case Phase::Idle:
-        start();
+        start(false);
         break;
     case Phase::Starting:
     case Phase::Recording:
@@ -374,14 +754,29 @@ void Controller::toggle()
     }
 }
 
-// Record (button, tray, hotkey, socket): the same on every way in, like the Mac's startRecording.
-void Controller::start()
+void Controller::recordClicked()
 {
-    setNotice({});
-    if (const QString reason = recorderForSelection()->unavailableReason(); !reason.isEmpty()) {
-        setNotice(reason, true);
+    if (m_phase != Phase::Idle) {
+        toggle();
         return;
     }
+    if (m_captureMic && MicrophoneGate::instance()->asking())
+        return; // the Record key says "Waiting for Windows"
+    start(true);
+}
+
+// Record (button, tray, hotkey, socket): the same on every way in, like the Mac's startRecording. `fromClick`: the
+// user clicked Record in the panel (only that may ask Windows about the microphone).
+void Controller::start(bool fromClick)
+{
+    m_problemShowsPanel = panelShowing();
+    setNotice({});
+    if (const QString reason = recorderForSelection()->unavailableReason(); !reason.isEmpty()) {
+        reportProblem(reason);
+        return;
+    }
+    if (microphoneBlocksStart(fromClick))
+        return;
     if (Prefs::instance()->askBeforeRecording()) {
         // "Before you record": the answer comes back through onPromptConfirmed(); cancelling does nothing.
         if (!m_promptWindow) {
@@ -410,8 +805,17 @@ void Controller::beginRecording()
     setNotice({});
     Recorder *recorder = recorderForSelection();
     if (const QString reason = recorder->unavailableReason(); !reason.isEmpty()) {
-        setNotice(reason, true);
+        reportProblem(reason);
         return;
+    }
+    if (m_captureMic && MicrophoneGate::instance()->applies()) {
+        // Windows may have changed its mind since Record (or the question before the recording was answered).
+        const setupcheck::MicAccess access = readMicrophone();
+        updateMicrophoneState();
+        if (access != setupcheck::MicAccess::Allowed) {
+            reportMicrophoneProblem(access, true);
+            return;
+        }
     }
     const Source *source = effectiveSource();
     m_recordedSource = source ? *source : Source{};
@@ -424,6 +828,12 @@ void Controller::beginRecording()
     m_inputVideo = {};
     m_inputNamed = false;
     m_resultNotice.clear();
+    m_resultAction = NoticeAction::None;
+    m_recordedMic = m_captureMic;
+    if (m_micLostAt >= 0) {
+        m_micLostAt = -1;
+        emit microphoneLostChanged();
+    }
     m_startEpochMs = 0;
     m_startOffsetSec = 0;
     m_recordedMode = m_mode;
@@ -452,7 +862,11 @@ void Controller::onStarted(qint64 startEpochMs)
     m_startEpochMs = startEpochMs;
     m_startOffsetSec = startEpochMs > 0 ? qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startEpochMs) / 1000.0 : 0.0;
     m_ticker.start(1000);
+    m_problemShowsPanel = true; // away while it runs: a failure brings the panel back
     setPhase(Phase::Recording);
+    // Windows tells when the microphone is switched off; the poll is the net under that.
+    if (m_recordedMic && MicrophoneGate::instance()->applies())
+        m_micPoll.start(MicrophoneGate::instance()->pollIntervalMs());
     sounds::play(sounds::Cue::RecStart);
     // Flags only make sense when the recording makes notes (the Mac registers its flag key the same way).
     if (m_recordedMode != kModeVideo) {
@@ -493,6 +907,7 @@ void Controller::startInputLog(qint64 startEpochMs)
 void Controller::endCapture()
 {
     m_ticker.stop();
+    m_micPoll.stop();
     if (m_pill)
         m_pill->hide();
     setFlagHotkey(false);
@@ -575,8 +990,19 @@ void Controller::onFinished(const RecordingResult &result)
     if (!result.filePath.isEmpty() && (result.ok || QFileInfo::exists(result.filePath)))
         setLastRecording(result.filePath);
     // ok with an error is a recording that was kept but needs a word ("The phone was disconnected. ...").
-    setNotice(result.error, !result.ok);
-    m_resultNotice = result.ok ? result.error : QString();
+    // The recording is kept in any case; a microphone that went away in the middle is told with it.
+    QString text = result.error;
+    NoticeAction action = isMicrophoneAccessMessage(text) ? NoticeAction::Microphone : NoticeAction::None;
+    if (m_micLostAt >= 0 && result.ok) {
+        text = (text + u" "_s + microphoneLostNote()).trimmed();
+        action = NoticeAction::Microphone;
+    }
+    if (!result.error.isEmpty() && !result.ok)
+        reportProblem(result.error);
+    else
+        setNotice(text, false, action);
+    m_resultNotice = result.ok ? text : QString();
+    m_resultAction = result.ok ? action : NoticeAction::None;
     // Only a recording that finished cleanly goes on. After a failed remux the audio tracks carry no titles,
     // and without them nobody can tell which one is the microphone, so nothing is made from it.
     if (!result.ok || result.filePath.isEmpty()) {
@@ -789,7 +1215,7 @@ void Controller::onBriefFinished(bool ok)
 {
     if (m_phase != Phase::Processing)
         return;
-    setNotice(m_resultNotice); // "still being created" from a toggle meanwhile is no longer true; a word about the recording stays
+    setNotice(m_resultNotice, false, m_resultAction); // "still being created" from a toggle meanwhile is no longer true; a word about the recording stays
     if (m_brief->wasCancelled() || m_job.cancelled())
         return keepRecording(u"Making your notes was stopped."_s, false);
     if (!ok)
@@ -879,7 +1305,15 @@ void Controller::onVerified(const brief::Verdict &verdict)
 void Controller::onFailed(const QString &message)
 {
     endCapture();
-    setNotice(message, true);
+    // The microphone could not be opened: when Windows says it is not allowed, that is the reason (whatever the
+    // recorder's own words were), and the panel has the buttons for it.
+    if (m_recordedMic && message.contains(u"microphone"_s, Qt::CaseInsensitive) && MicrophoneGate::instance()->applies()
+        && readMicrophone() != setupcheck::MicAccess::Allowed) {
+        updateMicrophoneState();
+        reportMicrophoneProblem(m_micAccess, true);
+    } else {
+        reportProblem(message);
+    }
     finishRecording();
 }
 
@@ -966,22 +1400,52 @@ void Controller::cancelNotes()
     m_brief->cancel();
 }
 
+bool Controller::panelIsWindow() const
+{
+    return m_platform->panelFramed();
+}
+
+bool Controller::panelShowing() const
+{
+    return m_panel && m_panel->isVisible() && m_panel->visibility() != QWindow::Minimized;
+}
+
 void Controller::showPanel()
 {
     QQuickWindow *panel = panelWindow();
-    panel->show();
+    if (!panelIsWindow()) {
+        panel->show();
+        panel->requestActivate();
+        return;
+    }
+    // An ordinary window: where the user left it (or bottom-right above the tray the first time), kept on screen;
+    // a minimized one comes back; whatever side window is open follows it.
+    if (!panel->isVisible())
+        placePanel(panel);
+    if (panel->visibility() == QWindow::Minimized)
+        panel->showNormal();
+    else
+        panel->show();
+    redockSideWindows();
+    panel->raise();
     panel->requestActivate();
 }
 
 void Controller::hidePanel()
 {
-    if (m_panel)
-        m_panel->hide();
+    if (!m_panel)
+        return;
+    if (panelIsWindow()) { // where it was is where it opens next time
+        m_panelSaveTimer.stop();
+        savePanelPosition();
+    }
+    m_panel->hide();
 }
 
 void Controller::togglePanel()
 {
-    (m_panel && m_panel->isVisible()) ? hidePanel() : showPanel();
+    // An ordinary window that is minimized (or hidden) comes forward; one that is up goes to the tray.
+    panelShowing() ? hidePanel() : showPanel();
 }
 
 void Controller::quit()
@@ -1009,11 +1473,130 @@ QQuickWindow *Controller::showWindow(QPointer<QQuickWindow> &slot, const QString
 {
     if (!slot)
         slot = createWindow(type);
-    hidePanel(); // the panel closes when it loses focus anyway; this is the same without the flicker
+    connect(slot.data(), &QWindow::widthChanged, this, &Controller::onSideWindowResized, Qt::UniqueConnection);
+    connect(slot.data(), &QWindow::heightChanged, this, &Controller::onSideWindowResized, Qt::UniqueConnection);
+    // One side window at a time, like the Mac's.
+    for (QQuickWindow *other : sideWindows())
+        if (other != slot.data() && other->isVisible())
+            other->hide();
+    if (panelIsWindow()) {
+        if (!panelShowing())
+            showPanel(); // opened from the tray or a shortcut: the panel comes first, the window docks beside it
+        dockSideWindow(slot);
+    } else {
+        hidePanel(); // the popup closes when it loses focus anyway; this is the same without the flicker
+    }
     slot->show();
     slot->raise();
     slot->requestActivate();
     return slot;
+}
+
+QList<QQuickWindow *> Controller::sideWindows() const
+{
+    QList<QQuickWindow *> windows;
+    for (const QPointer<QQuickWindow> &window : {m_settingsWindow, m_setupWindow, m_reviewWindow, m_promptWindow})
+        if (window)
+            windows.append(window.data());
+    return windows;
+}
+
+// Directly left of the panel with the top edges level, like the Mac's side panel. No room on the left: right of it. No
+// room on either side: over the panel, top-left corner on top-left corner. Always inside the screen the panel is on.
+// (Goes by m_panelFrame: the window's own geometry only follows a move once the platform has reported it.)
+void Controller::dockSideWindow(QQuickWindow *window)
+{
+    if (!window || !panelIsWindow() || !panelShowing() || !m_panelPlaced)
+        return;
+    const QRect panel = m_panelFrame;
+    QScreen *screen = QGuiApplication::screenAt(panel.center());
+    if (!screen)
+        screen = m_panel->screen();
+    if (!screen)
+        return;
+    window->create(); // the frame (title bar, borders) is only known once the native window exists
+    const QRect area = screen->availableGeometry();
+    const QSize size = frameSizeOf(window);
+    int x = panel.left() - kDockGap - size.width();
+    if (x < area.left()) {
+        x = panel.right() + 1 + kDockGap;
+        if (x + size.width() > area.right() + 1)
+            x = panel.left();
+    }
+    window->setFramePosition(clampedInto(area, QPoint(x, panel.top()), size));
+}
+
+void Controller::redockSideWindows()
+{
+    for (QQuickWindow *window : sideWindows())
+        if (window->isVisible())
+            dockSideWindow(window);
+}
+
+void Controller::onSideWindowResized()
+{
+    if (auto *window = qobject_cast<QQuickWindow *>(sender()); window && window->isVisible())
+        dockSideWindow(window);
+}
+
+// The panel opens where the user left it, or in the bottom-right corner of the main screen's usable area (above the
+// taskbar and the tray) the first time; never off screen, also when the screens changed since.
+void Controller::placePanel(QQuickWindow *panel)
+{
+    panel->create();
+    const QSize size = frameSizeOf(panel);
+    QPoint at;
+    QScreen *screen = nullptr;
+    if (m_settings.contains(u"panelX"_s) && m_settings.contains(u"panelY"_s)) {
+        at = QPoint(m_settings.value(u"panelX"_s).toInt(), m_settings.value(u"panelY"_s).toInt());
+        screen = QGuiApplication::screenAt(at + QPoint(size.width() / 2, 12)); // the middle of the title bar
+    }
+    if (!screen) {
+        screen = QGuiApplication::primaryScreen();
+        if (!screen)
+            return;
+        const QRect area = screen->availableGeometry();
+        at = QPoint(area.right() + 1 - size.width() - kPanelMargin, area.bottom() + 1 - size.height() - kPanelMargin);
+    }
+    m_panelPlaced = true;
+    m_panelFrame = QRect(clampedInto(screen->availableGeometry(), at, size), size);
+    panel->setFramePosition(m_panelFrame.topLeft());
+}
+
+// The panel grew (a warning row appeared) or a screen went away: still all on the screen.
+void Controller::keepPanelOnScreen()
+{
+    if (!panelIsWindow() || !panelShowing())
+        return;
+    const QRect frame = m_panel->frameGeometry(); // the platform just reported it (the height changed)
+    QScreen *screen = m_panel->screen();
+    if (!screen || frame.x() < kParkedWindow || frame.y() < kParkedWindow)
+        return;
+    const QPoint at = clampedInto(screen->availableGeometry(), frame.topLeft(), frame.size());
+    m_panelFrame = QRect(at, frame.size());
+    if (at != frame.topLeft())
+        m_panel->setFramePosition(at);
+}
+
+void Controller::savePanelPosition()
+{
+    if (!m_panel || !m_panelPlaced || m_panel->visibility() == QWindow::Minimized)
+        return;
+    m_settings.setValue(u"panelX"_s, m_panelFrame.x());
+    m_settings.setValue(u"panelY"_s, m_panelFrame.y());
+}
+
+// The panel was moved: the side window follows, and the place is remembered once the move has settled.
+void Controller::onPanelMoved()
+{
+    if (!panelShowing())
+        return;
+    const QRect frame = m_panel->frameGeometry(); // the platform just reported it
+    if (frame.x() < kParkedWindow || frame.y() < kParkedWindow)
+        return; // minimized: Windows parks the window out of sight
+    m_panelFrame = frame;
+    redockSideWindows();
+    m_panelSaveTimer.start();
 }
 
 void Controller::showSettings()
@@ -1089,6 +1672,14 @@ QQuickWindow *Controller::panelWindow()
     if (!m_panel) {
         m_panel = createWindow(u"PanelWindow"_s);
         m_platform->configurePanel(m_panel);
+        if (panelIsWindow()) {
+            m_panelSaveTimer.setSingleShot(true);
+            m_panelSaveTimer.setInterval(500);
+            connect(&m_panelSaveTimer, &QTimer::timeout, this, &Controller::savePanelPosition);
+            connect(m_panel, &QWindow::xChanged, this, &Controller::onPanelMoved);
+            connect(m_panel, &QWindow::yChanged, this, &Controller::onPanelMoved);
+            connect(m_panel, &QWindow::heightChanged, this, &Controller::keepPanelOnScreen);
+        }
     }
     return m_panel;
 }
@@ -1165,16 +1756,29 @@ QList<Controller::Source> Controller::buildSources() const
 {
     QList<Source> list;
 #ifdef Q_OS_WIN
-    // One row per screen, the main one first.
+    // One row per screen, the main one first. Named by its role and not its hardware; its size is in its own pixels.
     QScreen *primary = QGuiApplication::primaryScreen();
     QList<QScreen *> screens = QGuiApplication::screens();
     if (primary && screens.removeOne(primary))
         screens.prepend(primary);
-    for (QScreen *screen : std::as_const(screens)) {
+    QList<bool> internal;
+    for (const QScreen *screen : std::as_const(screens))
+        internal.append(isInternalDisplay(screenDeviceName(screen)));
+    const int internalCount = int(internal.count(true));
+    const int externalCount = int(screens.size()) - internalCount;
+    int externalIndex = 0;
+    for (int i = 0; i < screens.size(); ++i) {
+        const QScreen *screen = screens.at(i);
         Source s;
-        s.screenName = screen->name();
-        s.id = u"screen:"_s + s.screenName;
-        s.title = screen == primary ? u"Desktop (Main Screen)"_s : screenLabel(screen);
+        s.screenName = screenDeviceName(screen);
+        s.id = u"screen:"_s + screen->name();
+        if (!internal.at(i))
+            ++externalIndex;
+        s.title = screenRole(internal.at(i), internalCount > 0, i, externalCount, externalIndex);
+        const QSize pixels = screenPixels(screen);
+        s.detail = u"%1\u00d7%2"_s.arg(pixels.width()).arg(pixels.height());
+        if (screen == primary)
+            s.detail += u" \u00b7 main"_s;
         list.append(s);
     }
 #endif
@@ -1182,11 +1786,7 @@ QList<Controller::Source> Controller::buildSources() const
         // The system picks (the Linux portal's share picker): one row, no screen name to hand over.
         Source s;
         s.id = u"screen:"_s;
-#ifdef Q_OS_WIN
-        s.title = u"Desktop (Main Screen)"_s;
-#else
         s.title = u"Screen"_s;
-#endif
         list.append(s);
     }
     for (const AndroidDevice &device : m_phones) {
@@ -1234,6 +1834,7 @@ QVariantList Controller::sources() const
             {u"title"_s, s.title},
             {u"ready"_s, s.ready},
             {u"hint"_s, s.hint},
+            {u"detail"_s, s.detail},
         });
     }
     return list;

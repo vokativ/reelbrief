@@ -192,18 +192,10 @@ std::optional<Receipt> parseReceipt(const QByteArray &json)
 
 namespace {
 
+// The same file or folder, whatever the spelling (the packaged app sees virtualized paths, the CLI the real ones).
 bool samePath(const QString &a, const QString &b)
 {
-    const QString ca = QFileInfo(a).canonicalFilePath();
-    const QString cb = QFileInfo(b).canonicalFilePath();
-    if (!ca.isEmpty() && !cb.isEmpty())
-        return ca == cb;
-#ifdef Q_OS_WIN
-    constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
-#else
-    constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
-#endif
-    return QDir::cleanPath(a).compare(QDir::cleanPath(b), cs) == 0;
+    return brief::sameFile(a, b);
 }
 
 bool differs(const review::Note &a, const review::Note &b)

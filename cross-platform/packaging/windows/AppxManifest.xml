@@ -15,7 +15,7 @@
   <Identity
     Name="NemanjaG.ReelBrief"
     Publisher="CN=AE09B92B-C43C-409D-9D9D-39C7180403EF"
-    Version="0.1.0.0"
+    Version="1.1.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
@@ -34,7 +34,9 @@
   </Resources>
 
   <Applications>
-    <!-- The tray app. Its alias lets scripts start and flag recordings by running reelbrief-desktop from any console. -->
+    <!-- The Store accepts one Application per package, and the manifest schema allows only one execution-alias
+         extension per Application. That extension names its own Executable (it may differ from the Application's), so
+         `reelbrief-cli` runs from any console. The tray app starts from the Start menu; it has no alias. -->
     <Application
       Id="ReelBrief"
       Executable="reelbrief-desktop.exe"
@@ -47,31 +49,6 @@
         Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
-      <Extensions>
-        <uap3:Extension
-          Category="windows.appExecutionAlias"
-          Executable="reelbrief-desktop.exe"
-          EntryPoint="Windows.FullTrustApplication">
-          <uap3:AppExecutionAlias>
-            <desktop:ExecutionAlias Alias="reelbrief-desktop.exe" />
-          </uap3:AppExecutionAlias>
-        </uap3:Extension>
-      </Extensions>
-    </Application>
-
-    <!-- The notes tool (a console program) as its own entry so it gets its own alias: `reelbrief-cli` works from any
-         console. Hidden from the Start menu. -->
-    <Application
-      Id="ReelBriefCli"
-      Executable="reelbrief-cli.exe"
-      EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements
-        DisplayName="ReelBrief command line"
-        Description="Turn a screen recording into written feedback notes from a terminal."
-        BackgroundColor="#18181B"
-        Square150x150Logo="Assets\Square150x150Logo.png"
-        Square44x44Logo="Assets\Square44x44Logo.png"
-        AppListEntry="none" />
       <Extensions>
         <uap3:Extension
           Category="windows.appExecutionAlias"

@@ -70,11 +70,13 @@ impl HardwareBackend {
         {
             if env::var_os("OPENVINO_DIR").is_some() {
                 Self::OpenVino
-            } else if Path::new("C:\\Windows\\System32\\vulkan-1.dll").exists() {
+            } else if Path::new("C:\\Windows\\System32\\vulkan-1.dll").exists()
+                && resolve_whisper_binary(None)
+                    .map_or(true, |bin| build_has_vulkan(&bin))
+            {
                 Self::Vulkan
-            } else if Path::new("C:\\Windows\\System32\\DirectML.dll").exists() {
-                Self::DirectMl
             } else {
+                // whisper.cpp has no DirectML backend: without a Vulkan build it runs on the CPU.
                 Self::Cpu
             }
         }
@@ -104,6 +106,15 @@ impl HardwareBackend {
             Self::Cpu => vec!["--no-gpu"],
         }
     }
+}
+
+/// Whether the `whisper-cli` at `binary` ships a Vulkan GPU backend (`ggml-vulkan.dll` next to it).
+/// CPU-only builds (e.g. the Microsoft Store package) lack it. Without a parent folder, assume yes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_has_vulkan(binary: &Path) -> bool {
+    binary
+        .parent()
+        .map_or(true, |dir| dir.join("ggml-vulkan.dll").is_file())
 }
 
 pub use crate::models::TranscriptSegment;
@@ -556,6 +567,19 @@ fn parse_srt_timestamp(raw: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vulkan_build_requires_ggml_vulkan_dll() {
+        let dir = std::env::temp_dir().join(format!("rb_vk_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("whisper-cli.exe");
+        std::fs::write(&bin, b"").unwrap();
+        std::fs::write(dir.join("ggml-cpu-x64.dll"), b"").unwrap();
+        assert!(!build_has_vulkan(&bin));
+        std::fs::write(dir.join("ggml-vulkan.dll"), b"").unwrap();
+        assert!(build_has_vulkan(&bin));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_whisper_json_offsets_and_filters_blank_audio() {

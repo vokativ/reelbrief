@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Shapes
 import ReelBrief
 
 // What a mode produces: notes (a page), pictures (a photo), video (a film frame).
@@ -38,8 +39,15 @@ Item {
         width: 14; height: 11; radius: 2
         color: icon.fill
         clip: true
-        Rectangle { x: 9; y: 2; width: 3; height: 3; radius: 1.5; color: icon.cutout }
-        Rectangle { x: -3; y: 7; width: 12; height: 12; radius: 6; color: icon.cutout }
+        Rectangle { x: 2; y: 2; width: 3; height: 3; radius: 1.5; color: icon.cutout }
+        Shape {
+            antialiasing: true
+            ShapePath {
+                fillColor: icon.cutout
+                strokeColor: "transparent"
+                PathSvg { path: "M0 11 L0 9 L3.5 5.8 L6.5 8.3 L9 6.2 L14 10 L14 11 Z" }
+            }
+        }
     }
     // Video: a film frame with sprocket holes.
     Rectangle {

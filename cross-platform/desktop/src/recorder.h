@@ -13,8 +13,9 @@
 struct RecordingOptions {
     bool microphone = true;
     bool computerSound = true;
-    // Which screen to record: QScreen::name() (on Windows the GDI device name, "\\.\DISPLAY1"). Empty = the primary
-    // screen. Backends that let the system pick (the Linux portal) ignore it.
+    // Which screen to record. Windows: the GDI device name ("\\.\DISPLAY1", not QScreen::name(), which is the
+    // monitor's friendly name there). Empty = the primary screen. Backends that let the system pick (the Linux portal)
+    // ignore it.
     QString screen;
     // "Only this app": the program path of the one app whose windows are recorded (everything else black). Empty =
     // the whole screen. Backends without it ignore it.

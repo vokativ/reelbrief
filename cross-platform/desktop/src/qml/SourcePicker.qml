@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Shapes
 import ReelBrief
 
 // "Screen or Device", like the Mac popover's section: one row per thing that can be recorded (the screens, then
@@ -14,19 +15,23 @@ Column {
     Item {
         width: picker.width
         height: 16
-        LabelText {
+        Text {
             anchors { left: parent.left; verticalCenter: parent.verticalCenter }
             text: qsTr("Screen or Device")
-            font.pixelSize: 9
+            textFormat: Text.PlainText
+            color: Theme.ink
+            font.family: Theme.bodyFamily
+            font.pixelSize: 11
+            font.weight: Font.Bold
         }
         Text {
             id: refreshLabel
             objectName: "refreshSources"
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
             text: App.scanning ? qsTr("Scanning…") : qsTr("Refresh")
-            color: refreshArea.containsMouse && refreshArea.enabled ? Theme.ink : Theme.secondary
+            color: App.scanning ? Theme.secondary : Theme.accent
             font.family: Theme.bodyFamily
-            font.pixelSize: 10
+            font.pixelSize: 11
             font.underline: refreshArea.containsMouse && refreshArea.enabled
             opacity: App.locked ? 0.35 : 1
             Accessible.role: Accessible.Button
@@ -49,14 +54,17 @@ Column {
             required property var modelData
             readonly property bool chosen: App.selectedSource === modelData.id
             readonly property bool usable: modelData.ready === true
+            // The second line: what to do about a phone that is not ready, else a screen's size.
+            readonly property string second: modelData.hint !== "" ? modelData.hint : modelData.detail
             objectName: "source:" + modelData.id
             width: picker.width
-            height: modelData.hint !== "" ? 38 : 26
+            height: row.second !== "" ? 38 : 26
             radius: 7
-            color: chosen ? Qt.tint(Theme.base, Qt.alpha(Theme.ink, 0.09))
+            // The Mac's source row: the chosen one has a light accent fill and a tick at the right.
+            color: chosen ? Qt.alpha(Theme.accent, 0.10)
                           : (rowArea.containsMouse && usable && !App.locked ? Theme.faint : "transparent")
-            border.width: chosen ? 1.5 : 1
-            border.color: chosen ? Theme.ink : Qt.alpha(Theme.ink, 0.12)
+            border.width: 1
+            border.color: chosen ? Qt.alpha(Theme.accent, 0.5) : "transparent"
             // Locked: the chosen one stays readable, the others fade. Not ready: dimmed, and it cannot be chosen.
             opacity: !usable ? 0.55 : (App.locked ? (chosen ? 0.75 : 0.35) : 1)
 
@@ -74,29 +82,14 @@ Column {
 
             Accessible.role: Accessible.RadioButton
             Accessible.name: modelData.title
-            Accessible.description: modelData.hint
+            Accessible.description: row.second
             Accessible.checked: chosen
             Accessible.onPressAction: if (row.usable && !App.locked) App.selectSource(row.modelData.id)
 
-            // A radio dot, then a small drawing of what it is (a monitor or a phone).
-            Rectangle {
-                id: dot
-                x: 8
-                y: 7
-                width: 12; height: 12; radius: 6
-                color: "transparent"
-                border.width: 1.5
-                border.color: row.chosen ? Theme.ink : Qt.alpha(Theme.ink, 0.4)
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: 6; height: 6; radius: 3
-                    color: Theme.ink
-                    visible: row.chosen
-                }
-            }
+            // A small drawing of what it is (a monitor or a phone), the title, and a tick when chosen.
             Item {
                 id: glyph
-                x: 28
+                x: 10
                 y: 5
                 width: 16; height: 16
                 Rectangle {
@@ -121,21 +114,35 @@ Column {
             }
             Text {
                 id: title
-                anchors { left: glyph.right; leftMargin: 8; right: parent.right; rightMargin: 8 }
-                y: row.modelData.hint !== "" ? 5 : Math.round((row.height - height) / 2)
+                anchors { left: glyph.right; leftMargin: 8; right: parent.right; rightMargin: 30 }
+                y: row.second !== "" ? 5 : Math.round((row.height - height) / 2)
                 text: row.modelData.title
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 color: Theme.ink
                 font.family: Theme.bodyFamily
                 font.pixelSize: 12
-                font.weight: row.chosen ? Font.DemiBold : Font.Normal
+                font.weight: Font.Normal
+            }
+            Shape {
+                visible: row.chosen
+                x: row.width - 22
+                y: Math.round((row.height - 10) / 2)
+                antialiasing: true
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeColor: Theme.accent
+                    strokeWidth: 1.8
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg { path: "M1 5.2 L4 8.2 L10 1.4" }
+                }
             }
             Text {
-                visible: row.modelData.hint !== ""
+                visible: row.second !== ""
                 anchors { left: title.left; right: title.right }
                 y: 21
-                text: row.modelData.hint
+                text: row.second
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 color: Theme.secondary

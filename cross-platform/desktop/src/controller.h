@@ -15,6 +15,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include "androidrecorder.h"
+#include "setupcheck.h"
 #include "briefrunner.h"
 #include "inputlog.h"
 #include "recorder.h"
@@ -44,6 +45,23 @@ class Controller : public QObject {
     Q_PROPERTY(bool captureSystemAudio READ captureSystemAudio WRITE setCaptureSystemAudio NOTIFY captureSystemAudioChanged)
     // A plain sentence about what went wrong with the last Record/Stop; empty when all is well.
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+    // What the notice offers to do about it: "microphone" (open Windows' microphone privacy settings) or "".
+    Q_PROPERTY(QString noticeAction READ noticeAction NOTIFY noticeChanged)
+    // The notice is the microphone sentence the panel already says in the warning under the switches (with its own
+    // buttons): the panel does not say it twice.
+    Q_PROPERTY(bool noticeInWarning READ noticeInWarning NOTIFY noticeChanged)
+    // What Windows lets ReelBrief do with the microphone: "allowed", "prompt" (Windows has not been asked: Allow
+    // microphone asks), "asking" (waiting for the answer), "denied" (off in Windows Settings) or "nodevice". Always
+    // "allowed" where Windows does not gate the microphone. Refreshed by refreshMicrophone() and whenever Windows says
+    // the setting changed.
+    Q_PROPERTY(QString microphoneState READ microphoneState NOTIFY microphoneWarningChanged)
+    // A plain sentence for the panel to show under the sound switches while the state is not "allowed"; "" otherwise.
+    // `Fixable`: Windows Settings can turn it back on (fixMicrophone() opens it).
+    Q_PROPERTY(QString microphoneWarning READ microphoneWarning NOTIFY microphoneWarningChanged)
+    Q_PROPERTY(bool microphoneWarningFixable READ microphoneWarningFixable NOTIFY microphoneWarningChanged)
+    // While recording: Windows turned the microphone off (or it was unplugged); the sentence for the panel and the
+    // result ("... at 02:14; the rest has no voice."). "" when it did not.
+    Q_PROPERTY(QString microphoneLostNote READ microphoneLostNote NOTIFY microphoneLostChanged)
     Q_PROPERTY(bool processing READ processing NOTIFY phaseChanged)
     Q_PROPERTY(QString lastRecording READ lastRecording NOTIFY lastRecordingChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY elapsedChanged)
@@ -103,6 +121,8 @@ public:
     bool captureSystemAudio() const { return m_captureSystemAudio; }
     void setCaptureSystemAudio(bool on);
     QString notice() const { return m_notice; }
+    QString noticeAction() const;
+    bool noticeInWarning() const { return m_noticeAction == NoticeAction::MicrophoneState; }
     // What `--last` prints: the FEEDBACK.md of the last brief, the .mp4 in the videos folder after a Video-only
     // recording, or the recording itself when the brief could not be made. Empty until one exists.
     QString lastRecording() const { return m_lastRecording; }
@@ -134,6 +154,15 @@ public:
     QString latestKind() const;
     QString latestName() const;
     bool canLogClicks() const { return InputLog::available(); }
+    QString microphoneState() const;
+    QString microphoneWarning() const;
+    bool microphoneWarningFixable() const { return microphoneState() == QLatin1String("denied"); }
+    QString microphoneLostNote() const;
+    // The panel is an ordinary window (Windows) and not a popup; and it is on screen (not hidden, not minimized).
+    bool panelIsWindow() const;
+    bool panelShowing() const;
+    // A recording was just made into notes or is being saved: the tray shows an orange dot.
+    bool busy() const { return m_phase == Phase::Starting || m_phase == Phase::Saving || m_phase == Phase::Processing; }
 
     // One line reply per control command: toggle flag status last copy panel quit.
     QString handleCommand(const QString &command);
@@ -153,7 +182,12 @@ public:
     void attachHotkeys(GlobalHotkeys *hotkeys);
 
 public slots:
+    // Record/Stop from the hotkey, the control socket and the tray: never asks Windows for anything (nobody is looking
+    // at the window that would show the question), so a microphone that is not allowed yet is said in the panel.
     void toggle();
+    // Record/Stop from a click in the panel: a microphone that Windows has not been asked about is asked now, and the
+    // recording starts when the answer is yes.
+    void recordClicked();
     // A flag from the hotkey / control socket: lights the key caps.
     void flag();
     // A flag from a button (pill, tray): the user is not using the keys, so they stay dark.
@@ -165,9 +199,27 @@ public slots:
     void showPanel();
     void hidePanel();
     void togglePanel();
+    // Windows: the microphone setting is read again (the panel calls it when it shows and when it is back in front).
+    void refreshMicrophone();
+    // Windows Settings > Microphone, and watch it: the panel says "Microphone is ready." when the switch goes on.
+    void openMicrophoneSettings();
+    // The Microphone chip: allowed -> switches the microphone off for recordings; off -> on; on but not allowed ->
+    // fixMicrophone() (the orange chip means "fix it", never "turn off").
+    void micChipClicked();
+    // Not asked yet -> asks Windows; off in Settings -> opens Settings and watches; no microphone -> says so. Does
+    // nothing while a question is open.
+    void fixMicrophone();
+    // Switches the microphone off and records.
+    void recordWithoutMicrophone();
+    // Stops waiting for Windows' answer (the question may stay on screen; its answer is ignored).
+    void cancelMicrophoneRequest();
+    // The button of the notice: what noticeAction says.
+    void runNoticeAction();
     void quit();
 
-    // The windows (created on first use, then shown again and raised). The panel closes when one opens.
+    // The windows (created on first use, then shown again and raised). Settings, Setup, Check Your Notes and the Record
+    // prompt are the side windows: one at a time, docked beside the panel when that is an ordinary window (Windows),
+    // else the panel closes when one opens.
     void showSettings();
     void showSetup();
     void showReview(const QString &sessionDir);
@@ -206,14 +258,19 @@ signals:
     void sourceLabelChanged();
     void scanningChanged();
     void hotkeyProblemChanged();
+    void microphoneWarningChanged();
+    void microphoneLostChanged();
     // Something the user should hear about outside the app ("Brief Ready"); the tray shows it as a message.
     void briefReady(const QString &title, const QString &body);
 
 private slots:
     void onPromptConfirmed(int mode, bool dontAskAgain);
+    void onPanelMoved();
+    void onSideWindowResized();
 
 private:
     enum class Phase { Idle, Starting, Recording, Saving, Processing };
+    enum class NoticeAction { None, Microphone, MicrophoneState };
 
     // One thing in the "Screen or Device" list.
     struct Source {
@@ -224,13 +281,18 @@ private:
         bool ready = true;
         QString title;
         QString hint;
+        QString detail;     // screens: "<W>×<H>" (+ " · main"), the second line of the row
     };
 
-    void start();
+    void start(bool fromClick = false);
     void beginRecording();
     void stop();
     void setPhase(Phase phase);
-    void setNotice(const QString &notice, bool problem = false);
+    void setNotice(const QString &notice, bool problem = false, NoticeAction action = NoticeAction::None);
+    // A failure the user must see: the panel comes back (when they started from it or were away while recording), with
+    // the notice and its button; otherwise the tray says it.
+    void reportProblem(const QString &message);
+    bool m_problemShowsPanel = false;
     void setLastRecording(const QString &path);
     void setLastSession(const QString &session);
     void setLatest(bool brief);
@@ -255,6 +317,25 @@ private:
     void ensureEngine();
     QQuickWindow *createWindow(const QString &type);
     QQuickWindow *showWindow(QPointer<QQuickWindow> &slot, const QString &type);
+    // The panel as an ordinary window (Windows): where it opens, keeping it on screen, remembering where it was put.
+    void placePanel(QQuickWindow *panel);
+    void keepPanelOnScreen();
+    void savePanelPosition();
+    // Side windows: docked beside the panel.
+    QList<QQuickWindow *> sideWindows() const;
+    void dockSideWindow(QQuickWindow *window);
+    void redockSideWindows();
+    // Record with the microphone on while it is not allowed (or there is none): true when the recording must not
+    // start. A click may ask Windows (the recording then starts by itself on a yes); anything else says why in the
+    // panel, which is always shown for it (a tray message has no button to fix it).
+    bool microphoneBlocksStart(bool fromClick);
+    // Reads Windows' answer now (Allowed where it is not asked) and remembers it.
+    setupcheck::MicAccess readMicrophone();
+    void updateMicrophoneState();
+    void onMicrophoneChanged(setupcheck::MicAccess now, setupcheck::MicAccess before);
+    void onMicrophoneRequestFinished(setupcheck::MicAccess access);
+    void reportMicrophoneProblem(setupcheck::MicAccess access, bool asked);
+    void microphoneLost(setupcheck::MicAccess now);
     void announcePillSurface();
     void onHotkeyProblemChanged();
     void setFlagHotkey(bool on);
@@ -289,6 +370,19 @@ private:
     bool m_captureSystemAudio = true;
     bool m_quitWhenIdle = false;
     QString m_notice;
+    NoticeAction m_noticeAction = NoticeAction::None;
+    setupcheck::MicAccess m_micAccess = setupcheck::MicAccess::Allowed; // what Windows said at the last read
+    bool m_micRead = false;        // m_micAccess is from a real read
+    QString m_micShownState;       // microphoneState() as of the last microphoneWarningChanged
+    bool m_pendingStart = false;   // Record asked Windows for the microphone: the recording starts on a yes
+    bool m_recordedMic = false;    // the recording that runs (or ran last) was asked to record the microphone
+    int m_micLostAt = -1;          // second of the recording at which the microphone stopped; -1 = it did not
+    setupcheck::MicAccess m_micLostTo = setupcheck::MicAccess::Allowed;
+    QTimer m_micPoll;              // while recording: reads Windows' answer now and then, under its own notifications
+    NoticeAction m_resultAction = NoticeAction::None;
+    QTimer m_panelSaveTimer;
+    bool m_panelPlaced = false; // placePanel() has put the (ordinary-window) panel somewhere: its position means something
+    QRect m_panelFrame;         // where the panel is (title bar and borders included); the window's own geometry lags a move
     QString m_resultNotice; // what the recorder said about a recording it kept ("The phone was disconnected. ...")
     QString m_lastRecording;
     QString m_lastSession;

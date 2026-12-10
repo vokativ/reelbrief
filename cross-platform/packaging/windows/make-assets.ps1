@@ -6,8 +6,9 @@
     Writes into packaging\windows\Assets (the PNGs are committed; run this only when the icon changes):
       Square44x44Logo / Square150x150Logo / Wide310x150Logo / StoreLogo   .scale-100 / 125 / 150 / 200 / 400
       Square44x44Logo.targetsize-16 / 24 / 32 / 48 / 256   and   ..._altform-unplated
-    plus the unscaled base names the manifest refers to (Square44x44Logo.png etc.). build-msix.ps1 runs makepri
-    so Windows picks the right file for the display scale.
+    plus the unscaled base names the manifest refers to (Square44x44Logo.png etc.). Any file of 204800 bytes or more is
+    left out (the Store rejects it; in practice the scale-400 variants of the 150x150 and wide tiles). build-msix.ps1 runs
+    makepri so Windows picks the right file for the display scale.
 
     The look is the existing one: the app icon on a transparent background, centred, with the same margin
     (80% of the tile's short side; the wide tile uses 64% of its height). Taskbar icons ("unplated") fill the tile.
@@ -59,6 +60,8 @@ for ($y = 0; $y -lt $src.Height; $y++) {
 if ($x1 -lt 0) { throw "Source icon is fully transparent: $SourceIcon" }
 $crop = New-Object System.Drawing.Rectangle $x0, $y0, ($x1 - $x0 + 1), ($y1 - $y0 + 1)
 
+$MaxBytes = 204800
+
 function New-Tile {
     param([string]$Name, [int]$Width, [int]$Height, [double]$Fill)
     $bmp = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -82,7 +85,15 @@ function New-Tile {
     $path = Join-Path $OutDir $Name
     $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    Write-Host ("  {0,-48} {1}x{2}" -f $Name, $Width, $Height)
+    # The Store (WACK "App resources") rejects any image of 204800 bytes or more. The big scale-400 tiles of this
+    # artwork do not compress below that; Windows then scales the scale-200 file up for them.
+    $bytes = (Get-Item -LiteralPath $path).Length
+    if ($bytes -ge $MaxBytes) {
+        Remove-Item -LiteralPath $path
+        Write-Host ("  {0,-48} {1}x{2}  skipped: {3} bytes is over the {4}-byte Store limit" -f $Name, $Width, $Height, $bytes, $MaxBytes)
+        return
+    }
+    Write-Host ("  {0,-48} {1}x{2}  {3} bytes" -f $Name, $Width, $Height, $bytes)
 }
 
 $scales = @(100, 125, 150, 200, 400)

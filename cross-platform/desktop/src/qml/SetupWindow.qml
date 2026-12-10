@@ -16,7 +16,10 @@ Window {
     readonly property bool scrollable: flick.contentHeight > flick.height + 1
     // Everything the first recording needs is in place.
     readonly property bool allReady: !SetupCheck.checking && SetupCheck.error === "" && SetupCheck.ready
-                                     && SetupCheck.microphonePresent
+                                     && SetupCheck.microphonePresent && SetupCheck.microphoneAccess === 0
+    // Windows has not been asked yet whether ReelBrief may use the microphone (and nobody is answering right now). A
+    // missing microphone is reported before that, so this one implies there is one.
+    readonly property bool microphoneToAllow: SetupCheck.microphoneAccess === 4 && !SetupCheck.microphoneAsking
 
     // As tall as the content (or the screen allows); height, minimum and maximum all follow this one value, so none
     // of them depends on another.
@@ -31,6 +34,9 @@ Window {
     color: Theme.base
     flags: Qt.Dialog
     title: qsTr("Welcome to ReelBrief")
+
+    // The user may have flipped the switch in Windows Settings and come back.
+    onActiveChanged: if (active) SetupCheck.refreshMicrophone()
 
     onVisibleChanged: {
         if (visible) {
@@ -182,24 +188,69 @@ Window {
                 SettingsRow.CheckLine {
                     objectName: "microphoneLine"
                     width: parent.width
-                    ok: SetupCheck.microphonePresent
+                    ok: SetupCheck.microphonePresent && SetupCheck.microphoneAccess === 0
                     title: qsTr("Microphone")
-                    detail: SetupCheck.microphonePresent ? SetupCheck.microphoneName : qsTr("None found")
+                    detail: SetupCheck.microphoneAsking ? qsTr("Waiting for Windows\u2026")
+                            : SetupCheck.microphoneBlocked ? qsTr("Access is off")
+                            : SetupCheck.microphoneAccess === 4 ? qsTr("Needs your permission")
+                            : !SetupCheck.microphonePresent ? qsTr("None found")
+                            : SetupCheck.microphoneName
                     SettingsRow.ActionButton {
-                        visible: SetupCheck.microphoneSettingsAvailable
+                        objectName: "allowMicrophone"
+                        primary: true
+                        visible: win.microphoneToAllow
                         width: visible ? implicitWidth : 0
-                        text: qsTr("Open Windows microphone settings")
+                        text: qsTr("Allow microphone")
+                        onClicked: SetupCheck.requestMicrophone()
+                    }
+                    SettingsRow.ActionButton {
+                        objectName: "cancelMicrophoneRequest"
+                        visible: SetupCheck.microphoneAsking
+                        width: visible ? implicitWidth : 0
+                        text: qsTr("Cancel")
+                        onClicked: App.cancelMicrophoneRequest()
+                    }
+                    SettingsRow.ActionButton {
+                        objectName: "openMicrophoneSettings"
+                        visible: SetupCheck.microphoneBlocked && SetupCheck.microphoneSettingsAvailable
+                        width: visible ? implicitWidth : 0
+                        text: qsTr("Open Settings")
                         onClicked: SetupCheck.openMicrophoneSettings()
                     }
                 }
+                // Windows has the microphone off for this app (or for every app): a recording would fail.
+                Text {
+                    objectName: "microphoneBlocked"
+                    visible: SetupCheck.microphoneBlocked
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: SetupCheck.microphoneProblem
+                    textFormat: Text.PlainText
+                    color: Theme.flag
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
                 Text {
                     objectName: "microphoneNote"
-                    visible: !SetupCheck.microphonePresent
+                    visible: !SetupCheck.microphonePresent && !SetupCheck.microphoneBlocked && SetupCheck.microphoneAccess !== 4
                     width: parent.width
                     wrapMode: Text.WordWrap
                     text: qsTr("ReelBrief needs a microphone to hear what you say. Plug one in or turn one on and this page updates by itself. Without one you can still flag moments, but there are no spoken notes.")
                     textFormat: Text.PlainText
                     color: Theme.ink
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                }
+                // First use: Windows has not been asked yet. Allow microphone asks it now.
+                Text {
+                    objectName: "microphoneAsk"
+                    visible: win.microphoneToAllow
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Windows decides who may use the microphone, and ReelBrief has not asked yet. Allow microphone asks now; if Windows does not show its question, ReelBrief opens Settings, where you turn ReelBrief on.")
+                    textFormat: Text.PlainText
+                    color: Theme.secondary
                     font.family: Theme.bodyFamily
                     font.pixelSize: 11
                 }
@@ -451,6 +502,21 @@ Window {
                         font.pixelSize: 11
                     }
                 }
+            }
+
+            // Windows hides tray icons in the ^ overflow menu until they are dragged out; this says how.
+            Rectangle {
+                visible: win.onWindows
+                width: content.width
+                height: 1
+                color: Theme.hairline
+            }
+            SettingsRow {
+                objectName: "keepInView"
+                visible: win.onWindows
+                width: content.width
+                title: qsTr("Keep ReelBrief in view")
+                description: qsTr("ReelBrief lives in the system tray. Drag its icon from the ^ menu onto the taskbar.")
             }
 
             Rectangle {

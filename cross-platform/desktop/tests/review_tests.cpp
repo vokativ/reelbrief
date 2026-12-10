@@ -437,6 +437,198 @@ private slots:
         QVERIFY(check.items().isEmpty());
     }
 
+    // --- Microphone access (the consent store's values, read as plain strings) ----------------------------------
+
+    void microphoneAccessFromTheConsentStore()
+    {
+        using setupcheck::MicAccess;
+        using setupcheck::MicrophoneConsent;
+        const auto access = [](const QString &policy, const QString &global, const QString &app, const QString &desktop,
+                               bool device = true, bool packaged = false) {
+            return setupcheck::microphoneAccessFrom(MicrophoneConsent{policy, global, app, desktop, packaged}, device);
+        };
+        // Packaged: its own value decides. Nothing recorded yet means Windows has not been asked: never "allowed".
+        QCOMPARE(access({}, u"Allow"_s, u"Allow"_s, {}, true, true), MicAccess::Allowed);
+        QCOMPARE(access({}, u"Allow"_s, u"Deny"_s, {}, true, true), MicAccess::BlockedForApp);
+        QCOMPARE(access({}, u"Allow"_s, {}, {}, true, true), MicAccess::PromptRequired);
+        QCOMPARE(access({}, {}, {}, {}, true, true), MicAccess::PromptRequired);
+        QCOMPARE(access({}, u"Allow"_s, u"Prompt"_s, {}, true, true), MicAccess::PromptRequired);
+        // The switch for all apps wins over everything, a policy wins over the user.
+        QCOMPARE(access({}, u"Deny"_s, u"Allow"_s, {}, true, true), MicAccess::BlockedForAll);
+        QCOMPARE(access(u"Deny"_s, u"Allow"_s, u"Allow"_s, {}, true, true), MicAccess::BlockedForAll);
+        QCOMPARE(access(u"Allow"_s, u"Allow"_s, u"Allow"_s, {}, true, true), MicAccess::Allowed);
+        // Unpackaged: "Let desktop apps access your microphone" (on unless denied) covers a program Windows has not
+        // listed yet, but the program's own value is stronger.
+        QCOMPARE(access({}, u"Allow"_s, {}, {}), MicAccess::Allowed);
+        QCOMPARE(access({}, {}, {}, {}), MicAccess::Allowed);
+        QCOMPARE(access({}, u"Allow"_s, {}, u"Allow"_s), MicAccess::Allowed);
+        QCOMPARE(access({}, u"Allow"_s, {}, u"Deny"_s), MicAccess::BlockedForApp);
+        QCOMPARE(access({}, u"Allow"_s, u"Allow"_s, u"Deny"_s), MicAccess::BlockedForApp);
+        QCOMPARE(access({}, u"Allow"_s, u"Deny"_s, u"Allow"_s), MicAccess::BlockedForApp);
+        // Case and spaces do not matter.
+        QCOMPARE(access({}, u" deny "_s, {}, {}), MicAccess::BlockedForAll);
+        // No microphone: said so unless access is off (that is the thing to fix first).
+        QCOMPARE(access({}, u"Allow"_s, u"Allow"_s, {}, false), MicAccess::NoDevice);
+        QCOMPARE(access({}, u"Deny"_s, u"Allow"_s, {}, false), MicAccess::BlockedForAll);
+
+        QVERIFY(setupcheck::microphoneProblem(MicAccess::Allowed).isEmpty());
+        QVERIFY(setupcheck::microphoneProblem(MicAccess::PromptRequired).contains(u"permission"_s));
+        QVERIFY(setupcheck::microphoneProblem(MicAccess::BlockedForApp).contains(u"ReelBrief"_s));
+        QVERIFY(setupcheck::microphoneProblem(MicAccess::BlockedForAll).contains(u"all apps"_s));
+        QVERIFY(!setupcheck::microphoneProblem(MicAccess::NoDevice).isEmpty());
+    }
+
+    // --- The microphone gate against the fake Windows (REELBRIEF_FAKE_MICROPHONE) --------------------------------
+
+    void gateLadder_data()
+    {
+        using setupcheck::MicAccess;
+        QTest::addColumn<QString>("fake");
+        QTest::addColumn<int>("before");
+        QTest::addColumn<int>("after");
+        QTest::addColumn<int>("firstRequests");
+        QTest::addColumn<int>("secondRequests");
+        QTest::addColumn<int>("settingsOpened");
+        const auto row = [](const char *name, const char *fake, MicAccess before, MicAccess after, int first, int second,
+                            int settings) {
+            QTest::newRow(name) << QString::fromLatin1(fake) << int(before) << int(after) << first << second << settings;
+        };
+        row("allowed: nothing to do", "", MicAccess::Allowed, MicAccess::Allowed, 0, 0, 0);
+        row("a person says yes to the first request", "prompt:allow", MicAccess::PromptRequired, MicAccess::Allowed, 1, 0, 0);
+        row("a person says no: that is the end of it", "prompt:deny", MicAccess::PromptRequired, MicAccess::BlockedForApp, 1, 0, 0);
+        row("the first request does nothing, the second is answered", "prompt:allow2", MicAccess::PromptRequired,
+            MicAccess::Allowed, 1, 1, 0);
+        row("neither request does anything: Settings", "prompt", MicAccess::PromptRequired, MicAccess::PromptRequired, 1, 1, 1);
+        row("off for the app: Settings, no request", "user", MicAccess::BlockedForApp, MicAccess::BlockedForApp, 0, 0, 1);
+        row("off for all apps: Settings, no request", "system", MicAccess::BlockedForAll, MicAccess::BlockedForAll, 0, 0, 1);
+        row("no microphone: nothing to ask or open", "none", MicAccess::NoDevice, MicAccess::NoDevice, 0, 0, 0);
+    }
+
+    void gateLadder()
+    {
+        QFETCH(QString, fake);
+        QFETCH(int, before);
+        QFETCH(int, after);
+        QFETCH(int, firstRequests);
+        QFETCH(int, secondRequests);
+        QFETCH(int, settingsOpened);
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
+        qputenv("REELBRIEF_FAKE_MICROPHONE", fake.toLocal8Bit());
+        MicrophoneGate *gate = MicrophoneGate::instance();
+        gate->reset();
+        QSignalSpy finished(gate, &MicrophoneGate::requestFinished);
+        QCOMPARE(int(gate->check()), before);
+        gate->request();
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(int(finished.at(0).at(0).value<setupcheck::MicAccess>()), after);
+        QCOMPARE(int(gate->check()), after);
+        QVERIFY(!gate->asking());
+        QCOMPARE(gate->requestsMade(1), firstRequests);
+        QCOMPARE(gate->requestsMade(2), secondRequests);
+        QCOMPARE(gate->settingsOpened(), settingsOpened);
+        QCOMPARE(gate->watching(), settingsOpened > 0);
+        gate->reset();
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        qunsetenv("REELBRIEF_FAKE_RECORDER");
+    }
+
+    // A request nobody answers (no prompt was drawn) can be given up; while it waits, a second click asks nothing more
+    // and a late answer is ignored.
+    void gateAskingIsEscapable()
+    {
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "prompt:hang");
+        MicrophoneGate *gate = MicrophoneGate::instance();
+        gate->reset();
+        QSignalSpy finished(gate, &MicrophoneGate::requestFinished);
+        QSignalSpy askingChanged(gate, &MicrophoneGate::askingChanged);
+        gate->request();
+        QVERIFY(gate->asking());
+        gate->request(); // ignored
+        QCOMPARE(gate->requestsMade(1), 1);
+        QCOMPARE(finished.count(), 0);
+        gate->cancel();
+        QVERIFY(!gate->asking());
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(int(finished.at(0).at(0).value<setupcheck::MicAccess>()), int(setupcheck::MicAccess::PromptRequired));
+        QCOMPARE(askingChanged.count(), 2); // on, off
+        gate->request(); // asks again after giving up
+        QVERIFY(gate->asking());
+        QCOMPARE(gate->requestsMade(1), 2);
+        gate->reset();
+        QVERIFY(!gate->asking());
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        qunsetenv("REELBRIEF_FAKE_RECORDER");
+    }
+
+    // After Settings was opened the setting is watched: a change ends the watch (and is announced); so does time.
+    void gateWatchesSettingsUntilTheyChange()
+    {
+        using setupcheck::MicAccess;
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "user");
+        MicrophoneGate *gate = MicrophoneGate::instance();
+        gate->reset();
+        QSignalSpy changed(gate, &MicrophoneGate::accessChanged);
+        QCOMPARE(gate->check(), MicAccess::BlockedForApp);
+        gate->openSettingsAndWatch();
+        QVERIFY(gate->watching());
+        QCOMPARE(gate->settingsOpened(), 1);
+        qputenv("REELBRIEF_FAKE_MICROPHONE", ""); // the user turned the switch on
+        QTRY_VERIFY(changed.count() == 1);
+        QCOMPARE(changed.at(0).at(0).value<MicAccess>(), MicAccess::Allowed);
+        QCOMPARE(changed.at(0).at(1).value<MicAccess>(), MicAccess::BlockedForApp);
+        QTRY_VERIFY(!gate->watching());
+
+        // Nothing changes: the watch gives up on its own.
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "system");
+        QCOMPARE(gate->check(), MicAccess::BlockedForAll);
+        gate->openSettingsAndWatch();
+        QVERIFY(gate->watching());
+        QTRY_VERIFY_WITH_TIMEOUT(!gate->watching(), 4000);
+        gate->reset();
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        qunsetenv("REELBRIEF_FAKE_RECORDER");
+    }
+
+    // Windows tells by itself when the switch is turned (here: after 150 ms), with nobody asking.
+    void gateHearsFromWindows()
+    {
+        using setupcheck::MicAccess;
+        qputenv("REELBRIEF_FAKE_RECORDER", "1");
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "flip:150:user");
+        MicrophoneGate *gate = MicrophoneGate::instance();
+        gate->reset();
+        QSignalSpy changed(gate, &MicrophoneGate::accessChanged);
+        QCOMPARE(gate->check(), MicAccess::Allowed);
+        QTRY_COMPARE(changed.count(), 1);
+        QCOMPARE(changed.at(0).at(0).value<MicAccess>(), MicAccess::BlockedForApp);
+        QCOMPARE(gate->access(), MicAccess::BlockedForApp);
+        gate->reset();
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        qunsetenv("REELBRIEF_FAKE_RECORDER");
+    }
+
+    // `--mic-probe` prints one JSON object whatever the platform.
+    void micProbeIsOneJsonObject()
+    {
+        const QJsonDocument doc = QJsonDocument::fromJson(setupcheck::microphoneProbeJson());
+        QVERIFY(doc.isObject());
+        QVERIFY(doc.object().contains(u"supported"_s));
+#ifdef Q_OS_WIN
+        QVERIFY(doc.object().value(u"supported"_s).toBool());
+        for (const char *key : {"packaged", "appCapability", "deviceAccessInformation", "consentStore", "wasapi"})
+            QVERIFY2(doc.object().contains(QLatin1StringView(key)), key);
+#endif
+    }
+
+    void consentKeyOfAProgram()
+    {
+        QCOMPARE(setupcheck::consentKeyForExe(u"C:\\Program Files\\ReelBrief\\reelbrief-desktop.exe"_s),
+                 u"C:#Program Files#ReelBrief#reelbrief-desktop.exe"_s);
+        QCOMPARE(setupcheck::consentKeyForExe(u"C:/Users/me/app.exe"_s), u"C:#Users#me#app.exe"_s);
+    }
+
     void folderChooserPaths()
     {
         SetupCheck check(nullptr);

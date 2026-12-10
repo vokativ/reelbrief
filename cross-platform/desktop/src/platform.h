@@ -22,6 +22,9 @@ class Platform : public QObject {
     Q_PROPERTY(bool dark READ dark NOTIFY darkChanged)
     Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY reducedMotionChanged)
     Q_PROPERTY(QString bodyFamily READ bodyFamily NOTIFY bodyFamilyChanged)
+    // The panel is an ordinary window (title bar, taskbar button, stays open when it loses focus) instead of a
+    // popup: Windows. Fixed for the life of the process (forcePanelFramed() before the panel is made).
+    Q_PROPERTY(bool panelFramed READ panelFramed CONSTANT)
 public:
     // watchSettings=false: no D-Bus portal traffic (tests, screenshots).
     // No defaults on purpose: a default-constructible singleton would be instantiated by the QML engine
@@ -37,11 +40,14 @@ public:
     bool layerShell() const { return m_layerShell; }
     // "layer-shell" or "window": the surface kind the pill uses. Printed once on stderr as `pill-surface: ...`.
     QString pillSurface() const { return m_layerShell ? QStringLiteral("layer-shell") : QStringLiteral("window"); }
+    bool panelFramed() const { return m_panelFramed; }
 
     // Pin the values (screenshots, tests). Later portal/system changes no longer override them.
     void forceDark(bool dark);
     void forceReducedMotion(bool reduced);
     void forceBodyFamily(const QString &family);
+    // Tests: make the panel an ordinary window (or not) whatever the platform is. Call before the panel exists.
+    void forcePanelFramed(bool framed) { m_panelFramed = framed; }
 
     void configurePill(QWindow *window);
     void configurePanel(QWindow *window);
@@ -74,4 +80,5 @@ private:
     bool m_bodyForced = false;
     bool m_layerShell = false;
     bool m_hyprland = false;
+    bool m_panelFramed = false;
 };

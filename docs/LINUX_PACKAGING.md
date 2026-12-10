@@ -71,5 +71,5 @@ Each job is billed rounded up to a whole minute.
 
 ### For 1.0.1
 
-- Make the Arch app's About dialog and `--version` report the release version. The first Arch package is `1.0.0`, but the app reports `0.1.0`.
+- The Arch app's About dialog and `--version` now report the release version (`1.1.0`, from `desktop/CMakeLists.txt`).
 - Make prebuilt Arch packages resilient to Qt updates. The compiled QML currently uses private Qt symbols; verify that a package built against one Qt 6 minor still launches after upgrading to the next.

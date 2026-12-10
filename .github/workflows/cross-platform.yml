@@ -141,7 +141,7 @@ jobs:
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool" | sha256sum -c -
           chmod +x /tmp/appimagetool
           VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "${VERSION}" == "${GITHUB_REF_NAME}" ]]; then VERSION="0.1.0"; fi
+          if [[ "${VERSION}" == "${GITHUB_REF_NAME}" ]]; then VERSION="1.1.0"; fi
           APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=/tmp/appimagetool VERSION="${VERSION}" \
             bash packaging/linux/build-appimage.sh
 
@@ -211,26 +211,14 @@ jobs:
         working-directory: cross-platform
         run: .\packaging\windows\fetch-tools.ps1 -OutDir target\bundled-tools -CacheDir "$env:RUNNER_TEMP\reelbrief-tools-cache"
 
-      # Repository variables (Settings > Secrets and variables > Actions > Variables) carry the Partner Center identity.
-      # With MSIX_PUBLISHER set this is a Store build and a placeholder identity fails it; without it the package
-      # keeps the manifest's placeholder identity and is only good for checking that packaging works.
+      # A Store upload: AppxManifest.xml holds the identity Partner Center reserved for ReelBrief, and the Store signs it.
       - name: Build Windows release binary and MSIX package
         shell: pwsh
         working-directory: cross-platform
-        env:
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
-          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $ver = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "$($Matches[1]).0" } else { "0.1.0.0" }
-          $msix = @{ DesktopStage = "desktop\stage"; ToolsDir = "target\bundled-tools"; Version = $ver; Arch = "x64"; OutputDir = "dist" }
-          if ($env:MSIX_PUBLISHER) {
-            $msix.Store = $true
-            $msix.Publisher = $env:MSIX_PUBLISHER
-            if ($env:MSIX_IDENTITY_NAME) { $msix.IdentityName = $env:MSIX_IDENTITY_NAME }
-            if ($env:MSIX_PUBLISHER_DISPLAY_NAME) { $msix.PublisherDisplayName = $env:MSIX_PUBLISHER_DISPLAY_NAME }
-          }
+          $ver = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "$($Matches[1]).0" } else { "1.1.0.0" }
+          $msix = @{ DesktopStage = "desktop\stage"; ToolsDir = "target\bundled-tools"; Version = $ver; Arch = "x64"; OutputDir = "dist"; Store = $true }
           .\packaging\windows\build-msix.ps1 @msix
           Copy-Item target\release\reelbrief-cli.exe dist\reelbrief-cli-x64.exe
 

@@ -10,16 +10,15 @@
         cross-platform\packaging\windows\fetch-tools.ps1                 -> cross-platform\target\bundled-tools
         cross-platform\desktop\tools\stage-windows.ps1 -BuildDir build -OutDir stage
 
-    Store upload:   -Store plus the three values Partner Center shows under Product management > Product identity
-                    (-IdentityName, -Publisher, -PublisherDisplayName). Unsigned: the Store signs the package.
+    Store upload:   -Store. AppxManifest.xml holds the identity Partner Center reserved for ReelBrief (Product management >
+                    Product identity); -IdentityName, -Publisher, -PublisherDisplayName override it. Unsigned: the Store signs the package.
     Local sideload: make-dev-cert.ps1 once, then -SignPfx <dev.pfx>. Publisher defaults to the certificate's subject
                     ("CN=ReelBrief Dev" for make-dev-cert.ps1); it must equal the manifest's Publisher exactly or
                     Windows refuses to install. -Install then installs it for you.
 
 .EXAMPLE
     # Store build
-    .\build-msix.ps1 -DesktopStage ..\desktop\stage -ToolsDir ..\target\bundled-tools -Version 1.0.0.0 -Store `
-        -IdentityName "12345Vokativ.ReelBrief" -Publisher "CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX" -PublisherDisplayName "Vokativ"
+    .\build-msix.ps1 -DesktopStage ..\desktop\stage -ToolsDir ..\target\bundled-tools -Version 1.0.0.0 -Store
 
 .EXAMPLE
     # Local test install
@@ -34,13 +33,18 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ToolsDir,
     [ValidatePattern('^\d+\.\d+\.\d+\.\d+$')]
-    [string]$Version = "0.1.0.0",
+    [string]$Version = "1.1.0.0",
     # Package/Identity/Publisher: the Partner Center value for the Store, or the signing certificate's subject.
     [string]$Publisher = "",
     # Package/Properties/PublisherDisplayName from Partner Center.
     [string]$PublisherDisplayName = "",
     # Package/Identity/Name from Partner Center.
     [string]$IdentityName = "",
+    # Local testing only: appended to the identity name (ReelBrief becomes NemanjaG.ReelBrief<suffix>), so the package
+    # gets a family name of its own, Windows holds no microphone decision for it yet, and it installs beside the real
+    # one without replacing it. Letters and digits only. Refused with -Store.
+    [ValidatePattern('^[A-Za-z0-9]{0,16}$')]
+    [string]$IdentitySuffix = "",
     # Store upload: the identity must be the real Partner Center one, never a placeholder or the dev certificate.
     [switch]$Store,
     # Sign with this .pfx (local sideload testing; leave unsigned for the Store).
@@ -87,12 +91,8 @@ if ($SignPfx) {
         throw "-Publisher '$Publisher' differs from the certificate subject '$certSubject'; Windows would refuse to install the package"
     }
 }
-if ($Store) {
-    if ($Publisher -match 'REPLACE_WITH' -or [string]::IsNullOrWhiteSpace($Publisher)) {
-        throw "-Store needs the real Partner Center identity: pass -Publisher `"CN=...`" (Product management > Product identity)"
-    }
-    if ($Publisher -eq $DevPublisher) { throw "-Store cannot use the development publisher $DevPublisher" }
-}
+if ($Store -and $SignPfx) { throw "-Store builds are unsigned (the Store signs them): drop -SignPfx" }
+if ($Store -and $IdentitySuffix) { throw "-IdentitySuffix is for throwaway test packages: a Store build keeps the identity Partner Center reserved" }
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $WorkspaceDir = Resolve-Path (Join-Path $ScriptDir "..\..")
@@ -164,6 +164,10 @@ Copy-Item -Path (Join-Path $ScriptDir "Assets\*.png") -Destination $AssetsDir -F
 foreach ($base in "StoreLogo.png", "Square44x44Logo.png", "Square150x150Logo.png", "Wide310x150Logo.png") {
     if (-not (Test-Path (Join-Path $AssetsDir $base))) { throw "Assets\$base is missing; run packaging\windows\make-assets.ps1" }
 }
+# The Store rejects any image of 204800 bytes or more (WACK "App resources"); make-assets.ps1 leaves such scales out.
+foreach ($png in Get-ChildItem -Path $AssetsDir -File) {
+    if ($png.Length -ge 204800) { throw "Assets\$($png.Name) is $($png.Length) bytes; the Store limit is under 204800. Re-run packaging\windows\make-assets.ps1 (it skips oversized scales) or shrink the file" }
+}
 
 # Stamp the identity into the staged AppxManifest.xml through the XML tree, so only the Identity attributes change.
 $ManifestSrc = Join-Path $ScriptDir "AppxManifest.xml"
@@ -178,15 +182,18 @@ $displayName = $ManifestDoc.SelectSingleNode("/m:Package/m:Properties/m:Publishe
 $identity.SetAttribute("Version", $Version)
 $identity.SetAttribute("ProcessorArchitecture", $Arch)
 if (-not [string]::IsNullOrWhiteSpace($IdentityName)) { $identity.SetAttribute("Name", $IdentityName) }
+if ($IdentitySuffix) {
+    $identity.SetAttribute("Name", $identity.GetAttribute("Name") + $IdentitySuffix)
+    # The `reelbrief-cli` console alias belongs to the real install: a test package must not take it over (or take it away when removed).
+    foreach ($node in @($ManifestDoc.SelectNodes("//*[local-name()='Application']/*[local-name()='Extensions']"))) { [void]$node.ParentNode.RemoveChild($node) }
+}
 if (-not [string]::IsNullOrWhiteSpace($Publisher)) { $identity.SetAttribute("Publisher", $Publisher) }
 if (-not [string]::IsNullOrWhiteSpace($PublisherDisplayName)) { $displayName.InnerText = $PublisherDisplayName }
 if ($Store) {
     foreach ($value in $identity.GetAttribute("Name"), $identity.GetAttribute("Publisher"), $displayName.InnerText) {
-        if ($value -match 'REPLACE_WITH') { throw "-Store: the manifest still holds a placeholder ('$value'); pass -IdentityName, -Publisher and -PublisherDisplayName from Partner Center" }
+        if ($value -match 'REPLACE_WITH' -or [string]::IsNullOrWhiteSpace($value)) { throw "-Store: the package identity is incomplete ('$value'); use the values Partner Center shows under Product management > Product identity" }
     }
-    if ([string]::IsNullOrWhiteSpace($IdentityName)) {
-        Write-Warning "-IdentityName not given: using '$($identity.GetAttribute('Name'))' from AppxManifest.xml. Partner Center rejects a Package/Identity/Name that is not the one it reserved for your app."
-    }
+    if ($identity.GetAttribute("Publisher") -eq $DevPublisher) { throw "-Store cannot use the development publisher $DevPublisher" }
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $writer = New-Object System.IO.StreamWriter($ManifestDst, $false, $utf8)
@@ -214,7 +221,7 @@ $priDoc.Save($PriConfig)
 & $MakePri new /pr $PriDir /cf $PriConfig /mn (Join-Path $PriDir "AppxManifest.xml") /of (Join-Path $StageDir "resources.pri") /o | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "makepri new failed with exit code $LASTEXITCODE" }
 
-$MsixFile = Join-Path $OutPath "ReelBrief-$Version-$Arch.msix"
+$MsixFile = Join-Path $OutPath "ReelBrief$IdentitySuffix-$Version-$Arch.msix"
 Write-Host "==> Packing MSIX via $MakeAppx..."
 & $MakeAppx pack /d $StageDir /p $MsixFile /o
 if ($LASTEXITCODE -ne 0) { throw "makeappx.exe failed with exit code $LASTEXITCODE" }

@@ -23,7 +23,10 @@
 #endif
 #include <windows.h>
 
+#include <appmodel.h>
+
 #include <cstdio>
+#include <string>
 #else
 #include <csignal>
 #include <sys/types.h>
@@ -77,7 +80,8 @@ QString wingetScrcpy()
 // way to signal another process directly, so this process joins the child's console for a moment (scrcpy is
 // started with its own, hidden console and process group for this reason). It leaves that console again and goes
 // back to the one it had (main.cpp attaches the terminal that started the app, so printed command replies keep
-// working); our own Ctrl handler is switched off meanwhile so the event cannot end this app.
+// working). Only Ctrl+Break, only to scrcpy's process group: a Ctrl+C to "everything on the console" would reach
+// this process too (it is attached to that console for the moment) and, arriving after it detached again, end the app.
 void interruptConsoleProcess(DWORD pid)
 {
     DWORD scratch[1];
@@ -91,13 +95,8 @@ void interruptConsoleProcess(DWORD pid)
 
     FreeConsole();
     if (AttachConsole(pid)) {
-        SetConsoleCtrlHandler(nullptr, TRUE);
-        // scrcpy 3.3.2 and later finishes on Ctrl+Break. Ctrl+C to everything on this console (which is only scrcpy
-        // and, ignoring it, us) covers older builds that do not ignore it despite the new process group.
         GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
-        GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
         FreeConsole();
-        SetConsoleCtrlHandler(nullptr, FALSE);
     }
     if (hadConsole && AttachConsole(ATTACH_PARENT_PROCESS)) {
         // Handles to the old console are dead; open the new one for the streams that were pointing at it.
@@ -176,6 +175,32 @@ QString findAdb()
     return tools::find(u"adb"_s);
 }
 
+QString packagedDataDir(const QString &dataDir, const QString &localAppData, const QString &packageFamily)
+{
+    const QString local = QDir::cleanPath(localAppData);
+    const QString dir = QDir::cleanPath(dataDir);
+    if (packageFamily.isEmpty() || local.isEmpty() || !dir.startsWith(local + u'/', Qt::CaseInsensitive))
+        return dataDir;
+    return local + u"/Packages/"_s + packageFamily + u"/LocalCache/Local/"_s + dir.mid(local.size() + 1);
+}
+
+QString androidRecordingsDir()
+{
+    QString base = dataDir();
+#ifdef Q_OS_WIN
+    // The package family name exists only when the app runs from an MSIX package.
+    UINT32 length = 0;
+    if (GetCurrentPackageFamilyName(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER && length > 1) {
+        std::wstring family(length, L'\0');
+        if (GetCurrentPackageFamilyName(&length, family.data()) == ERROR_SUCCESS) {
+            base = packagedDataDir(base, QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
+                                   QString::fromWCharArray(family.c_str()));
+        }
+    }
+#endif
+    return base + u"/recordings"_s;
+}
+
 QString androidToolsMissingReason()
 {
 #ifdef Q_OS_WIN
@@ -209,6 +234,9 @@ QString plainScrcpyError(const QByteArray &scrcpyOutput)
 {
     const QString text = QString::fromLocal8Bit(scrcpyOutput);
     const QString lower = text.toLower();
+    // scrcpy could not create the .mkv (it then also complains about the video stream it never got to save).
+    if (lower.contains(u"failed to open output file"))
+        return u"Recording couldn't save a file on this computer."_s;
     if (lower.contains(u"unauthorized"))
         return u"Allow USB debugging on the phone, then try again."_s;
     if (lower.contains(u"offline"))
@@ -224,12 +252,13 @@ QString plainScrcpyError(const QByteArray &scrcpyOutput)
 #endif
     }
 
-    // Else what scrcpy itself complained about: its last ERROR line, or the last line at all.
+    // Else what scrcpy itself complained about: its first ERROR line (what comes after it is mostly the fallout:
+    // "Recorder error", "Demuxer 'video': stream disabled due to connection error"), or the last line at all.
     const QStringList lines = text.split(u'\n', Qt::SkipEmptyParts);
     QString line;
-    for (auto it = lines.crbegin(); it != lines.crend(); ++it) {
-        if (it->trimmed().startsWith(u"ERROR")) {
-            line = it->trimmed();
+    for (const QString &candidate : lines) {
+        if (candidate.trimmed().startsWith(u"ERROR")) {
+            line = candidate.trimmed();
             break;
         }
     }
@@ -471,7 +500,7 @@ void AndroidRecorder::start(const RecordingOptions &options)
     const QString scrcpy = findScrcpy();
 
     releaseStem(); // the caller forgot the last recording: its name is free now
-    const QString dir = dataDir() + u"/recordings"_s;
+    const QString dir = androidRecordingsDir();
     QDir().mkpath(dir);
     const QString stem = recorder::reserveRecordingStem(
         dir, u"reelbrief-phone-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s));
@@ -594,6 +623,8 @@ void AndroidRecorder::onScrcpyFinished()
     m_poll.stop();
     switch (m_state) {
     case State::Starting:
+        // What scrcpy printed is the only trace of why: keep it for whoever looks at the app's log.
+        qWarning().noquote() << "scrcpy:" << QString::fromLocal8Bit(m_scrcpyOut).trimmed();
         fail(plainScrcpyError(m_scrcpyOut));
         break;
     case State::Recording:

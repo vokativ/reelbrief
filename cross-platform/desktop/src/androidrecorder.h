@@ -41,6 +41,17 @@ QString findAdb();
 // "Phone recording needs adb and scrcpy on this computer. ..." with the install hint of this platform.
 QString androidToolsMissingReason();
 
+// Where phone recordings are written. scrcpy is a program of its own, and when the app is installed as an MSIX
+// package the programs it starts do not see the app's private copy of AppData: a folder the app made in
+// "%LOCALAPPDATA%\ReelBrief" exists for scrcpy nowhere, so it could not create its file there ("Failed to open
+// output file"). In a package the folder is therefore the one that private copy really lives in
+// (%LOCALAPPDATA%\Packages\<package family>\LocalCache\Local\...), which every program sees. Elsewhere it is
+// <data>/recordings.
+QString androidRecordingsDir();
+// The pure part: `dataDir` (under `localAppData`) as seen from outside the package `packageFamily`; unchanged when
+// the package family is empty (not packaged) or `dataDir` is not under `localAppData`. Forward slashes.
+QString packagedDataDir(const QString &dataDir, const QString &localAppData, const QString &packageFamily);
+
 // Command lines (without the program name).
 //   scrcpy: this phone, no window, no phone sound (the Mac app records none either), straight into a .mkv (which
 //           survives an unclean stop; the .mp4 is made afterwards)
@@ -115,6 +126,8 @@ public:
     // The phone to record. Ignored while a recording is running.
     void setDevice(const AndroidDevice &device);
     const AndroidDevice &device() const { return m_device; }
+    // What scrcpy printed (its last 8 KB, both streams): for diagnosing a recording that did not start or end well.
+    QByteArray scrcpyOutput() const { return m_scrcpyOut; }
 
     QString unavailableReason() const override;
     void start(const RecordingOptions &options) override;

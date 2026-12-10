@@ -1015,16 +1015,63 @@ fn common_search_dirs() -> Vec<PathBuf> {
                     .join("Links"),
             );
             dirs.push(
-                PathBuf::from(local_app_data)
+                PathBuf::from(&local_app_data)
                     .join("Android")
                     .join("Sdk")
                     .join("platform-tools"),
             );
+            dirs.extend(winget_scrcpy_dirs(
+                &PathBuf::from(&local_app_data)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Packages"),
+            ));
         }
         dirs.push(PathBuf::from("C:\\Program Files\\ffmpeg\\bin"));
     }
 
     dirs
+}
+
+/// The folders winget unpacks scrcpy into (it makes no `Links` shim for it), newest version first:
+/// `<packages_dir>\Genymobile.scrcpy_*\scrcpy-win*-v<version>`. scrcpy's own `adb` sits in the same folder.
+#[cfg(any(target_os = "windows", test))]
+fn winget_scrcpy_dirs(packages_dir: &Path) -> Vec<PathBuf> {
+    fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
+            .collect()
+    }
+    /// Numeric parts of the version after the last `-v` of a folder name (`scrcpy-win64-v10.0` -> [10, 0]).
+    fn version(name: &str) -> Vec<u64> {
+        name.rsplit_once("-v")
+            .map(|(_, version)| {
+                version
+                    .split('.')
+                    .map(|part| part.parse().unwrap_or(0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    let mut found: Vec<(Vec<u64>, String, PathBuf)> = Vec::new();
+    for (package_name, package) in subdirs(packages_dir) {
+        if !package_name.to_ascii_lowercase().starts_with("genymobile.scrcpy_") {
+            continue;
+        }
+        for (name, path) in subdirs(&package) {
+            if name.to_ascii_lowercase().starts_with("scrcpy-win") {
+                found.push((version(&name), name, path));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    found.into_iter().map(|(_, _, path)| path).collect()
 }
 
 #[cfg(test)]
@@ -1488,6 +1535,38 @@ mod tests {
             search_dirs(None, Some(&path_var))[0],
             PathBuf::from("first")
         );
+    }
+
+    #[test]
+    fn winget_scrcpy_folders_come_newest_version_first_compared_numerically() {
+        let root = std::env::temp_dir().join(format!("reelbrief-winget-pkgs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let package = root.join("Genymobile.scrcpy_Microsoft.Winget.Source_8wekyb3d8bbwe");
+        for version in ["3.3.2", "5.0.1", "10.0"] {
+            std::fs::create_dir_all(package.join(format!("scrcpy-win64-v{version}"))).unwrap();
+        }
+        // Other packages, stray files and other folders are ignored
+        std::fs::create_dir_all(root.join("Other.Package_x").join("scrcpy-win64-v99.0")).unwrap();
+        std::fs::create_dir_all(package.join("docs")).unwrap();
+        std::fs::write(package.join("scrcpy-win64-v77.0"), "x").unwrap();
+
+        let dirs = winget_scrcpy_dirs(&root);
+        assert_eq!(
+            dirs,
+            [
+                package.join("scrcpy-win64-v10.0"),
+                package.join("scrcpy-win64-v5.0.1"),
+                package.join("scrcpy-win64-v3.3.2"),
+            ]
+        );
+
+        let scrcpy = executable(&package.join("scrcpy-win64-v5.0.1"), "scrcpy");
+        let adb = executable(&package.join("scrcpy-win64-v5.0.1"), "adb");
+        assert_eq!(find_tool_in("scrcpy", &["scrcpy"], &dirs), Some(scrcpy));
+        assert_eq!(find_tool_in("adb", &["adb"], &dirs), Some(adb));
+
+        assert!(winget_scrcpy_dirs(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

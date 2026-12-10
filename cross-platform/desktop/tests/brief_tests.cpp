@@ -21,6 +21,29 @@
 #include <unistd.h>
 #endif
 
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+// A real hard link (QFile::link makes a shortcut on Windows).
+bool makeHardLink(const QString &existing, const QString &link)
+{
+#ifdef Q_OS_WIN
+    return ::CreateHardLinkW(QDir::toNativeSeparators(link).toStdWString().c_str(),
+                             QDir::toNativeSeparators(existing).toStdWString().c_str(), nullptr) != 0;
+#else
+    return ::link(QFile::encodeName(existing).constData(), QFile::encodeName(link).constData()) == 0;
+#endif
+}
+} // namespace
+
 using namespace Qt::StringLiterals;
 
 class BriefTests : public QObject {
@@ -516,12 +539,12 @@ private slots:
                  QVERIFY(QFile::link(run.root.filePath(u"elsewhere/kept.mp4"_s), run.session + u"/link.mp4"_s));
                  o.insert(u"video"_s, run.session + u"/link.mp4"_s);
              }},
+#endif
             {"the kept video is a hard link to the recording",
              [](Run &run, QJsonObject &o) {
-                 QVERIFY(::link(QFile::encodeName(run.source).constData(), QFile::encodeName(run.session + u"/hard.mp4"_s).constData()) == 0);
+                 QVERIFY(makeHardLink(run.source, run.session + u"/hard.mp4"_s));
                  o.insert(u"video"_s, run.session + u"/hard.mp4"_s);
              }},
-#endif
         };
         for (const Case &c : cases) {
             Run run;
@@ -536,6 +559,67 @@ private slots:
             // Without Brief + Video nobody asks for a kept video.
             QVERIFY2(run.verdict(false).complete, c.name);
         }
+    }
+
+    void sameFileMeansTheSameFileNotTheSameText()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString file = root.filePath(u"a/rec.mp4"_s);
+        write(file, "bytes");
+        QVERIFY(brief::sameFile(file, file));
+        // Another spelling: a detour through a sibling folder, and a relative path.
+        QVERIFY(QDir().mkpath(root.filePath(u"b"_s)));
+        QVERIFY(brief::sameFile(file, root.filePath(u"b/../a/rec.mp4"_s)));
+        QVERIFY(brief::sameFile(file, QDir::toNativeSeparators(file)));
+        const QString here = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(root.path()));
+        const bool relative = brief::sameFile(u"a/rec.mp4"_s, file);
+        QDir::setCurrent(here);
+        QVERIFY(relative);
+#ifdef Q_OS_WIN
+        QVERIFY(brief::sameFile(file, file.toUpper()));
+        QVERIFY(brief::sameFile(file, QString(file).replace(u'/', u'\\')));
+#endif
+        // A hard link is the file; an identical copy is not.
+        const QString hard = root.filePath(u"b/hard.mp4"_s);
+        QVERIFY(makeHardLink(file, hard));
+        QVERIFY(brief::sameFile(file, hard));
+        const QString copy = root.filePath(u"b/copy.mp4"_s);
+        QVERIFY(QFile::copy(file, copy));
+        QVERIFY(!brief::sameFile(file, copy));
+        // A folder is a folder; something that is not there is no file at all.
+        QVERIFY(brief::sameFile(root.filePath(u"a"_s), root.filePath(u"b/../a"_s)));
+        QVERIFY(!brief::sameFile(root.filePath(u"a"_s), root.filePath(u"b"_s)));
+        QVERIFY(!brief::sameFile(file, root.filePath(u"a/none.mp4"_s)));
+        QVERIFY(!brief::sameFile(root.filePath(u"a/none.mp4"_s), root.filePath(u"a/none.mp4"_s)));
+        QVERIFY(!brief::sameFile(QString(), QString()));
+    }
+
+    // The packaged app names its recording by a virtualized path, the CLI by the real one: another spelling of the
+    // same file is the recording, another file is not.
+    void aReceiptNamingTheRecordingByAnotherSpellingIsAccepted()
+    {
+        Run run;
+        QVERIFY(run.root.isValid());
+        run.make();
+        QJsonObject object = run.object();
+        object.insert(u"input"_s, run.root.filePath(u"tmp/../tmp/./rec.mp4"_s));
+        run.writeReceipt(object);
+        const brief::Verdict spelled = run.verdict(true);
+        QVERIFY2(spelled.complete, qPrintable(spelled.why));
+
+        // The same bytes under another name are another file.
+        write(run.root.filePath(u"tmp/copy.mp4"_s), run.bytes);
+        object.insert(u"input"_s, run.root.filePath(u"tmp/copy.mp4"_s));
+        run.writeReceipt(object);
+        QVERIFY(!run.verdict(false).notes);
+
+        // A hard link is the recording itself: the same file under a second name.
+        QVERIFY(makeHardLink(run.source, run.root.filePath(u"tmp/hard.mp4"_s)));
+        object.insert(u"input"_s, run.root.filePath(u"tmp/hard.mp4"_s));
+        run.writeReceipt(object);
+        QVERIFY(run.verdict(false).complete);
     }
 
     // A phone's microphone file goes to the CLI with --audio: the kept video is then the combined .mov, a new file whose

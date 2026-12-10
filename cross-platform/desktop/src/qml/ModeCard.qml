@@ -1,8 +1,9 @@
 import QtQuick
 import ReelBrief
 
-// One recording mode as a card that shows what you get (notes, pictures, video) instead of
-// describing it. Monochrome: the selected card has a strong outline, a tinted fill and a bold title.
+// One recording mode as a card that shows what you get (notes, pictures, video) instead of describing it,
+// like the Mac's ModePicker: the selected card has a light accent fill, an accent outline and an accent title;
+// the others are a faint grey. Locked (while recording) it is all grey, like the Mac's saturation(0).
 Rectangle {
     id: card
 
@@ -16,11 +17,13 @@ Rectangle {
 
     implicitHeight: 46
     radius: 9
+    // The colour of the selected card while it is not locked.
+    readonly property color tint: locked ? Theme.ink : Theme.accent
     // What the card looks like with its tint laid over the panel: icon details are cut out with it.
-    readonly property color surface: Qt.tint(Theme.base, selected ? Qt.alpha(Theme.ink, 0.09) : Theme.faint)
+    readonly property color surface: Qt.tint(Theme.base, selected ? Qt.alpha(card.tint, locked ? 0.09 : 0.14) : Theme.faint)
     color: surface
     border.width: selected ? 2 : 1
-    border.color: selected ? Theme.ink : Qt.alpha(Theme.ink, 0.12)
+    border.color: selected ? card.tint : Qt.alpha(Theme.ink, 0.12)
     // Locked: the chosen mode stays readable, the others fade so they do not look clickable.
     opacity: locked ? (selected ? 0.75 : 0.35) : 1
 
@@ -46,13 +49,18 @@ Rectangle {
     Column {
         anchors.centerIn: parent
         spacing: 5
-        LabelText {
+        Text {
             anchors.horizontalCenter: parent.horizontalCenter
+            width: card.width - 12
+            horizontalAlignment: Text.AlignHCenter
             text: card.title
-            color: Theme.ink
-            font.pixelSize: 10
-            font.weight: card.selected ? Font.ExtraBold : Font.DemiBold
-            font.letterSpacing: 0.4
+            textFormat: Text.PlainText
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 9
+            color: card.selected ? card.tint : Theme.ink
+            font.family: Theme.bodyFamily
+            font.pixelSize: 12
+            font.weight: Font.Bold
         }
         Row {
             anchors.horizontalCenter: parent.horizontalCenter

@@ -5,6 +5,7 @@
 #include "fake_cli.h"
 #include "fonts.h"
 #include "platform.h"
+#include "recorder.h"
 #include "prefs.h"
 
 #include <QClipboard>
@@ -141,6 +142,7 @@ private slots:
         prefs->setSaveSubtitles(true);
         prefs->setSpeechLanguage({});
         prefs->setSensitivity(u"medium"_s);
+        MicrophoneGate::instance()->reset(); // no request, watch or count of an earlier test
         m_platform = std::make_unique<Platform>(false);
         m_platform->forceReducedMotion(true); // no running animation: renders are deterministic
         m_controller = std::make_unique<Controller>(m_platform.get());
@@ -158,6 +160,8 @@ private slots:
         qunsetenv("REELBRIEF_CLI");
         qunsetenv("REELBRIEF_VERIFY_HOLD");
         qunsetenv("REELBRIEF_FAKE_CLI_DIR");
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        MicrophoneGate::instance()->reset();
         m_work.reset();
         m_config.reset();
         QVERIFY2(g_warnings.isEmpty(), qPrintable(u"QML/Qt warnings:\n"_s + g_warnings.join(u'\n')));
@@ -189,11 +193,11 @@ private slots:
             const QColor c = tokens->property(name).value<QColor>();
             QVERIFY2(qAbs(c.redF() - r) < 0.005 && qAbs(c.greenF() - g) < 0.005 && qAbs(c.blueF() - b) < 0.005, name);
         };
-        rgb("rec", 1.00, 0.23, 0.19);
-        QCOMPARE(tokens->property("rec").value<QColor>().name(), u"#ff3b30"_s);
-        rgb("flag", 1.00, 0.58, 0.00);
-        rgb("ready", 0.20, 0.78, 0.35);
-        rgb("voice", 0.25, 0.55, 1.00);
+        rgb("rec", 1.000, 0.271, 0.227);
+        QCOMPARE(tokens->property("rec").value<QColor>().name(), u"#ff453a"_s);
+        rgb("flag", 1.000, 0.624, 0.039);
+        rgb("ready", 0.188, 0.820, 0.345);
+        rgb("voice", 0.039, 0.518, 1.000);
         rgb("screen", 0.62, 0.42, 1.00);
         rgb("graphite", 0.11, 0.11, 0.12);
         rgb("graphiteRaised", 0.19, 0.19, 0.21);
@@ -461,6 +465,24 @@ private slots:
         QCOMPARE(missing.notice(), sentence);
         QCOMPARE(missing.handleCommand(u"status"_s), u"ok idle"_s);
         QCOMPARE(missing.handleCommand(u"last"_s), u"error: no recording yet"_s);
+    }
+
+    void aRecordingThatFailsAfterThePanelWentAwayBringsThePanelBack()
+    {
+        m_controller->showPanel();
+        QVERIFY(m_controller->panelShowing());
+        m_controller->toggle(); // started from the panel
+        QVERIFY(m_controller->recording());
+        m_controller->hidePanel(); // what Record does to a popup panel
+        QVERIFY(!m_controller->panelShowing());
+        Recorder *recorder = m_controller->findChild<Recorder *>();
+        QVERIFY(recorder);
+        const QString sentence = u"ReelBrief can't use the microphone. Turn on microphone access in Windows Settings \u2192 Privacy & security \u2192 Microphone."_s;
+        emit recorder->failed(sentence);
+        QVERIFY(!m_controller->recording());
+        QVERIFY(m_controller->panelShowing());
+        QCOMPARE(m_controller->notice(), sentence);
+        QCOMPARE(m_controller->noticeAction(), u"microphone"_s);
     }
 
     void lastRecordingIsReported()
@@ -1232,6 +1254,576 @@ private slots:
         QVERIFY(!QFileInfo::exists(result.logPath));   // a saved video does not need the log
         QVERIFY2(m_controller->notice().contains(u"kept beside it as"), qPrintable(m_controller->notice()));
         QCOMPARE(m_controller->latestKind(), u"video"_s);
+    }
+
+    // --- the microphone ------------------------------------------------------------------------------
+
+    // The panel and the tests look at Windows' answer (REELBRIEF_FAKE_MICROPHONE, see MicrophoneGate) and at what was
+    // asked of Windows: the gate counts the requests of each rung and the times Settings was opened.
+    static MicrophoneGate *gate() { return MicrophoneGate::instance(); }
+    static QQuickItem *itemOf(QQuickWindow *window, const char *name)
+    {
+        QQuickItem *item = findItem(window->contentItem(), QString::fromLatin1(name));
+        if (!item)
+            qFatal("no item named %s", name);
+        return item;
+    }
+    // A click on the item, after the layout has settled.
+    static void clickOn(QQuickWindow *window, const char *name)
+    {
+        render(window);
+        QQuickItem *item = itemOf(window, name);
+        if (!item->isVisible())
+            qFatal("%s is not visible", name);
+        QTest::mouseClick(window, Qt::LeftButton, {}, centerOf(item));
+    }
+
+    // Windows' answer decides the state the panel, the chip and Record go by.
+    void theStateFollowsWhatWindowsSays_data()
+    {
+        using setupcheck::MicAccess;
+        QTest::addColumn<QByteArray>("fake");
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<int>("access");
+        QTest::addColumn<bool>("fixable");
+        QTest::newRow("allowed") << QByteArray() << u"allowed"_s << int(MicAccess::Allowed) << false;
+        QTest::newRow("not asked yet") << QByteArray("prompt") << u"prompt"_s << int(MicAccess::PromptRequired) << false;
+        QTest::newRow("off for ReelBrief: user") << QByteArray("user") << u"denied"_s << int(MicAccess::BlockedForApp) << true;
+        QTest::newRow("off for ReelBrief: app") << QByteArray("app") << u"denied"_s << int(MicAccess::BlockedForApp) << true;
+        QTest::newRow("off for all apps: system") << QByteArray("system") << u"denied"_s << int(MicAccess::BlockedForAll) << true;
+        QTest::newRow("off for all apps: all") << QByteArray("all") << u"denied"_s << int(MicAccess::BlockedForAll) << true;
+        QTest::newRow("no microphone") << QByteArray("none") << u"nodevice"_s << int(MicAccess::NoDevice) << false;
+    }
+
+    void theStateFollowsWhatWindowsSays()
+    {
+        QFETCH(QByteArray, fake);
+        QFETCH(QString, state);
+        QFETCH(int, access);
+        QFETCH(bool, fixable);
+        qputenv("REELBRIEF_FAKE_MICROPHONE", fake);
+        m_controller->refreshMicrophone();
+        QCOMPARE(m_controller->microphoneState(), state);
+        QCOMPARE(m_controller->microphoneWarning(), setupcheck::microphoneProblem(setupcheck::MicAccess(access)));
+        QCOMPARE(m_controller->microphoneWarning().isEmpty(), state == u"allowed");
+        QCOMPARE(m_controller->microphoneWarningFixable(), fixable);
+    }
+
+    // The Microphone chip: orange when Windows does not allow the microphone, and then a click FIXES it (asks Windows, or
+    // opens Settings) instead of turning the microphone off. Only an allowed microphone is turned off by the chip.
+    void theOrangeChipFixesAndNeverTurnsTheMicrophoneOff_data()
+    {
+        QTest::addColumn<QByteArray>("fake");
+        QTest::addColumn<bool>("orange");
+        QTest::addColumn<bool>("micStaysOn");
+        QTest::addColumn<QString>("finalState");
+        QTest::addColumn<int>("firstRequests");
+        QTest::addColumn<int>("secondRequests");
+        QTest::addColumn<int>("settingsOpened");
+        const auto row = [](const char *name, const char *fake, bool orange, bool on, const char *state, int first, int second,
+                            int settings) {
+            QTest::newRow(name) << QByteArray(fake) << orange << on << QString::fromLatin1(state) << first << second << settings;
+        };
+        row("allowed: the chip turns the microphone off", "", false, false, "allowed", 0, 0, 0);
+        row("not asked: a person says yes", "prompt:allow", true, true, "allowed", 1, 0, 0);
+        row("not asked: the second request is answered", "prompt:allow2", true, true, "allowed", 1, 1, 0);
+        row("not asked: nothing can ask, so Settings", "prompt", true, true, "prompt", 1, 1, 1);
+        row("off in Settings: opens Settings", "user", true, true, "denied", 0, 0, 1);
+        row("off for all apps: opens Settings", "system", true, true, "denied", 0, 0, 1);
+        row("no microphone: only says so", "none", true, true, "nodevice", 0, 0, 0);
+    }
+
+    void theOrangeChipFixesAndNeverTurnsTheMicrophoneOff()
+    {
+        QFETCH(QByteArray, fake);
+        QFETCH(bool, orange);
+        QFETCH(bool, micStaysOn);
+        QFETCH(QString, finalState);
+        QFETCH(int, firstRequests);
+        QFETCH(int, secondRequests);
+        QFETCH(int, settingsOpened);
+        qputenv("REELBRIEF_FAKE_MICROPHONE", fake);
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel); // showing the panel reads Windows' answer
+        QCOMPARE(itemOf(panel, "micSwitch")->property("warning").toBool(), orange);
+        clickOn(panel, "micSwitch");
+        QTRY_COMPARE(m_controller->microphoneState(), finalState); // (a question in flight is "asking" until it ends)
+        QCOMPARE(m_controller->captureMic(), micStaysOn);
+        QCOMPARE(gate()->requestsMade(1), firstRequests);
+        QCOMPARE(gate()->requestsMade(2), secondRequests);
+        QCOMPARE(gate()->settingsOpened(), settingsOpened);
+        if (finalState == u"allowed" && micStaysOn)
+            QCOMPARE(m_controller->notice(), u"Microphone is ready."_s);
+        if (finalState == u"nodevice")
+            QCOMPARE(m_controller->notice(), u"No microphone was found."_s);
+        render(panel);
+        QCOMPARE(itemOf(panel, "micSwitch")->property("warning").toBool(), micStaysOn && finalState != u"allowed");
+        QVERIFY(!m_controller->locked()); // a chip never records
+    }
+
+    // Off to on is one click: it turns the microphone on and then does what the orange chip does.
+    void aChipThatIsOffTurnsOnAndFixesInOneClick()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "user");
+        m_controller->setCaptureMic(false);
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        QVERIFY(!itemOf(panel, "micSwitch")->property("warning").toBool()); // off: nothing is checked, nothing warned
+        QVERIFY(!itemOf(panel, "micWarning")->isVisible());
+        clickOn(panel, "micSwitch");
+        QVERIFY(m_controller->captureMic());
+        QCOMPARE(gate()->settingsOpened(), 1);
+        render(panel);
+        QVERIFY(itemOf(panel, "micSwitch")->property("warning").toBool());
+        QVERIFY(itemOf(panel, "micWarning")->isVisible());
+    }
+
+    // Record in the panel with the microphone on.
+    void recordInThePanelFollowsTheMicrophone_data()
+    {
+        using setupcheck::MicAccess;
+        QTest::addColumn<QByteArray>("fake");
+        QTest::addColumn<bool>("recording");
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<int>("settingsOpened");
+        QTest::addColumn<int>("access");
+        const auto row = [](const char *name, const char *fake, bool recording, const char *state, int settings, MicAccess access) {
+            QTest::newRow(name) << QByteArray(fake) << recording << QString::fromLatin1(state) << settings << int(access);
+        };
+        row("allowed: starts", "", true, "allowed", 0, MicAccess::Allowed);
+        row("not asked: a person says yes, then it starts", "prompt:allow", true, "allowed", 0, MicAccess::Allowed);
+        row("not asked: the second request is answered, then it starts", "prompt:allow2", true, "allowed", 0, MicAccess::Allowed);
+        row("not asked: a person says no", "prompt:deny", false, "denied", 0, MicAccess::BlockedForApp);
+        row("not asked: nothing can ask, so Settings", "prompt", false, "prompt", 1, MicAccess::PromptRequired);
+        row("off in Settings", "user", false, "denied", 0, MicAccess::BlockedForApp);
+        row("off for all apps", "system", false, "denied", 0, MicAccess::BlockedForAll);
+        row("no microphone", "none", false, "nodevice", 0, MicAccess::NoDevice);
+    }
+
+    void recordInThePanelFollowsTheMicrophone()
+    {
+        QFETCH(QByteArray, fake);
+        QFETCH(bool, recording);
+        QFETCH(QString, state);
+        QFETCH(int, settingsOpened);
+        QFETCH(int, access);
+        qputenv("REELBRIEF_FAKE_MICROPHONE", fake);
+        m_controller->setMode(2);
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        clickOn(panel, "recordKey");
+        if (recording) {
+            QTRY_VERIFY(m_controller->recording());
+            QCOMPARE(m_controller->microphoneState(), state);
+            QVERIFY(m_controller->notice().isEmpty());
+            QVERIFY(m_controller->captureMic());
+            m_controller->toggle();
+            return;
+        }
+        // Not started: the panel says why and offers the way out. (The ladder, when it ran, is over once the state is
+        // no longer "asking".)
+        QTRY_COMPARE(m_controller->microphoneState(), state);
+        QTRY_COMPARE(gate()->settingsOpened(), settingsOpened);
+        QVERIFY(!m_controller->locked());
+        QVERIFY(m_controller->panelShowing());
+        QCOMPARE(m_controller->notice(), setupcheck::microphoneProblem(setupcheck::MicAccess(access)));
+        QVERIFY(m_controller->noticeInWarning());
+        QVERIFY(m_controller->noticeAction().isEmpty());
+        render(panel);
+        QVERIFY(itemOf(panel, "micWarning")->isVisible());
+        QVERIFY(!itemOf(panel, "noticeButton")->isVisible());
+        QVERIFY(itemOf(panel, "micRecordWithout")->isVisible());
+        QCOMPARE(itemOf(panel, "micAllow")->isVisible(), state == u"prompt");
+        QCOMPARE(itemOf(panel, "micWarningAction")->isVisible(), state == u"denied");
+        QVERIFY(!itemOf(panel, "micCancel")->isVisible());
+        // The sentence is said once: the note beside the mode cards shows the mode again.
+        QVERIFY(itemOf(panel, "modeNote")->property("text").toString() != m_controller->notice());
+
+        // The way out: Record without microphone switches it off and records.
+        clickOn(panel, "micRecordWithout");
+        QTRY_VERIFY(m_controller->recording());
+        QVERIFY(!m_controller->captureMic());
+        QVERIFY(m_controller->notice().isEmpty());
+        m_controller->toggle();
+    }
+
+    // The shortcut, the control socket and the tray have no window to show Windows' question in, and a message has no
+    // button: they never ask. They do not start either, and the panel comes up with the sentence and its buttons.
+    void theShortcutAndTheSocketNeverAskWindows_data()
+    {
+        using setupcheck::MicAccess;
+        QTest::addColumn<QByteArray>("fake");
+        QTest::addColumn<int>("access");
+        QTest::newRow("not asked") << QByteArray("prompt") << int(MicAccess::PromptRequired);
+        QTest::newRow("off in Settings") << QByteArray("user") << int(MicAccess::BlockedForApp);
+        QTest::newRow("off for all apps") << QByteArray("system") << int(MicAccess::BlockedForAll);
+        QTest::newRow("no microphone") << QByteArray("none") << int(MicAccess::NoDevice);
+    }
+
+    void theShortcutAndTheSocketNeverAskWindows()
+    {
+        QFETCH(QByteArray, fake);
+        QFETCH(int, access);
+        qputenv("REELBRIEF_FAKE_MICROPHONE", fake);
+        const auto mic = setupcheck::MicAccess(access);
+        QString sentence = setupcheck::microphoneProblem(mic);
+        if (mic == setupcheck::MicAccess::PromptRequired)
+            sentence += u" Open ReelBrief and press Allow microphone."_s;
+        m_controller->hidePanel();
+        QVERIFY(!m_controller->panelShowing());
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"error: "_s + sentence);
+        QVERIFY(!m_controller->locked());
+        QVERIFY(m_controller->panelShowing()); // a tray message has no button to fix it
+        QCOMPARE(m_controller->notice(), sentence);
+        QVERIFY(m_controller->noticeInWarning());
+        m_controller->hidePanel();
+        m_controller->toggle(); // the shortcut
+        QVERIFY(!m_controller->locked());
+        QVERIFY(m_controller->panelShowing());
+        QCOMPARE(gate()->requestsMade(1), 0);
+        QCOMPARE(gate()->requestsMade(2), 0);
+        QCOMPARE(gate()->settingsOpened(), 0);
+        QVERIFY(!gate()->asking());
+    }
+
+    // A question that is open (nobody has answered, or Windows drew nothing) is escapable, is not asked twice, and
+    // blocks Record meanwhile.
+    void waitingForWindowsIsEscapable()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "prompt:hang");
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        clickOn(panel, "micSwitch");
+        QCOMPARE(m_controller->microphoneState(), u"asking"_s);
+        QCOMPARE(gate()->requestsMade(1), 1);
+        render(panel);
+        QVERIFY(itemOf(panel, "micSwitch")->property("warning").toBool());
+        QVERIFY(itemOf(panel, "recordKey")->property("waiting").toBool());
+        QVERIFY(itemOf(panel, "micCancel")->isVisible());
+        QVERIFY(!itemOf(panel, "micRecordWithout")->isVisible());
+        QVERIFY(!itemOf(panel, "micAllow")->isVisible());
+
+        clickOn(panel, "micSwitch"); // ignored: neither asks again nor turns the microphone off
+        QVERIFY(m_controller->captureMic());
+        QCOMPARE(gate()->requestsMade(1), 1);
+        clickOn(panel, "recordKey");
+        QVERIFY(!m_controller->locked());
+        QCOMPARE(gate()->requestsMade(1), 1);
+        // The shortcut meanwhile says what is going on, and asks nothing.
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s),
+                 u"error: Windows is asking whether ReelBrief may use the microphone. Answer it first."_s);
+        QCOMPARE(gate()->requestsMade(1), 1);
+
+        clickOn(panel, "micCancel");
+        QCOMPARE(m_controller->microphoneState(), u"prompt"_s);
+        QVERIFY(!gate()->asking());
+        render(panel);
+        QVERIFY(!itemOf(panel, "recordKey")->property("waiting").toBool());
+        QVERIFY(itemOf(panel, "micAllow")->isVisible());
+        // Record asks again; giving up on a Record that asked starts nothing.
+        clickOn(panel, "recordKey");
+        QCOMPARE(m_controller->microphoneState(), u"asking"_s);
+        QCOMPARE(gate()->requestsMade(1), 2);
+        m_controller->cancelMicrophoneRequest();
+        QVERIFY(!m_controller->locked());
+        QVERIFY(!gate()->asking());
+    }
+
+    // Settings was opened and the switch gets turned on: the warning goes, "Microphone is ready." is said, and nothing
+    // starts by itself (the user is probably still in Settings).
+    void microphoneIsReadyWhenWindowsAllowsItLater()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "user");
+        m_controller->setMode(2);
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        clickOn(panel, "recordKey"); // blocked: the panel says so
+        QVERIFY(m_controller->noticeInWarning());
+        clickOn(panel, "micWarningAction"); // Open Settings
+        QCOMPARE(gate()->settingsOpened(), 1);
+        QVERIFY(gate()->watching());
+        qputenv("REELBRIEF_FAKE_MICROPHONE", ""); // the user turns ReelBrief on in Settings
+        QTRY_COMPARE(m_controller->microphoneState(), u"allowed"_s);
+        QCOMPARE(m_controller->notice(), u"Microphone is ready."_s);
+        QVERIFY(!m_controller->noticeInWarning());
+        QVERIFY(!m_controller->locked());
+        QTRY_VERIFY(!gate()->watching());
+        render(panel);
+        QVERIFY(!itemOf(panel, "micWarning")->isVisible());
+        QVERIFY(!itemOf(panel, "micSwitch")->property("warning").toBool());
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok recording"_s);
+        QVERIFY(m_controller->notice().isEmpty());
+        m_controller->toggle();
+    }
+
+    // Windows (or a policy) turns the microphone off in the middle of a recording: it goes on (the screen and the
+    // computer's sound are still worth having), the panel and the result say when the voice stopped.
+    void windowsTurningTheMicrophoneOffWhileRecordingIsKeptAndSaid()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "flip:300:user");
+        m_controller->setMode(2);
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        QVERIFY(m_controller->microphoneLostNote().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->microphoneLostNote().isEmpty(), 5000);
+        QVERIFY(m_controller->recording());
+        const QString note = m_controller->microphoneLostNote();
+        QVERIFY2(QRegularExpression(uR"(^Windows turned the microphone off at \d\d:\d\d; the rest has no voice\.$)"_s).match(note).hasMatch(),
+                 qPrintable(note));
+        QCOMPARE(m_controller->notice(), note);
+        QCOMPARE(m_controller->noticeAction(), u"microphone"_s);
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        QCOMPARE(itemOf(panel, "lockNote")->property("text").toString(), note);
+
+        makeFakeRecording();
+        m_controller->toggle(); // Stop
+        QVERIFY(!m_controller->locked());
+        QVERIFY(m_controller->notice().contains(note));
+        QCOMPARE(m_controller->noticeAction(), u"microphone"_s);
+
+        // The next recording starts clean.
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        QVERIFY(m_controller->microphoneLostNote().isEmpty());
+        m_controller->toggle();
+    }
+
+    void aMicrophoneThatIsUnpluggedWhileRecordingIsSaidDifferently()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "flip:200:none");
+        m_controller->setMode(2);
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->microphoneLostNote().isEmpty(), 5000);
+        QVERIFY(m_controller->microphoneLostNote().startsWith(u"The microphone was disconnected at "_s));
+        m_controller->toggle();
+    }
+
+    void aRecordingWithoutTheMicrophoneIsNotToldAboutIt()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "flip:200:user");
+        m_controller->setMode(2);
+        m_controller->setCaptureMic(false);
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        QTest::qWait(900);
+        QVERIFY(m_controller->microphoneLostNote().isEmpty());
+        QVERIFY(m_controller->recording());
+        m_controller->toggle();
+        QVERIFY(m_controller->notice().isEmpty() || !m_controller->notice().contains(u"microphone off"_s));
+    }
+
+    // The Setup window's microphone row: not asked yet -> an Allow microphone button that asks; the answer shows there.
+    void theSetupWindowAsksForTheMicrophone()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "prompt:allow");
+        m_controller->showSetup();
+        QQuickWindow *setup = windowTitled(u"Welcome to ReelBrief"_s);
+        QVERIFY(setup);
+        render(setup);
+        QQuickItem *allow = itemOf(setup, "allowMicrophone");
+        QTRY_VERIFY(allow->isVisible()); // reading the setting happens when the window shows
+        QVERIFY(itemOf(setup, "microphoneAsk")->isVisible());
+        QVERIFY(!itemOf(setup, "openMicrophoneSettings")->isVisible());
+        QTest::mouseClick(setup, Qt::LeftButton, {}, centerOf(allow));
+        QTRY_COMPARE(m_controller->microphoneState(), u"allowed"_s);
+        QTRY_VERIFY(!allow->isVisible());
+        QVERIFY(!itemOf(setup, "microphoneAsk")->isVisible());
+        QCOMPARE(gate()->requestsMade(1), 1);
+    }
+
+    // Windows has the microphone off for this app: the control socket answers with the sentence; the panel says it once.
+    void aBlockedMicrophoneStopsRecordAndIsSaidOnceInThePanel()
+    {
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "app");
+        const QString sentence = setupcheck::microphoneProblem(setupcheck::MicAccess::BlockedForApp);
+        QVERIFY(!sentence.isEmpty());
+        m_controller->setMode(2);
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel); // showing the panel reads the setting
+        QCOMPARE(m_controller->microphoneWarning(), sentence);
+        QVERIFY(m_controller->microphoneWarningFixable());
+        QQuickItem *warning = itemOf(panel, "micWarning");
+        QQuickItem *button = itemOf(panel, "noticeButton");
+        QVERIFY(warning->isVisible() && itemOf(panel, "micWarningAction")->isVisible());
+        QVERIFY(!button->isVisible());
+
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"error: "_s + sentence);
+        QVERIFY(!m_controller->locked() && !m_controller->recording());
+        render(panel);
+        QVERIFY(warning->isVisible()); // the one place that says it ...
+        QVERIFY(!button->isVisible());
+        QVERIFY(itemOf(panel, "modeNote")->property("text").toString() != sentence); // ... and not the note beside the cards
+
+        // Without the microphone there is nothing to block; the notice is gone with the next try.
+        m_controller->setCaptureMic(false);
+        render(panel);
+        QVERIFY(!warning->isVisible());
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok recording"_s);
+        QVERIFY(m_controller->notice().isEmpty() && m_controller->noticeAction().isEmpty());
+        m_controller->toggle();
+
+        // Off for all apps, and no microphone at all (nothing to open in Settings for that one).
+        m_controller->setCaptureMic(true);
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "all");
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s),
+                 u"error: "_s + setupcheck::microphoneProblem(setupcheck::MicAccess::BlockedForAll));
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "none");
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"error: No microphone was found."_s);
+        m_controller->refreshMicrophone();
+        QVERIFY(!m_controller->microphoneWarningFixable());
+        QVERIFY(!m_controller->microphoneWarning().isEmpty());
+
+        // Allowed again: the warning goes and Record works.
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        m_controller->refreshMicrophone();
+        QVERIFY(m_controller->microphoneWarning().isEmpty());
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok recording"_s);
+        QVERIFY(m_controller->notice().isEmpty());
+        m_controller->toggle();
+    }
+
+    // The recorder can find out later that Windows says no (the first frame is captured before the microphone is opened).
+    void aMicrophoneThatFailsWhileStartingOffersWindowsSettingsToo()
+    {
+        m_controller->setMode(2);
+        Recorder *recorder = m_controller->findChild<Recorder *>();
+        QVERIFY(recorder);
+        m_controller->toggle();
+        emit recorder->failed(u"ReelBrief can't use the microphone. Turn on microphone access in Windows Settings "
+                              u"\u2192 Privacy & security \u2192 Microphone."_s);
+        QVERIFY(!m_controller->locked());
+        QVERIFY(m_controller->notice().contains(u"microphone access"));
+        QCOMPARE(m_controller->noticeAction(), u"microphone"_s);
+
+        m_controller->toggle();
+        emit recorder->failed(u"The screen is not connected."_s);
+        QCOMPARE(m_controller->notice(), u"The screen is not connected."_s);
+        QVERIFY(m_controller->noticeAction().isEmpty());
+    }
+
+    // The recorder only knows that opening the microphone failed ("Recording couldn't open the microphone."). When
+    // Windows says the microphone is not allowed, that is the reason the user is told, with the panel's buttons.
+    void aMicrophoneThatCannotBeOpenedIsExplainedByWindowsAnswer()
+    {
+        m_controller->setMode(2);
+        Recorder *recorder = m_controller->findChild<Recorder *>();
+        QVERIFY(recorder);
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        qputenv("REELBRIEF_FAKE_MICROPHONE", "prompt"); // Windows' answer changed on the way (or was never "allowed")
+        emit recorder->failed(u"Recording couldn't open the microphone."_s);
+        QVERIFY(!m_controller->locked());
+        QCOMPARE(m_controller->notice(), setupcheck::microphoneProblem(setupcheck::MicAccess::PromptRequired));
+        QVERIFY(m_controller->noticeInWarning());
+        QVERIFY(m_controller->panelShowing());
+        QCOMPARE(m_controller->microphoneState(), u"prompt"_s);
+
+        // Allowed after all: the recorder's own sentence stands.
+        qunsetenv("REELBRIEF_FAKE_MICROPHONE");
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        emit recorder->failed(u"Recording couldn't open the microphone."_s);
+        QCOMPARE(m_controller->notice(), u"Recording couldn't open the microphone."_s);
+        QVERIFY(!m_controller->noticeInWarning());
+    }
+
+    // --- the panel as an ordinary window and the side windows beside it ------------------------------
+
+    QQuickWindow *windowTitled(const QString &title) const
+    {
+        for (QQuickWindow *window : m_controller->findChildren<QQuickWindow *>())
+            if (window->title() == title)
+                return window;
+        return nullptr;
+    }
+
+    // Settings, Setup, Check Your Notes and the Record prompt open directly left of the panel, top edges level (right of it
+    // when the left has no room, over it when neither side has), one at a time, and follow the panel when it moves.
+    void sideWindowsDockBesideTheNormalPanelOneAtATime()
+    {
+        m_platform->forcePanelFramed(true);
+        const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
+        if (screen.width() < 800)
+            QSKIP("needs a screen of 800 pixels or more");
+        constexpr int gap = 8;
+        // Top edges level, unless the window is so tall that it would hang below the screen: then it is moved up.
+        const auto levelWithPanel = [&](QQuickWindow *window, QQuickWindow *panelWindow) {
+            const int tallest = screen.bottom() + 1 - window->frameGeometry().height();
+            return window->frameGeometry().top() == qMax(screen.top(), qMin(panelWindow->frameGeometry().top(), tallest));
+        };
+
+        // Record asks first: the prompt opens with the panel away, so the panel comes first, in the bottom-right
+        // corner (as far down as it fits), and the prompt sits directly left of it, top edges level.
+        Prefs::instance()->setAskBeforeRecording(true);
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok asking"_s);
+        QQuickWindow *panel = m_controller->panelWindow();
+        QQuickWindow *prompt = nullptr;
+        for (QQuickWindow *window : m_controller->findChildren<QQuickWindow *>())
+            if (window->property("initialMode").isValid())
+                prompt = window;
+        QVERIFY(prompt);
+        QVERIFY(panel->isVisible() && prompt->isVisible());
+        QVERIFY(!(panel->flags() & Qt::FramelessWindowHint) && !(panel->flags() & Qt::WindowStaysOnTopHint));
+        QVERIFY(panel->flags() & Qt::WindowTitleHint);
+        QTRY_COMPARE(panel->frameGeometry().right() + 1, screen.right() + 1 - gap);
+        QVERIFY(panel->frameGeometry().top() >= screen.top());
+        QTRY_COMPARE(prompt->frameGeometry().right() + 1 + gap, panel->frameGeometry().left());
+        QVERIFY(levelWithPanel(prompt, panel));
+
+        // One at a time: the other goes when this one opens. The setup is too wide for either side of the panel here:
+        // it covers the panel, top edges level, and stays on the screen.
+        m_controller->showSetup();
+        QQuickWindow *setup = windowTitled(u"Welcome to ReelBrief"_s);
+        QVERIFY(setup && setup->isVisible());
+        QVERIFY(!prompt->isVisible());
+        QVERIFY(levelWithPanel(setup, panel));
+        QVERIFY(setup->frameGeometry().intersects(panel->frameGeometry()));
+        QVERIFY(setup->frameGeometry().left() >= screen.left() && setup->frameGeometry().right() <= screen.right());
+
+        // The panel moves to the left edge: the window that is open follows it, now to its right (there is room).
+        m_controller->showSettings();
+        QQuickWindow *settings = windowTitled(u"ReelBrief Settings"_s);
+        QVERIFY(settings && settings->isVisible());
+        QVERIFY(!setup->isVisible());
+        panel->setFramePosition(QPoint(screen.left(), panel->frameGeometry().top()));
+        QTRY_COMPARE(panel->frameGeometry().left(), screen.left());
+        QTRY_COMPARE(settings->frameGeometry().left(), panel->frameGeometry().right() + 1 + gap);
+        QVERIFY(levelWithPanel(settings, panel));
+
+        // Where the panel was left is where it opens next time.
+        m_controller->hidePanel();
+        QVERIFY(!panel->isVisible());
+        m_controller->showPanel();
+        QTRY_COMPARE(panel->frameGeometry().left(), screen.left());
+    }
+
+
+    // Without the ordinary window (Linux popup) the panel closes when a side window opens, as before.
+    void aPopupPanelClosesWhenASideWindowOpens()
+    {
+        m_controller->showPanel();
+        QVERIFY(m_controller->panelWindow()->isVisible());
+        m_controller->showSettings();
+        QVERIFY(!m_controller->panelWindow()->isVisible());
+    }
+
+    // Screens are named by what they are for, with their size under the name. Offscreen has no DisplayConfig to ask,
+    // so the one screen is the main one.
+    void aScreenIsNamedByItsRoleAndShowsItsSize()
+    {
+        const QVariantMap main = m_controller->sources().first().toMap();
+#ifdef Q_OS_WIN
+        QCOMPARE(main.value(u"title"_s).toString(), u"Main screen"_s);
+        QVERIFY2(QRegularExpression(uR"(^\d+\x{00d7}\d+ \x{00b7} main$)"_s).match(main.value(u"detail"_s).toString()).hasMatch(),
+                 qPrintable(main.value(u"detail"_s).toString()));
+#else
+        QCOMPARE(main.value(u"title"_s).toString(), u"Screen"_s);
+#endif
+        m_controller->previewSources({pixel()});
+        QVERIFY(m_controller->sources().last().toMap().value(u"detail"_s).toString().isEmpty()); // phones: unchanged
     }
 
     // --- the window contract -------------------------------------------------------------------------

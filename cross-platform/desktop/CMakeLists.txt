@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(reelbrief-desktop VERSION 0.1.0 LANGUAGES CXX)
+project(reelbrief-desktop VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -142,6 +142,10 @@ foreach(f IN LISTS SOUND_FILES)
 endforeach()
 qt_add_resources(reelbrief-ui sounds PREFIX / FILES ${SOUND_FILES})
 
+# The Mac app icon (Resources/AppIcon.png, 128 px): the panel header shows it (:/icons/appicon.png).
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/assets/appicon.png" PROPERTIES QT_RESOURCE_ALIAS icons/appicon.png)
+qt_add_resources(reelbrief-ui icons PREFIX / FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/appicon.png")
+
 target_include_directories(reelbrief-ui PUBLIC src)
 target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Multimedia)
 if(MSVC)
@@ -163,8 +167,9 @@ endif()
 if(WIN32)
   # user32: SetWindowDisplayAffinity (pill out of capture), RegisterHotKey, low-level mouse hook, SetWinEventHook.
   # d3d11/dxgi/mf*/avrt/ksuser: the recorder. uiautomationcore/oleaut32/version: names of clicked buttons and apps.
+  # runtimeobject: Windows Runtime (the microphone access check and request, setupcheck.cpp).
   target_link_libraries(reelbrief-ui PUBLIC user32 ole32 oleaut32 d3d11 dxgi mfplat mfreadwrite mfuuid mf avrt ksuser
-                                            uiautomationcore version dwmapi)
+                                            uiautomationcore version dwmapi runtimeobject)
 endif()
 
 # --- The app --------------------------------------------------------------------------------
@@ -172,6 +177,11 @@ qt_add_executable(reelbrief-desktop WIN32 src/main.cpp src/tray.h src/tray.cpp)
 if(WIN32)
   # The exe's own icon (Explorer, taskbar, Task Manager); the tray icon is painted at run time.
   target_sources(reelbrief-desktop PRIVATE assets/reelbrief.rc)
+  if(MSVC)
+    # Application manifest (per-monitor DPI awareness, Windows 10/11, long paths). CMake merges a .manifest listed in
+    # the sources into the one it embeds, so it does not clash with the linker's default.
+    target_sources(reelbrief-desktop PRIVATE assets/reelbrief.manifest)
+  endif()
 endif()
 target_link_libraries(reelbrief-desktop PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Widgets)
 target_compile_definitions(reelbrief-desktop PRIVATE REELBRIEF_VERSION="${PROJECT_VERSION}")

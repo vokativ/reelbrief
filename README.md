@@ -92,7 +92,7 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 ## Install
 
 - **macOS 15+ (Apple silicon)**: [ReelBrief 1.0.0](https://github.com/vokativ/reelbrief/releases/latest). Download `ReelBrief-1.0.0-macos.dmg`, open it, and drag ReelBrief to Applications. It is signed and notarized by Apple.
-- **Windows**: the Microsoft Store, *on the way*.
+- **Windows**: the Microsoft Store, *coming*.
 - **Arch Linux / Omarchy (x86_64, preview)**: [ReelBrief 1.0.0](https://github.com/vokativ/reelbrief/releases/tag/v1.0.0). Download `reelbrief-1.0.0-1-x86_64.pkg.tar.zst` and run `sudo pacman -U ./reelbrief-1.0.0-1-x86_64.pkg.tar.zst`, then open ReelBrief from the app launcher.
 - **Other Linux distros**: packages for the major distros, aiming for their official repos, *on the way*.
 
@@ -238,5 +238,7 @@ Linux screenshots come from the running app via `cross-platform/desktop/tools/li
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Privacy: everything stays on your computer. See [PRIVACY.md](PRIVACY.md).
 
 "ReelBrief" and its icon are not covered by the license grant for use as the name or branding of modified versions (Apache-2.0 §6). If you fork it, please rename your version.
