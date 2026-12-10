@@ -1,18 +1,26 @@
 #include "controller.h"
 #include "fonts.h"
+#include "hotkeys.h"
 #include "platform.h"
+#include "prefs.h"
 #include "recorder.h"
+#include "sounds.h"
+#include "tools.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include <QRegularExpression>
+#include <QScreen>
 #include <QTextStream>
 
 #include <utility>
@@ -30,16 +38,6 @@ const QString kSamplePrompt = QStringLiteral(
     "Read the transcript and the flagged moments, then list the problems, the likely cause of each, "
     "and the smallest fix.");
 
-// Settings live in an .ini file under the user's config directory (org ReelBrief, app ReelBrief) on every
-// platform. REELBRIEF_CONFIG_DIR replaces that directory (tests, screenshots): the user's own settings must
-// not leak into either, and on Windows the native format would be the registry.
-QSettings makeSettings()
-{
-    if (const QString dir = qEnvironmentVariable("REELBRIEF_CONFIG_DIR"); !dir.isEmpty())
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
-    return QSettings(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
-}
-
 // Tests only: REELBRIEF_VERIFY_HOLD=<file> parks the receipt check (after the CLI has exited, before anything is
 // read) while <file> exists, so a test can press Stop Making Notes or Quit in exactly that window. It writes
 // <file>.reached once it waits. Gives up on its own after 30 s, and the moment `stop` is set.
@@ -52,10 +50,56 @@ void holdVerificationForTests(const std::atomic_bool &stop)
     for (int i = 0; i < 1500 && QFileInfo::exists(hold) && !stop.load(); ++i)
         QThread::msleep(20);
 }
+
+QString native(const QString &path)
+{
+    return QDir::toNativeSeparators(path);
+}
+
+// A phone recording's separate files, as a sentence for a notice (only those that still exist).
+QString extraFilesSentence(const QString &audio, const QString &log)
+{
+    QStringList parts;
+    if (!audio.isEmpty() && QFileInfo::exists(audio))
+        parts << u"The microphone recording is at %1."_s.arg(native(audio));
+    if (!log.isEmpty() && QFileInfo::exists(log))
+        parts << u"The phone's log is at %1."_s.arg(native(log));
+    return parts.join(u' ');
+}
+
+// Shows `path` in the file manager (Windows: selected in Explorer; elsewhere its folder is opened).
+void revealInFolder(const QString &path)
+{
+#ifdef Q_OS_WIN
+    QProcess explorer;
+    explorer.setProgram(u"explorer.exe"_s);
+    explorer.setNativeArguments(u"/select,\"%1\""_s.arg(native(path)));
+    (void)explorer.startDetached();
+#else
+    QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+#endif
+}
+
+#ifdef Q_OS_WIN
+// A screen as people know it: the monitor's name (else "Display 2"), and its size.
+QString screenLabel(const QScreen *screen)
+{
+    QString name = screen->model().trimmed();
+    if (name.isEmpty()) {
+        name = screen->name();
+        const QRegularExpressionMatch match = QRegularExpression(uR"(DISPLAY(\d+)$)"_s).match(name);
+        if (match.hasMatch())
+            name = u"Display %1"_s.arg(match.captured(1));
+    }
+    const QSize size = screen->size() * screen->devicePixelRatio();
+    return u"%1 (%2\u00d7%3)"_s.arg(name).arg(size.width()).arg(size.height());
+}
+#endif
 } // namespace
 
 Controller::Controller(Platform *platform, QObject *parent)
-    : QObject(parent), m_platform(platform), m_recorder(createRecorder(this)), m_settings(makeSettings()), m_brief(new BriefRunner(this))
+    : QObject(parent), m_platform(platform), m_desktop(createRecorder(this)), m_recorder(m_desktop),
+      m_settings(Prefs::openSettings()), m_brief(new BriefRunner(this))
 {
     s_instance = this;
     m_captureMic = m_settings.value(u"captureMic"_s, true).toBool();
@@ -63,11 +107,11 @@ Controller::Controller(Platform *platform, QObject *parent)
     if (const int mode = m_settings.value(u"mode"_s, kModeBrief).toInt(); mode >= kModeBrief && mode <= kModeVideo)
         m_mode = mode;
     // The prompt of the last brief survives a restart (as long as that brief's notes are still there).
-    if (const QString report = m_settings.value(u"lastPromptReport"_s).toString(); !report.isEmpty() && QFileInfo(report).isFile())
+    if (const QString report = m_settings.value(u"lastPromptReport"_s).toString(); !report.isEmpty() && QFileInfo(report).isFile()) {
         m_aiPrompt = m_settings.value(u"lastPrompt"_s).toString();
-    connect(m_recorder, &Recorder::started, this, &Controller::onStarted);
-    connect(m_recorder, &Recorder::finished, this, &Controller::onFinished);
-    connect(m_recorder, &Recorder::failed, this, &Controller::onFailed);
+        m_lastSession = QFileInfo(report).absolutePath();
+    }
+    connectRecorder(m_desktop);
     connect(m_brief, &BriefRunner::finished, this, &Controller::onBriefFinished);
     m_ticker.setSingleShot(true);
     m_ticker.setTimerType(Qt::PreciseTimer);
@@ -85,6 +129,22 @@ Controller::Controller(Platform *platform, QObject *parent)
         m_keysLit = false;
         emit keysLitChanged();
     });
+
+    // A phone video and its microphone are put together by ffmpeg (Video mode); a hung one is given up on.
+    connect(&m_mux, &QProcess::finished, this, &Controller::onMuxFinished);
+    connect(&m_mux, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            onMuxFinished(-1, QProcess::CrashExit);
+    });
+    m_muxLimit.setSingleShot(true);
+    m_muxLimit.setInterval(120000);
+    connect(&m_muxLimit, &QTimer::timeout, this, [this] { m_mux.kill(); });
+
+    // "Screen or Device": the screens now, the phones once the panel is opened.
+    m_sources = buildSources();
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, &Controller::rebuildSources);
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, &Controller::rebuildSources);
+    connect(Prefs::instance(), &Prefs::onlyAppChanged, this, &Controller::sourceLabelChanged);
 }
 
 Controller::~Controller()
@@ -95,9 +155,17 @@ Controller::~Controller()
         m_verifier->wait();
         delete m_verifier.data();
     }
+    if (m_mux.state() != QProcess::NotRunning) {
+        m_mux.kill();
+        m_mux.waitForFinished(2000);
+    }
     // Windows first, then the engine: bindings must not outlive the singletons they read.
     delete m_pill;
     delete m_panel;
+    delete m_settingsWindow.data();
+    delete m_setupWindow.data();
+    delete m_reviewWindow.data();
+    delete m_promptWindow.data();
     delete m_engine;
     if (s_instance == this)
         s_instance = nullptr;
@@ -120,6 +188,13 @@ QString Controller::formatElapsed(int seconds)
     return u"%1:%2"_s.arg(m, 2, 10, QLatin1Char('0')).arg(s, 2, 10, QLatin1Char('0'));
 }
 
+void Controller::connectRecorder(Recorder *recorder)
+{
+    connect(recorder, &Recorder::started, this, &Controller::onStarted);
+    connect(recorder, &Recorder::finished, this, &Controller::onFinished);
+    connect(recorder, &Recorder::failed, this, &Controller::onFailed);
+}
+
 void Controller::setMode(int mode)
 {
     if (locked() || mode == m_mode || mode < kModeBrief || mode > kModeVideo)
@@ -127,6 +202,12 @@ void Controller::setMode(int mode)
     m_mode = mode;
     m_settings.setValue(u"mode"_s, mode);
     emit modeChanged();
+    emit phaseChanged(); // flagsAvailable follows the mode
+}
+
+bool Controller::flagsAvailable() const
+{
+    return (locked() ? m_recordedMode : m_mode) != kModeVideo;
 }
 
 void Controller::setCaptureMic(bool on)
@@ -155,7 +236,24 @@ QString Controller::saveFolder() const
 
 void Controller::setSaveFolder(const QString &folder)
 {
+    const bool changed = (folder.isEmpty() ? brief::defaultSaveFolder() : folder) != saveFolder();
     m_settings.setValue(u"saveFolder"_s, folder);
+    if (!folder.isEmpty())
+        Prefs::instance()->rememberProject(folder);
+    if (changed)
+        emit saveFolderChanged();
+}
+
+void Controller::useSaveFolder(const QUrl &folder)
+{
+    if (folder.isLocalFile())
+        setSaveFolder(folder.toLocalFile());
+}
+
+void Controller::useVideosFolder(const QUrl &folder)
+{
+    if (folder.isLocalFile())
+        setVideosFolder(folder.toLocalFile());
 }
 
 QString Controller::videosFolder() const
@@ -166,15 +264,20 @@ QString Controller::videosFolder() const
 
 void Controller::setVideosFolder(const QString &folder)
 {
+    const bool changed = (folder.isEmpty() ? brief::defaultVideosFolder() : folder) != videosFolder();
     m_settings.setValue(u"videosFolder"_s, folder);
+    if (changed)
+        emit videosFolderChanged();
 }
 
-void Controller::setNotice(const QString &notice)
+void Controller::setNotice(const QString &notice, bool problem)
 {
     if (notice == m_notice)
         return;
     m_notice = notice;
     emit noticeChanged();
+    if (problem && !notice.isEmpty())
+        sounds::play(sounds::Cue::Problem);
 }
 
 void Controller::setPhase(Phase phase)
@@ -182,10 +285,15 @@ void Controller::setPhase(Phase phase)
     if (phase == m_phase)
         return;
     const bool wasRecording = recording();
+    const bool wasLocked = locked();
     m_phase = phase;
     if (wasRecording != recording())
         emit recordingChanged();
     emit phaseChanged();
+    if (wasLocked != locked()) { // the source is frozen while locked
+        emit sourcesChanged();
+        emit sourceLabelChanged();
+    }
 }
 
 QString Controller::handleCommand(const QString &command)
@@ -202,12 +310,16 @@ QString Controller::handleCommand(const QString &command)
         case Phase::Processing:
             return before == m_phase ? u"error: %1"_s.arg(m_notice) : u"ok stopped"_s;
         case Phase::Idle:
+            if (before == Phase::Idle && m_promptWindow && m_promptWindow->isVisible())
+                return u"ok asking"_s; // "Before you record" is open: the answer starts the recording
             return before == Phase::Idle ? u"error: %1"_s.arg(m_notice) : u"ok stopped"_s;
         }
     }
     if (command == u"flag") {
         if (!recording())
             return u"error: not recording"_s;
+        if (m_recordedMode == kModeVideo)
+            return u"error: flags are not used in Video mode"_s;
         flag();
         return u"ok flags=%1"_s.arg(m_flags);
     }
@@ -262,24 +374,73 @@ void Controller::toggle()
     }
 }
 
+// Record (button, tray, hotkey, socket): the same on every way in, like the Mac's startRecording.
 void Controller::start()
 {
     setNotice({});
-    if (const QString reason = m_recorder->unavailableReason(); !reason.isEmpty()) {
-        setNotice(reason);
+    if (const QString reason = recorderForSelection()->unavailableReason(); !reason.isEmpty()) {
+        setNotice(reason, true);
         return;
     }
+    if (Prefs::instance()->askBeforeRecording()) {
+        // "Before you record": the answer comes back through onPromptConfirmed(); cancelling does nothing.
+        if (!m_promptWindow) {
+            m_promptWindow = createWindow(u"RecordingPromptWindow"_s);
+            connect(m_promptWindow.data(), SIGNAL(confirmed(int,bool)), this, SLOT(onPromptConfirmed(int,bool)));
+        }
+        m_promptWindow->setProperty("initialMode", m_mode);
+        showWindow(m_promptWindow, u"RecordingPromptWindow"_s);
+        return;
+    }
+    beginRecording();
+}
+
+void Controller::onPromptConfirmed(int mode, bool dontAskAgain)
+{
+    setMode(mode);
+    if (dontAskAgain)
+        Prefs::instance()->setAskBeforeRecording(false);
+    beginRecording();
+}
+
+void Controller::beginRecording()
+{
+    if (m_phase != Phase::Idle)
+        return;
+    setNotice({});
+    Recorder *recorder = recorderForSelection();
+    if (const QString reason = recorder->unavailableReason(); !reason.isEmpty()) {
+        setNotice(reason, true);
+        return;
+    }
+    const Source *source = effectiveSource();
+    m_recordedSource = source ? *source : Source{};
+    m_recordedLabel = computeSourceLabel();
+    m_recorder = recorder;
     m_seconds = 0;
     m_flags = 0;
     m_flagLog.clear();
+    m_inputEvents.clear();
+    m_inputVideo = {};
+    m_inputNamed = false;
+    m_resultNotice.clear();
     m_startEpochMs = 0;
     m_startOffsetSec = 0;
     m_recordedMode = m_mode;
     setPhase(Phase::Starting);
     emit elapsedChanged();
     emit flagsChanged();
+
+    RecordingOptions options;
+    options.microphone = m_captureMic;
+    // A phone records no sound of its own (the Mac does not either): its voice is this computer's microphone.
+    options.computerSound = !m_recordedSource.phone && m_captureSystemAudio;
+    if (!m_recordedSource.phone) {
+        options.screen = m_recordedSource.screenName;
+        options.onlyAppPath = Prefs::instance()->onlyAppId();
+    }
     // Returns at once; the recorder answers with started() (the pill and the clock begin there) or failed().
-    m_recorder->start({m_captureMic, m_captureSystemAudio});
+    m_recorder->start(options);
 }
 
 void Controller::onStarted(qint64 startEpochMs)
@@ -292,6 +453,12 @@ void Controller::onStarted(qint64 startEpochMs)
     m_startOffsetSec = startEpochMs > 0 ? qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startEpochMs) / 1000.0 : 0.0;
     m_ticker.start(1000);
     setPhase(Phase::Recording);
+    sounds::play(sounds::Cue::RecStart);
+    // Flags only make sense when the recording makes notes (the Mac registers its flag key the same way).
+    if (m_recordedMode != kModeVideo) {
+        setFlagHotkey(true);
+        startInputLog(startEpochMs);
+    }
     // The state is already recording; building the QML window (slow on a cold start) happens after the
     // caller, e.g. the control socket, has had its answer.
     QTimer::singleShot(0, this, [this] {
@@ -302,11 +469,44 @@ void Controller::onStarted(qint64 startEpochMs)
     });
 }
 
-void Controller::stop()
+void Controller::startInputLog(qint64 startEpochMs)
+{
+    const Prefs *prefs = Prefs::instance();
+    if (!prefs->logClicks() || !InputLog::available() || m_recordedSource.phone)
+        return;
+    // WinRecorder's video is the capture rectangle 1:1; when the final size differs, the clicks are scaled at write time.
+    const QRect rect = m_recorder->captureRect();
+    if (rect.isEmpty())
+        return; // nothing to map clicks to
+    if (!m_inputLog)
+        m_inputLog = new InputLog(this);
+    m_inputNamed = prefs->nameClicks();
+    m_inputVideo = rect.size();
+    m_inputLog->start(startEpochMs > 0 ? startEpochMs : QDateTime::currentMSecsSinceEpoch(), rect, rect.size(), m_inputNamed);
+    if (!m_inputLog->running()) {
+        qWarning("ReelBrief could not start logging clicks");
+        m_inputVideo = {};
+        m_inputNamed = false;
+    }
+}
+
+void Controller::endCapture()
 {
     m_ticker.stop();
     if (m_pill)
         m_pill->hide();
+    setFlagHotkey(false);
+    if (m_inputLog && m_inputLog->running()) {
+        m_inputLog->stop();
+        m_inputEvents = m_inputLog->events();
+    }
+}
+
+void Controller::stop()
+{
+    if (recording())
+        sounds::play(sounds::Cue::RecStop);
+    endCapture();
     setPhase(Phase::Saving);
     m_recorder->stop();
 }
@@ -319,9 +519,45 @@ void Controller::setLastRecording(const QString &path)
     emit lastRecordingChanged();
 }
 
+void Controller::setLastSession(const QString &session)
+{
+    if (session == m_lastSession)
+        return;
+    m_lastSession = session;
+    emit lastSessionChanged();
+    emit latestChanged();
+}
+
+// What the panel's latest row is about: the newest brief or the newest Video-only recording.
+void Controller::setLatest(bool brief)
+{
+    m_latestIsVideo = !brief;
+    emit latestChanged();
+}
+
+QString Controller::latestKind() const
+{
+    if (m_latestIsVideo && !m_lastVideo.isEmpty())
+        return u"video"_s;
+    return m_lastSession.isEmpty() ? QString() : u"brief"_s;
+}
+
+QString Controller::latestName() const
+{
+    if (latestKind() == u"video")
+        return QFileInfo(m_lastVideo).fileName();
+    if (m_lastSession.isEmpty())
+        return {};
+    QDir project(m_lastSession); // <project>/feedback/<session>
+    if (project.cdUp() && project.cdUp() && !project.dirName().isEmpty())
+        return project.dirName();
+    return QFileInfo(m_lastSession).fileName();
+}
+
 void Controller::finishRecording()
 {
     m_recorder->releaseRecording(); // nothing here uses the recording's name any more
+    setFlagHotkey(false);
     setPhase(Phase::Idle);
     if (m_quitWhenIdle)
         QGuiApplication::quit();
@@ -329,11 +565,18 @@ void Controller::finishRecording()
 
 void Controller::onFinished(const RecordingResult &result)
 {
+    // A recorder that ends on its own (a phone that was unplugged) did not wait for Stop: wind the capture up here.
+    if (locked()) {
+        endCapture();
+        setPhase(Phase::Saving);
+    }
     if (m_phase != Phase::Saving)
         return;
     if (!result.filePath.isEmpty() && (result.ok || QFileInfo::exists(result.filePath)))
         setLastRecording(result.filePath);
-    setNotice(result.error);
+    // ok with an error is a recording that was kept but needs a word ("The phone was disconnected. ...").
+    setNotice(result.error, !result.ok);
+    m_resultNotice = result.ok ? result.error : QString();
     // Only a recording that finished cleanly goes on. After a failed remux the audio tracks carry no titles,
     // and without them nobody can tell which one is the microphone, so nothing is made from it.
     if (!result.ok || result.filePath.isEmpty()) {
@@ -341,29 +584,117 @@ void Controller::onFinished(const RecordingResult &result)
         return;
     }
     if (m_recordedMode == kModeVideo) {
-        saveVideo(result.filePath);
-        finishRecording();
+        if (!saveVideo(result))
+            finishRecording();
         return;
     }
     startBrief(result);
 }
 
-// Video mode: the recording moves to the videos folder under its Mac name.
-void Controller::saveVideo(const QString &recording)
+// Video mode: the recording moves to the videos folder under its Mac name. A phone's microphone recording is put
+// into the video first. Returns true while ffmpeg is doing that (finishRecording() follows by itself).
+bool Controller::saveVideo(const RecordingResult &result)
+{
+    const QString &recording = result.filePath;
+    const bool haveMic = !result.audioPath.isEmpty() && QFileInfo::exists(result.audioPath);
+    const QString mic = haveMic ? result.audioPath : QString();
+    const QString folder = videosFolder();
+    if (!QDir().mkpath(folder)) {
+        setNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2. %3"_s
+                      .arg(native(folder), native(recording), extraFilesSentence(mic, result.logPath)).trimmed(), true);
+        return false;
+    }
+    if (haveMic) {
+        const QString ffmpeg = tools::find(u"ffmpeg"_s);
+        if (!ffmpeg.isEmpty()) {
+            m_save.recording = recording;
+            m_save.mic = mic;
+            m_save.log = result.logPath;
+            m_save.target = brief::uniqueFilePath(folder, brief::videoFileName(QDateTime::currentDateTime()));
+            m_save.partial = m_save.target.chopped(4) + u".partial.mp4"_s; // the name ends in .mp4
+            QFile::remove(m_save.partial);
+            m_mux.start(ffmpeg, brief::phoneMuxArguments(recording, mic, m_save.partial));
+            m_muxLimit.start();
+            return true;
+        }
+    }
+    moveVideo(recording, mic, result.logPath,
+              haveMic ? u"ReelBrief can't find ffmpeg to add the microphone sound to the video."_s : QString());
+    return false;
+}
+
+void Controller::onMuxFinished(int exitCode, QProcess::ExitStatus status)
+{
+    m_muxLimit.stop();
+    if (m_phase != Phase::Saving || m_save.recording.isEmpty())
+        return;
+    const VideoSave save = std::exchange(m_save, {});
+    const bool good = status == QProcess::NormalExit && exitCode == 0 && QFileInfo(save.partial).size() > 0
+                      && QFile::rename(save.partial, save.target);
+    if (good) {
+        // The video has the sound now: the pieces are no longer needed.
+        QFile::remove(save.recording);
+        QFile::remove(save.mic);
+        if (!save.log.isEmpty())
+            QFile::remove(save.log);
+        m_lastVideo = save.target;
+        setLastRecording(save.target);
+        setLatest(false);
+    } else {
+        QFile::remove(save.partial); // never leave a half-written file behind
+        moveVideo(save.recording, save.mic, save.log, u"The microphone sound could not be added to the video."_s);
+    }
+    finishRecording();
+}
+
+// The video goes into the videos folder as it is. When its microphone recording could not be put into it
+// (`noSoundReason`), that file is kept beside it. Whatever cannot be moved stays where it is, and the notice says so.
+void Controller::moveVideo(const QString &recording, const QString &mic, const QString &log, const QString &noSoundReason)
 {
     const QString folder = videosFolder();
     if (!QDir().mkpath(folder)) {
-        setNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2."_s.arg(
-            QDir::toNativeSeparators(folder), QDir::toNativeSeparators(recording)));
+        setNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2. %3"_s
+                      .arg(native(folder), native(recording), extraFilesSentence(mic, log)).trimmed(), true);
         return;
     }
     const QString target = brief::uniqueFilePath(folder, brief::videoFileName(QDateTime::currentDateTime()));
     if (!QFile::rename(recording, target)) {
-        setNotice(u"ReelBrief couldn't move your video into %1. It is still at %2."_s.arg(
-            QDir::toNativeSeparators(folder), QDir::toNativeSeparators(recording)));
+        setNotice(u"ReelBrief couldn't move your video into %1. It is still at %2. %3"_s
+                      .arg(native(folder), native(recording), extraFilesSentence(mic, log)).trimmed(), true);
         return;
     }
+    m_lastVideo = target;
     setLastRecording(target);
+    setLatest(false);
+    if (!log.isEmpty())
+        QFile::remove(log);
+    if (mic.isEmpty())
+        return;
+    const QString beside = brief::uniqueFilePath(folder, QFileInfo(target).completeBaseName() + u"-microphone.wav"_s);
+    QString sentence = noSoundReason + u" The video has no sound; "_s;
+    if (QFile::rename(mic, beside))
+        sentence += u"the microphone recording is kept beside it as %1."_s.arg(QFileInfo(beside).fileName());
+    else
+        sentence += u"the microphone recording could not be moved and is still at %1."_s.arg(native(mic));
+    setNotice(sentence.trimmed(), true);
+}
+
+QJsonArray Controller::inputEventsJson(const RecordingResult &result) const
+{
+    QList<InputEvent> events = m_inputEvents;
+    const QSize video(result.videoWidth, result.videoHeight);
+    // The clicks were mapped to the capture rectangle; when the finished video is another size, scale them.
+    if (video.isValid() && m_inputVideo.isValid() && video != m_inputVideo) {
+        const double sx = double(video.width()) / m_inputVideo.width();
+        const double sy = double(video.height()) / m_inputVideo.height();
+        for (InputEvent &event : events) {
+            if (event.kind != u"click")
+                continue;
+            event.x = qBound(0, qRound(event.x * sx), video.width() - 1);
+            event.y = qBound(0, qRound(event.y * sy), video.height() - 1);
+        }
+    }
+    return inputlog::toJsonArray(events);
 }
 
 // Brief modes: reelbrief-cli makes the notes in the background. The recording is never deleted before that
@@ -371,13 +702,15 @@ void Controller::saveVideo(const QString &recording)
 void Controller::startBrief(const RecordingResult &result)
 {
     const QString &video = result.filePath;
-    const QString where = QDir::toNativeSeparators(video);
+    const QString where = native(video);
+    const QString audio = !result.audioPath.isEmpty() && QFileInfo::exists(result.audioPath) ? result.audioPath : QString();
+    const QString log = !result.logPath.isEmpty() && QFileInfo::exists(result.logPath) ? result.logPath : QString();
     const auto fail = [&](const QString &why) {
-        setNotice(why + u" Your video is at %1."_s.arg(where));
+        setNotice((why + u" Your video is at %1. %2"_s.arg(where, extraFilesSentence(audio, log))).trimmed(), true);
         finishRecording();
     };
     if (!QFileInfo::exists(video)) {
-        setNotice(u"ReelBrief couldn't find the recording at %1, so no notes were made."_s.arg(where));
+        setNotice(u"ReelBrief couldn't find the recording at %1, so no notes were made."_s.arg(where), true);
         finishRecording();
         return;
     }
@@ -386,14 +719,19 @@ void Controller::startBrief(const RecordingResult &result)
         return fail(u"ReelBrief can't make notes because its notes tool (reelbrief-cli) is missing."_s);
     const QString folder = saveFolder();
     if (!QDir().mkpath(folder))
-        return fail(u"ReelBrief couldn't create the folder %1 for your notes."_s.arg(QDir::toNativeSeparators(folder)));
+        return fail(u"ReelBrief couldn't create the folder %1 for your notes."_s.arg(native(folder)));
     const QFileInfo info(video);
     const QString events = info.dir().filePath(info.completeBaseName() + u".events.json"_s);
     QFile file(events);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(brief::eventsJson(m_flagLog)) < 0 || !file.flush())
+    const int videoWidth = result.videoWidth > 0 ? result.videoWidth : m_inputVideo.width();
+    const int videoHeight = result.videoHeight > 0 ? result.videoHeight : m_inputVideo.height();
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || file.write(brief::eventsJson(m_flagLog, videoWidth, videoHeight, inputEventsJson(result), m_inputNamed)) < 0
+        || !file.flush())
         return fail(u"ReelBrief couldn't save your flags next to the recording."_s);
     file.close();
 
+    const Prefs *prefs = Prefs::instance();
     brief::Job job;
     job.cli = cli;
     job.video = video;
@@ -401,6 +739,13 @@ void Controller::startBrief(const RecordingResult &result)
     job.eventsFile = events;
     job.startEpochMs = result.startEpochMs > 0 ? result.startEpochMs : m_startEpochMs;
     job.keepVideo = m_recordedMode == kModeBriefAndVideo;
+    job.audio = audio;
+    job.logs = log;
+    job.logFormat = log.isEmpty() ? QString() : result.logFormat;
+    job.sourceLabel = result.sourceLabel.isEmpty() ? u"Desktop"_s : result.sourceLabel;
+    job.language = prefs->speechLanguage();
+    job.sensitivity = prefs->sensitivity();
+    job.noSubtitles = !prefs->saveSubtitles();
 
     // The CLI answers with a receipt in a folder of its own, fresh for this run. What it prints is not looked at.
     auto receiptDir = std::make_shared<QTemporaryDir>();
@@ -411,6 +756,8 @@ void Controller::startBrief(const RecordingResult &result)
     m_job = {};
     m_job.video = video;
     m_job.events = events;
+    m_job.audio = audio;
+    m_job.log = log;
     m_job.projectDir = folder;
     m_job.sessionsBefore = brief::sessionFolders(folder);
     m_job.started = QDateTime::currentDateTime();
@@ -423,16 +770,17 @@ void Controller::startBrief(const RecordingResult &result)
     m_brief->start(job);
 }
 
-void Controller::keepRecording(const QString &what)
+void Controller::keepRecording(const QString &what, bool problem)
 {
     const BriefJob job = std::exchange(m_job, {});
-    const QString where = QDir::toNativeSeparators(job.video);
+    const QString where = native(job.video);
+    const QString extras = extraFilesSentence(job.audio, job.log);
     // reelbrief-cli never moves or deletes the recording, so it should be there; the notice says so only if it is.
     if (QFileInfo::exists(job.video)) {
-        setNotice(u"%1 Your video is at %2."_s.arg(what, where));
+        setNotice((u"%1 Your video is at %2. %3"_s.arg(what, where, extras)).trimmed(), problem);
         setLastRecording(job.video);
     } else {
-        setNotice(u"%1 ReelBrief can't find your video at %2 any more."_s.arg(what, where));
+        setNotice((u"%1 ReelBrief can't find your video at %2 any more. %3"_s.arg(what, where, extras)).trimmed(), problem);
     }
     finishRecording();
 }
@@ -441,9 +789,9 @@ void Controller::onBriefFinished(bool ok)
 {
     if (m_phase != Phase::Processing)
         return;
-    setNotice({}); // "still being created" from a toggle meanwhile is no longer true
+    setNotice(m_resultNotice); // "still being created" from a toggle meanwhile is no longer true; a word about the recording stays
     if (m_brief->wasCancelled() || m_job.cancelled())
-        return keepRecording(u"Making your notes was stopped."_s);
+        return keepRecording(u"Making your notes was stopped."_s, false);
     if (!ok)
         return keepRecording(u"ReelBrief couldn't make your notes."_s);
     // The CLI exiting with 0 is not enough: the recording goes only once its receipt checks out (see
@@ -456,6 +804,7 @@ void Controller::onBriefFinished(bool ok)
     check.jobStart = m_job.started;
     check.jobId = m_job.id;
     check.wantVideo = m_job.keepVideo;
+    check.separateAudio = !m_job.audio.isEmpty(); // the kept video is then the CLI's combined .mov
     // The flag lives as long as the thread needs it, whatever becomes of m_job.
     const std::shared_ptr<std::atomic_bool> stop = m_job.stop;
     check.stop = stop.get();
@@ -478,39 +827,59 @@ void Controller::onVerified(const brief::Verdict &verdict)
     // Stop Making Notes / Quit cover the whole handoff, up to the moment the recording would be deleted: this is
     // that moment, on the thread that takes the cancellation, so nothing can slip in between.
     if (m_job.cancelled())
-        return keepRecording(u"Making your notes was stopped."_s);
+        return keepRecording(u"Making your notes was stopped."_s, false);
     if (!verdict.complete)
         qWarning().noquote() << "reelbrief-cli:" << verdict.why;
     if (!verdict.notes)
         return keepRecording(u"ReelBrief couldn't make your notes."_s);
     const BriefJob job = std::exchange(m_job, {});
-    const QString where = QDir::toNativeSeparators(job.video);
+    const QString where = native(job.video);
     m_aiPrompt = verdict.receipt.prompt;
     m_settings.setValue(u"lastPrompt"_s, m_aiPrompt);
     m_settings.setValue(u"lastPromptReport"_s, verdict.receipt.report);
     setLastRecording(verdict.receipt.report);
+    setLastSession(verdict.receipt.session);
+    setLatest(true);
     // Brief + Video: the recording goes only once the copy kept with the notes is confirmed to be a complete,
-    // identical, other file.
+    // identical (a phone's: combined) other file. On any doubt everything stays, and the notice names it.
     if (!verdict.complete) {
-        setNotice(QFileInfo::exists(job.video)
-                      ? u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1."_s.arg(where)
-                      : u"Your notes are ready, but ReelBrief couldn't find the video that should be kept with them."_s);
+        const QString extras = extraFilesSentence(job.audio, job.log);
+        setNotice((QFileInfo::exists(job.video)
+                       ? u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1. %2"_s.arg(where, extras)
+                       : u"Your notes are ready, but ReelBrief couldn't find the video that should be kept with them."_s).trimmed(), true);
         finishRecording();
         return;
     }
     // The notes exist, so the recording is no longer needed. Its name is still claimed by the recorder, so what
-    // is removed here is this recording's own file.
+    // is removed here is this recording's own file, its flags and a phone's microphone and log files.
     QFile::remove(job.events);
     QFile::remove(job.video);
+    if (!job.audio.isEmpty())
+        QFile::remove(job.audio);
+    if (!job.log.isEmpty())
+        QFile::remove(job.log);
     finishRecording();
+    if (m_quitWhenIdle)
+        return;
+
+    // "Brief Ready", worded like the Mac's notification; its own sound follows a moment after the message.
+    const brief::SessionStats stats = brief::sessionStats(verdict.receipt.session);
+    const QString project = QFileInfo(job.projectDir).fileName();
+    const QString projectName = project.isEmpty() ? native(job.projectDir) : project;
+    const QString body = stats.valid
+        ? u"%1 note%2%3 and %4 screenshots saved in %5."_s.arg(stats.notes).arg(stats.notes == 1 ? u""_s : u"s"_s)
+              .arg(stats.flagged > 0 ? u" (%1 flagged)"_s.arg(stats.flagged) : QString()).arg(stats.images).arg(projectName)
+        : u"Your notes and screenshots are saved in %1."_s.arg(projectName);
+    emit briefReady(u"Brief Ready"_s, body);
+    QTimer::singleShot(1000, this, [] { sounds::play(sounds::Cue::BriefReady); });
+    if (Prefs::instance()->reviewAfterRecording())
+        showReview(verdict.receipt.session);
 }
 
 void Controller::onFailed(const QString &message)
 {
-    m_ticker.stop();
-    if (m_pill)
-        m_pill->hide();
-    setNotice(message);
+    endCapture();
+    setNotice(message, true);
     finishRecording();
 }
 
@@ -519,6 +888,12 @@ void Controller::preview(bool recording, int seconds, int flags, bool keysLit)
     m_ticker.stop();
     m_pulseTimer.stop();
     m_keysTimer.stop();
+    if (recording && !locked()) {
+        const Source *source = effectiveSource();
+        m_recordedSource = source ? *source : Source{};
+        m_recordedLabel = computeSourceLabel();
+        m_recordedMode = m_mode;
+    }
     setPhase(recording ? Phase::Recording : Phase::Idle);
     m_seconds = seconds;
     m_flags = flags;
@@ -560,12 +935,14 @@ void Controller::flagClick()
 
 void Controller::addFlag(bool viaKeys)
 {
-    if (!recording())
+    // Flags belong to the notes: a Video-only recording has none (the Mac's flagMoment ignores them too).
+    if (!recording() || m_recordedMode == kModeVideo)
         return;
     ++m_flags;
     m_flagLog.append({(m_clock.isValid() ? m_clock.elapsed() / 1000.0 : 0.0) + m_startOffsetSec, viaKeys});
     m_flagPulse = true;
     m_pulseTimer.start();
+    sounds::play(sounds::Cue::Flag);
     if (viaKeys) {
         m_keysLit = true;
         m_keysTimer.start();
@@ -626,6 +1003,78 @@ void Controller::quit()
     });
 }
 
+// ---- Windows --------------------------------------------------------------------------------------------------
+
+QQuickWindow *Controller::showWindow(QPointer<QQuickWindow> &slot, const QString &type)
+{
+    if (!slot)
+        slot = createWindow(type);
+    hidePanel(); // the panel closes when it loses focus anyway; this is the same without the flicker
+    slot->show();
+    slot->raise();
+    slot->requestActivate();
+    return slot;
+}
+
+void Controller::showSettings()
+{
+    showWindow(m_settingsWindow, u"SettingsWindow"_s);
+}
+
+void Controller::showSetup()
+{
+    showWindow(m_setupWindow, u"SetupWindow"_s);
+}
+
+void Controller::showReview(const QString &sessionDir)
+{
+    if (sessionDir.isEmpty())
+        return;
+    if (!m_reviewWindow)
+        m_reviewWindow = createWindow(u"ReviewWindow"_s);
+    m_reviewWindow->setProperty("sessionDir", sessionDir);
+    showWindow(m_reviewWindow, u"ReviewWindow"_s);
+}
+
+// The review window saved: its FEEDBACK.md and prompt are now the latest, like a brief that just finished.
+void Controller::briefReviewed(const QString &reportPath, const QString &prompt)
+{
+    m_aiPrompt = prompt;
+    m_settings.setValue(u"lastPrompt"_s, prompt);
+    m_settings.setValue(u"lastPromptReport"_s, reportPath);
+    setLastRecording(reportPath);
+    setLastSession(QFileInfo(reportPath).absolutePath());
+    setLatest(true);
+}
+
+void Controller::openNotes()
+{
+    const QString report = m_lastSession.isEmpty() ? QString() : m_lastSession + u"/FEEDBACK.md"_s;
+    if (report.isEmpty() || !QFileInfo::exists(report)) {
+        setNotice(report.isEmpty() ? u"There are no notes yet."_s
+                                   : u"ReelBrief can't find your notes at %1 any more."_s.arg(native(report)), true);
+        return;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(report));
+}
+
+void Controller::showInFolder()
+{
+    const bool video = latestKind() == u"video";
+    const QString path = video ? m_lastVideo : (m_lastSession.isEmpty() ? QString() : m_lastSession + u"/FEEDBACK.md"_s);
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        setNotice(path.isEmpty() ? u"There is nothing to show yet."_s
+                                 : u"ReelBrief can't find %1 any more."_s.arg(native(path)), true);
+        return;
+    }
+    revealInFolder(path);
+}
+
+void Controller::reviewLatest()
+{
+    showReview(m_lastSession);
+}
+
 QQuickWindow *Controller::pillWindow()
 {
     if (!m_pill) {
@@ -673,4 +1122,223 @@ QQuickWindow *Controller::createWindow(const QString &type)
         qFatal("cannot create %s: %s", qPrintable(type), qPrintable(component.errorString()));
     obj->setParent(this);
     return qobject_cast<QQuickWindow *>(obj);
+}
+
+// ---- Shortcuts ------------------------------------------------------------------------------------------------
+
+void Controller::attachHotkeys(GlobalHotkeys *hotkeys)
+{
+    m_hotkeys = hotkeys;
+    if (!hotkeys)
+        return;
+    connect(hotkeys, &GlobalHotkeys::toggleRequested, this, &Controller::toggle);
+    connect(hotkeys, &GlobalHotkeys::flagRequested, this, &Controller::flag);
+    connect(hotkeys, &GlobalHotkeys::problemChanged, this, &Controller::onHotkeyProblemChanged);
+    onHotkeyProblemChanged();
+}
+
+QString Controller::hotkeyProblem() const
+{
+    return m_hotkeys ? m_hotkeys->problem() : QString();
+}
+
+void Controller::onHotkeyProblemChanged()
+{
+    emit hotkeyProblemChanged();
+    // Said once as a notice (the panel and the settings keep saying it): a taken key stays taken at every recording.
+    const QString problem = hotkeyProblem();
+    if (!problem.isEmpty() && problem != m_shownHotkeyProblem) {
+        m_shownHotkeyProblem = problem;
+        setNotice(problem);
+    }
+}
+
+void Controller::setFlagHotkey(bool on)
+{
+    if (m_hotkeys)
+        m_hotkeys->setFlagEnabled(on);
+}
+
+// ---- "Screen or Device" ----------------------------------------------------------------------------------------
+
+QList<Controller::Source> Controller::buildSources() const
+{
+    QList<Source> list;
+#ifdef Q_OS_WIN
+    // One row per screen, the main one first.
+    QScreen *primary = QGuiApplication::primaryScreen();
+    QList<QScreen *> screens = QGuiApplication::screens();
+    if (primary && screens.removeOne(primary))
+        screens.prepend(primary);
+    for (QScreen *screen : std::as_const(screens)) {
+        Source s;
+        s.screenName = screen->name();
+        s.id = u"screen:"_s + s.screenName;
+        s.title = screen == primary ? u"Desktop (Main Screen)"_s : screenLabel(screen);
+        list.append(s);
+    }
+#endif
+    if (list.isEmpty()) {
+        // The system picks (the Linux portal's share picker): one row, no screen name to hand over.
+        Source s;
+        s.id = u"screen:"_s;
+#ifdef Q_OS_WIN
+        s.title = u"Desktop (Main Screen)"_s;
+#else
+        s.title = u"Screen"_s;
+#endif
+        list.append(s);
+    }
+    for (const AndroidDevice &device : m_phones) {
+        Source s;
+        s.id = u"phone:"_s + device.serial;
+        s.device = device;
+        s.phone = true;
+        s.ready = device.ready();
+        s.title = device.label();
+        s.hint = s.ready ? QString() : u"Allow USB debugging on the phone"_s;
+        list.append(s);
+    }
+    return list;
+}
+
+const Controller::Source *Controller::effectiveSource() const
+{
+    if (locked())
+        return &m_recordedSource; // frozen: what is being recorded, whatever the list says now
+    for (const Source &s : m_sources)
+        if (s.id == m_sourceId && s.ready)
+            return &s;
+    return m_sources.isEmpty() ? nullptr : &m_sources.first();
+}
+
+QString Controller::selectedSource() const
+{
+    const Source *s = effectiveSource();
+    return s ? s->id : QString();
+}
+
+bool Controller::phoneSelected() const
+{
+    const Source *s = effectiveSource();
+    return s && s->phone;
+}
+
+QVariantList Controller::sources() const
+{
+    QVariantList list;
+    for (const Source &s : m_sources) {
+        list.append(QVariantMap{
+            {u"id"_s, s.id},
+            {u"kind"_s, s.phone ? u"phone"_s : u"screen"_s},
+            {u"title"_s, s.title},
+            {u"ready"_s, s.ready},
+            {u"hint"_s, s.hint},
+        });
+    }
+    return list;
+}
+
+QString Controller::phoneHint() const
+{
+    if (!m_phones.isEmpty())
+        return {};
+    return m_phoneMissing.isEmpty() ? u"Connect an Android phone with USB debugging on."_s : m_phoneMissing;
+}
+
+QString Controller::computeSourceLabel() const
+{
+    const Source *s = effectiveSource();
+    if (s && s->phone)
+        return s->device.model.isEmpty() ? s->device.serial : s->device.model;
+    const Prefs *prefs = Prefs::instance();
+    if (!prefs->onlyAppId().isEmpty() && !prefs->onlyAppName().isEmpty())
+        return prefs->onlyAppName();
+    return u"Desktop"_s;
+}
+
+QString Controller::sourceLabel() const
+{
+    return locked() ? m_recordedLabel : computeSourceLabel();
+}
+
+void Controller::rebuildSources()
+{
+    m_sources = buildSources();
+    if (!locked()) {
+        // A chosen phone that went away (or is not ready any more) means the main screen again, like the Mac.
+        bool found = m_sourceId.isEmpty();
+        for (const Source &s : std::as_const(m_sources))
+            found = found || (s.id == m_sourceId && s.ready);
+        if (!found)
+            m_sourceId.clear();
+    }
+    emit sourcesChanged();
+    emit sourceLabelChanged();
+}
+
+void Controller::selectSource(const QString &id)
+{
+    if (locked())
+        return;
+    for (const Source &s : std::as_const(m_sources)) {
+        if (s.id == id && s.ready) {
+            m_sourceId = id;
+            emit sourcesChanged();
+            emit sourceLabelChanged();
+            return;
+        }
+    }
+}
+
+void Controller::setScanning(bool scanning)
+{
+    if (scanning == m_scanning)
+        return;
+    m_scanning = scanning;
+    emit scanningChanged();
+}
+
+void Controller::refreshSources()
+{
+    rebuildSources(); // the screens may have changed
+    // Tests and screenshots run with the fake recorder: they never look for phones (previewSources fills the list).
+    if (qEnvironmentVariableIsSet("REELBRIEF_FAKE_RECORDER"))
+        return;
+    if (!m_scanner) {
+        m_scanner = new AndroidDeviceScanner(this);
+        connect(m_scanner, &AndroidDeviceScanner::devicesChanged, this, [this](const QList<AndroidDevice> &devices) {
+            m_phones = devices;
+            if (!devices.isEmpty() || !m_scanner->adbProgram().isEmpty())
+                m_phoneMissing.clear();
+            rebuildSources();
+        });
+        connect(m_scanner, &AndroidDeviceScanner::scanningChanged, this, &Controller::setScanning);
+        connect(m_scanner, &AndroidDeviceScanner::missingTool, this, [this](const QString &sentence) {
+            m_phoneMissing = sentence;
+            emit sourcesChanged();
+        });
+    }
+    m_scanner->refresh();
+}
+
+void Controller::previewSources(const QList<AndroidDevice> &phones)
+{
+    m_phones = phones;
+    rebuildSources();
+}
+
+// The recorder of the chosen source: this computer's screen, or the phone (made when first needed).
+Recorder *Controller::recorderForSelection()
+{
+    const Source *source = effectiveSource();
+    if (!source || !source->phone)
+        return m_desktop;
+    if (!m_phone) {
+        m_phone = new AndroidRecorder(source->device, this);
+        connectRecorder(m_phone);
+    } else {
+        m_phone->setDevice(source->device);
+    }
+    return m_phone;
 }

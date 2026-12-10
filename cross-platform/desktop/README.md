@@ -42,8 +42,8 @@ Each command is one line to the running instance and one line back. The client s
 | Command | Reply (stdout) | Exit code |
 |---|---|---|
 | `reelbrief-desktop` / `--panel` | `ok` (panel opens/closes). Without a running instance a plain launch becomes the instance | 0 |
-| `--toggle` | `ok recording` (started at once) / `ok starting` (capture is being set up; the pill and the clock begin at the first frame) / `ok stopped` / `error: <plain sentence>` when this computer cannot record or the last recording is still being saved | 0 / 1 |
-| `--flag` | `ok flags=N` (lights the key caps like the hotkey does) / `error: not recording` | 0 / 1 |
+| `--toggle` | `ok recording` (started at once) / `ok starting` (capture is being set up; the pill and the clock begin at the first frame) / `ok asking` (the setting "Ask before recording" is on: the question is open, its answer starts the recording) / `ok stopped` / `error: <plain sentence>` when this computer cannot record or the last recording is still being saved | 0 / 1 |
+| `--flag` | `ok flags=N` (lights the key caps like the hotkey does) / `error: not recording` / `error: flags are not used in Video mode` | 0 / 1 |
 | `--status` | `ok idle` / `ok starting` / `ok recording MM:SS flags=N` (`H:MM:SS` after an hour) / `ok saving` (finishing the file after Stop) / `ok processing` (the notes are being made) | 0 |
 | `--last` | `ok <path>`: the `FEEDBACK.md` of the last brief, the `.mp4` in the videos folder after a Video recording, or the recording itself when no brief could be made (this run only) / `error: no recording yet` | 0 / 1 |
 | `--copy` | `ok` (the AI prompt of the last finished brief to the clipboard; the sample prompt until there is one) | 0 |

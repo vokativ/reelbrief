@@ -78,6 +78,10 @@ void WinRecorder::start(const RecordingOptions &options)
         emit failed(reason);
         return;
     }
+    if (!options.screen.isEmpty() && !winmedia::screenExists(options.screen)) {
+        emit failed(winmedia::kScreenGoneMessage);
+        return;
+    }
     releaseStem(); // the caller forgot the last recording: its name is free now
     const QString dir = recordingsDir();
     QDir().mkpath(dir);
@@ -107,6 +111,8 @@ void WinRecorder::start(const RecordingOptions &options)
     config.soundPath = m_sound;
     config.microphone = options.microphone;
     config.computerSound = options.computerSound;
+    config.screen = options.screen;
+    config.onlyAppPath = options.onlyAppPath;
     // Both callbacks run on the capture thread: hand them to this object's thread.
     winmedia::Session::Callbacks callbacks;
     callbacks.started = [this](const winmedia::SessionStart &first) {

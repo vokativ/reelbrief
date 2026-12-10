@@ -7,7 +7,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QSet>
 #include <QUuid>
+
+#include <algorithm>
 
 #ifndef Q_OS_WIN
 #include <csignal>
@@ -31,27 +34,97 @@ QStringList cliArguments(const Job &job)
         args << u"--receipt"_s << job.receiptFile;
     if (!job.jobId.isEmpty())
         args << u"--job"_s << job.jobId;
+    if (!job.audio.isEmpty())
+        args << u"--audio"_s << job.audio;
+    if (!job.logs.isEmpty())
+        args << u"--logs"_s << job.logs;
+    if (!job.logFormat.isEmpty())
+        args << u"--log-format"_s << job.logFormat;
+    if (!job.sourceLabel.isEmpty())
+        args << u"--source-label"_s << job.sourceLabel;
+    if (!job.language.isEmpty())
+        args << u"--language"_s << job.language;
+    if (!job.sensitivity.isEmpty())
+        args << u"--sensitivity"_s << job.sensitivity;
+    if (job.noSubtitles)
+        args << u"--no-subtitles"_s;
     if (job.keepVideo)
         args << u"--keep-video"_s << u"--keep-copy"_s;
     return args;
 }
 
-QByteArray eventsJson(const QList<Flag> &flags, int videoWidth, int videoHeight)
+QByteArray eventsJson(const QList<Flag> &flags, int videoWidth, int videoHeight, const QJsonArray &inputEvents,
+                      bool accessibilityLabels)
 {
-    QJsonArray events;
+    QList<QJsonObject> all;
+    all.reserve(flags.size() + inputEvents.size());
     for (const Flag &flag : flags) {
-        events.append(QJsonObject{
+        all.append(QJsonObject{
             {u"timeSec"_s, qRound64(flag.timeSec * 1000.0) / 1000.0},
             {u"kind"_s, u"flag"_s},
             {u"flagSource"_s, flag.viaKeys ? u"hotkey"_s : u"button"_s},
         });
     }
+    for (const QJsonValue &event : inputEvents)
+        if (event.isObject())
+            all.append(event.toObject());
+    // Stable: at the same time a flag stays before the click that came with it.
+    std::stable_sort(all.begin(), all.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value(u"timeSec"_s).toDouble() < b.value(u"timeSec"_s).toDouble();
+    });
+    QJsonArray events;
+    for (const QJsonObject &event : std::as_const(all))
+        events.append(event);
     QJsonObject log{{u"version"_s, 1}, {u"events"_s, events}};
     if (videoWidth > 0 && videoHeight > 0) {
         log.insert(u"videoWidth"_s, videoWidth);
         log.insert(u"videoHeight"_s, videoHeight);
     }
+    if (accessibilityLabels)
+        log.insert(u"accessibilityLabels"_s, true);
     return QJsonDocument(log).toJson(QJsonDocument::Compact);
+}
+
+QStringList phoneMuxArguments(const QString &video, const QString &micWav, const QString &output)
+{
+    return {u"-hide_banner"_s, u"-nostdin"_s, u"-loglevel"_s, u"error"_s, u"-y"_s,
+            u"-i"_s, video, u"-i"_s, micWav,
+            u"-map"_s, u"0:v"_s, u"-map"_s, u"1:a"_s,
+            u"-c:v"_s, u"copy"_s, u"-c:a"_s, u"aac"_s,
+            u"-metadata:s:a:0"_s, u"title=Microphone"_s,
+            u"-metadata:s:a:0"_s, u"handler_name=Microphone"_s,
+            output};
+}
+
+SessionStats sessionStats(const QString &sessionDir)
+{
+    SessionStats stats;
+    QFile file(QDir(sessionDir).filePath(u"session.json"_s));
+    if (!file.open(QIODevice::ReadOnly))
+        return stats;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject() || !doc.object().value(u"notes"_s).isArray())
+        return stats;
+    QSet<QString> images;
+    for (const QJsonValue &value : doc.object().value(u"notes"_s).toArray()) {
+        const QJsonObject note = value.toObject();
+        if (note.value(u"isRemoved"_s).toBool())
+            continue;
+        ++stats.notes;
+        if (note.value(u"isFlagged"_s).toBool())
+            ++stats.flagged;
+        for (const QJsonValue &shotValue : note.value(u"shots"_s).toArray()) {
+            const QJsonObject shot = shotValue.toObject();
+            for (const QString &key : {u"imagePath"_s, u"beforeImagePath"_s, u"contextImagePath"_s}) {
+                const QString path = shot.value(key).toString();
+                if (!path.isEmpty())
+                    images.insert(path);
+            }
+        }
+    }
+    stats.images = int(images.size());
+    stats.valid = true;
+    return stats;
 }
 
 QString videoFileName(const QDateTime &time)
@@ -247,7 +320,7 @@ Verdict verifyReceipt(const ReceiptCheck &check)
         return v;
     }
 
-    // Brief + Video: a copy of the recording inside the session, that holds the same bytes.
+    // Brief + Video: a copy of the recording inside the session.
     if (r.video.isEmpty() || !QDir::isAbsolutePath(r.video))
         return reject(u"the receipt names no kept video"_s);
     const QFileInfo kept(r.video);
@@ -259,8 +332,12 @@ Verdict verifyReceipt(const ReceiptCheck &check)
     const QFileInfo original(check.source);
     if (!original.isFile() || sameFile(r.video, check.source))
         return reject(u"the kept video is the recording itself"_s);
-    if (kept.size() != original.size() || !sameContents(r.video, check.source, check.stop))
+    // With a separate audio file the kept video is the CLI's combined .mov (a new file): there are no bytes to compare.
+    // Otherwise it is the recording's own copy, and holds exactly its bytes.
+    if (!check.separateAudio && (kept.size() != original.size() || !sameContents(r.video, check.source, check.stop)))
         return reject(stopped() ? u"it was stopped"_s : u"the kept video differs from the recording"_s);
+    if (stopped())
+        return reject(u"it was stopped"_s);
     v.video = true;
     v.complete = true;
     return v;

@@ -1,6 +1,7 @@
 // The brief runner's pure parts: the reelbrief-cli arguments, the events.json the app writes for it, the video
 // file name, how the CLI's receipt is checked, and where the CLI is looked for. No process is started (but the cancel).
 #include "briefrunner.h"
+#include "inputlog.h"
 #include "process_helpers.h"
 
 #include <QDir>
@@ -73,6 +74,44 @@ private slots:
         QCOMPARE(brief::cliArguments(job), (QStringList{u"a.mp4"_s, u"--project"_s, u"p"_s}));
     }
 
+    void aPhoneAndTheSettingsOfTheBriefGoToTheCli()
+    {
+        brief::Job job;
+        job.video = u"/rec/phone.mp4"_s;
+        job.projectDir = u"/docs/p"_s;
+        job.eventsFile = u"/rec/phone.events.json"_s;
+        job.jobId = u"job-1"_s;
+        job.audio = u"/rec/phone.mic.wav"_s;
+        job.logs = u"/rec/phone.logcat.txt"_s;
+        job.logFormat = u"android"_s;
+        job.sourceLabel = u"Android \u00b7 Pixel 8"_s;
+        job.language = u"de-DE"_s;
+        job.sensitivity = u"high"_s;
+        job.noSubtitles = true;
+        job.keepVideo = true;
+        QCOMPARE(brief::cliArguments(job),
+                 (QStringList{u"/rec/phone.mp4"_s, u"--project"_s, u"/docs/p"_s, u"--events"_s, u"/rec/phone.events.json"_s,
+                              u"--job"_s, u"job-1"_s, u"--audio"_s, u"/rec/phone.mic.wav"_s, u"--logs"_s,
+                              u"/rec/phone.logcat.txt"_s, u"--log-format"_s, u"android"_s, u"--source-label"_s,
+                              u"Android \u00b7 Pixel 8"_s, u"--language"_s, u"de-DE"_s, u"--sensitivity"_s, u"high"_s,
+                              u"--no-subtitles"_s, u"--keep-video"_s, u"--keep-copy"_s}));
+    }
+
+    void aDesktopBriefNamesItsSourceAndLeavesTheRestAtTheCliDefaults()
+    {
+        brief::Job job;
+        job.video = u"a.mp4"_s;
+        job.projectDir = u"p"_s;
+        job.sourceLabel = u"Desktop"_s;
+        job.sensitivity = u"medium"_s;
+        const QStringList args = brief::cliArguments(job);
+        QCOMPARE(args, (QStringList{u"a.mp4"_s, u"--project"_s, u"p"_s, u"--source-label"_s, u"Desktop"_s,
+                                    u"--sensitivity"_s, u"medium"_s}));
+        // Subtitles are written unless they are switched off; no language means the CLI detects it.
+        QVERIFY(!args.contains(u"--no-subtitles"));
+        QVERIFY(!args.contains(u"--language"));
+    }
+
     void pathsWithSpacesStayOneArgument()
     {
         brief::Job job;
@@ -106,6 +145,78 @@ private slots:
         QVERIFY(log.value(u"events"_s).isArray());
         QVERIFY(log.value(u"events"_s).toArray().isEmpty());
         QVERIFY(!log.contains(u"videoWidth"_s) && !log.contains(u"videoHeight"_s));
+    }
+
+    void clicksAndAppSwitchesAreMergedWithTheFlagsInTimeOrder()
+    {
+        InputEvent switched;
+        switched.timeSec = 0;
+        switched.kind = u"appSwitch"_s;
+        switched.appName = u"Shop"_s;
+        InputEvent click;
+        click.timeSec = 3.6;
+        click.kind = u"click"_s;
+        click.x = 900;
+        click.y = 460;
+        click.button = u"left"_s;
+        click.appName = u"Shop"_s;
+        click.windowTitle = u"Checkout"_s;
+        click.elementLabel = u"\"Pay\" button"_s;
+        InputEvent sameTime = click; // a click at the very moment of a flag: the flag stays first
+        sameTime.timeSec = 12.4;
+        const QByteArray json = brief::eventsJson({{12.4, true}, {1.0, false}}, 2880, 1800,
+                                                  inputlog::toJsonArray({click, switched, sameTime}), true);
+        const QJsonObject log = QJsonDocument::fromJson(json).object();
+        QCOMPARE(log.value(u"videoWidth"_s).toInt(), 2880);
+        QCOMPARE(log.value(u"videoHeight"_s).toInt(), 1800);
+        QCOMPARE(log.value(u"accessibilityLabels"_s).toBool(), true);
+        const QJsonArray events = log.value(u"events"_s).toArray();
+        QCOMPARE(events.size(), 5);
+        QStringList order;
+        QList<double> times;
+        for (const QJsonValue &e : events) {
+            order << e.toObject().value(u"kind"_s).toString();
+            times << e.toObject().value(u"timeSec"_s).toDouble();
+        }
+        QCOMPARE(order, (QStringList{u"appSwitch"_s, u"flag"_s, u"click"_s, u"flag"_s, u"click"_s}));
+        QCOMPARE(times, (QList<double>{0.0, 1.0, 3.6, 12.4, 12.4}));
+        // The click keeps everything the engine reads.
+        const QJsonObject c = events.at(2).toObject();
+        QCOMPARE(c.value(u"x"_s).toInt(), 900);
+        QCOMPARE(c.value(u"y"_s).toInt(), 460);
+        QCOMPARE(c.value(u"button"_s).toString(), u"left"_s);
+        QCOMPARE(c.value(u"appName"_s).toString(), u"Shop"_s);
+        QCOMPARE(c.value(u"windowTitle"_s).toString(), u"Checkout"_s);
+        QCOMPARE(c.value(u"elementLabel"_s).toString(), u"\"Pay\" button"_s);
+        // The flag is the app's own entry, not a copy of the input events.
+        QCOMPARE(events.at(1).toObject().value(u"flagSource"_s).toString(), u"button"_s);
+        QCOMPARE(events.at(3).toObject().value(u"flagSource"_s).toString(), u"hotkey"_s);
+    }
+
+    void clicksThatWereNotNamedDoNotClaimAccessibilityLabels()
+    {
+        const QJsonObject log = QJsonDocument::fromJson(brief::eventsJson({}, 1920, 1080, {}, false)).object();
+        QVERIFY(!log.contains(u"accessibilityLabels"_s));
+    }
+
+    void aPhonesMicrophoneIsMuxedIntoItsVideoAsAnAacTrackTitledMicrophone()
+    {
+        const QStringList args = brief::phoneMuxArguments(u"v.mp4"_s, u"mic.wav"_s, u"out.partial.mp4"_s);
+        QCOMPARE(args.last(), u"out.partial.mp4"_s);
+        const qsizetype video = args.indexOf(u"v.mp4"_s), mic = args.indexOf(u"mic.wav"_s);
+        QVERIFY(video > 0 && mic > video && args.at(video - 1) == u"-i"_s && args.at(mic - 1) == u"-i"_s);
+        const auto has = [&](std::initializer_list<QString> sequence) {
+            const QStringList wanted(sequence);
+            for (qsizetype i = 0; i + wanted.size() <= args.size(); ++i)
+                if (args.mid(i, wanted.size()) == wanted)
+                    return true;
+            return false;
+        };
+        QVERIFY(has({u"-map"_s, u"0:v"_s, u"-map"_s, u"1:a"_s}));
+        QVERIFY(has({u"-c:v"_s, u"copy"_s, u"-c:a"_s, u"aac"_s}));
+        QVERIFY(has({u"-metadata:s:a:0"_s, u"title=Microphone"_s}));
+        QVERIFY(has({u"-metadata:s:a:0"_s, u"handler_name=Microphone"_s}));
+        QVERIFY(args.contains(u"-y"_s));
     }
 
     void videoFileNameIsTheMacName()
@@ -221,7 +332,7 @@ private:
         {
             write(receipt, QJsonDocument(object).toJson(QJsonDocument::Compact));
         }
-        brief::Verdict verdict(bool wantVideo) const
+        brief::Verdict verdict(bool wantVideo, bool separateAudio = false) const
         {
             brief::ReceiptCheck check;
             check.receiptFile = receipt;
@@ -231,6 +342,7 @@ private:
             check.jobStart = start;
             check.jobId = jobId;
             check.wantVideo = wantVideo;
+            check.separateAudio = separateAudio;
             return brief::verifyReceipt(check);
         }
     };
@@ -423,6 +535,64 @@ private slots:
             QVERIFY2(!v.video && !v.complete && !v.why.isEmpty(), c.name); // ... but the recording must stay
             // Without Brief + Video nobody asks for a kept video.
             QVERIFY2(run.verdict(false).complete, c.name);
+        }
+    }
+
+    // A phone's microphone file goes to the CLI with --audio: the kept video is then the combined .mov, a new file whose
+    // bytes are not the recording's. It still has to be a real file inside the session that is not the recording.
+    void aKeptVideoThatCombinesTheSeparateAudioIsAcceptedWithoutByteEquality()
+    {
+        Run run;
+        QVERIFY(run.root.isValid());
+        run.make();
+        write(run.kept, QByteArray("a different, longer combined movie"));
+        QVERIFY(!run.verdict(true).complete); // the plain check wants the recording's own bytes ...
+        const brief::Verdict v = run.verdict(true, /*separateAudio*/ true);
+        QVERIFY2(v.complete, qPrintable(v.why)); // ... the combined one does not
+        QVERIFY(v.notes && v.video);
+
+        struct Case {
+            const char *name;
+            std::function<void(Run &, QJsonObject &)> spoil;
+        };
+        const QList<Case> cases = {
+            {"no kept video named", [](Run &, QJsonObject &o) { o.insert(u"video"_s, QJsonValue::Null); }},
+            {"the kept video is gone", [](Run &run, QJsonObject &) { QFile::remove(run.kept); }},
+            {"the kept video is empty", [](Run &run, QJsonObject &) { write(run.kept, ""); }},
+            {"the kept video is the recording itself", [](Run &run, QJsonObject &o) { o.insert(u"video"_s, run.source); }},
+            {"the kept video is a folder", [](Run &run, QJsonObject &o) {
+                 QVERIFY(QDir().mkpath(run.session + u"/folder.mov"_s));
+                 o.insert(u"video"_s, run.session + u"/folder.mov"_s);
+             }},
+            {"the kept video is outside the session",
+             [](Run &run, QJsonObject &o) {
+                 write(run.root.filePath(u"elsewhere/kept.mov"_s), QByteArray("combined"));
+                 o.insert(u"video"_s, run.root.filePath(u"elsewhere/kept.mov"_s));
+             }},
+#ifndef Q_OS_WIN
+            {"the kept video is a link to the recording",
+             [](Run &run, QJsonObject &o) {
+                 QVERIFY(QFile::link(run.source, run.session + u"/link.mov"_s));
+                 o.insert(u"video"_s, run.session + u"/link.mov"_s);
+             }},
+            {"the kept video is a hard link to the recording",
+             [](Run &run, QJsonObject &o) {
+                 QVERIFY(::link(QFile::encodeName(run.source).constData(), QFile::encodeName(run.session + u"/hard.mov"_s).constData()) == 0);
+                 o.insert(u"video"_s, run.session + u"/hard.mov"_s);
+             }},
+#endif
+        };
+        for (const Case &c : cases) {
+            Run broken;
+            QVERIFY(broken.root.isValid());
+            broken.make();
+            write(broken.kept, QByteArray("a different, longer combined movie"));
+            QJsonObject object = broken.object();
+            c.spoil(broken, object);
+            broken.writeReceipt(object);
+            const brief::Verdict bad = broken.verdict(true, true);
+            QVERIFY2(bad.notes, c.name);
+            QVERIFY2(!bad.video && !bad.complete && !bad.why.isEmpty(), c.name);
         }
     }
 
@@ -637,6 +807,29 @@ private slots:
         // The child that ignored SIGTERM went with the group.
         QTRY_VERIFY_WITH_TIMEOUT(processIsGone(child), 5000);
 #endif
+    }
+
+    void aSessionKnowsItsNotesFlagsAndPictures()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(!brief::sessionStats(dir.path()).valid); // no session.json
+        const QJsonObject shotA{{u"imagePath"_s, u"screenshots/a.png"_s}, {u"beforeImagePath"_s, u"screenshots/a-before.png"_s}};
+        const QJsonObject shotB{{u"imagePath"_s, u"screenshots/a.png"_s}}; // the same picture, reused by another note
+        const QJsonArray notes{
+            QJsonObject{{u"index"_s, 1}, {u"isFlagged"_s, true}, {u"shots"_s, QJsonArray{shotA}}},
+            QJsonObject{{u"index"_s, 2}, {u"shots"_s, QJsonArray{shotB}}},
+            QJsonObject{{u"index"_s, 3}, {u"isRemoved"_s, true}, {u"isFlagged"_s, true},
+                        {u"shots"_s, QJsonArray{QJsonObject{{u"imagePath"_s, u"screenshots/gone.png"_s}}}}},
+        };
+        write(dir.filePath(u"session.json"_s), QJsonDocument(QJsonObject{{u"notes"_s, notes}}).toJson());
+        const brief::SessionStats stats = brief::sessionStats(dir.path());
+        QVERIFY(stats.valid);
+        QCOMPARE(stats.notes, 2);     // the removed one does not count
+        QCOMPARE(stats.flagged, 1);
+        QCOMPARE(stats.images, 2);    // a.png and a-before.png, once each
+        write(dir.filePath(u"session.json"_s), "not json");
+        QVERIFY(!brief::sessionStats(dir.path()).valid);
     }
 
     void folderDefaultsAreReelBriefFoldersInTheUsersDirectories()

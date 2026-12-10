@@ -67,7 +67,14 @@ set(QML_FILES
   MenuRow.qml
   PillWindow.qml
   PanelWindow.qml
-  AboutWindow.qml)
+  AboutWindow.qml
+  SourcePicker.qml
+  ProjectPicker.qml
+  SettingsRow.qml
+  SetupWindow.qml
+  SettingsWindow.qml
+  ReviewWindow.qml
+  RecordingPromptWindow.qml)
 set(QML_SOURCES)
 foreach(f IN LISTS QML_FILES)
   set(path "${CMAKE_CURRENT_SOURCE_DIR}/src/qml/${f}")
@@ -80,6 +87,8 @@ qt_add_qml_module(reelbrief-ui
   URI ReelBrief
   VERSION 1.0
   RESOURCE_PREFIX /qt/qml
+  # ReviewModel is a QAbstractListModel: qmllint finds that type in QtQml.Models.
+  DEPENDENCIES QtQml.Models
   OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ReelBrief
   QML_FILES ${QML_SOURCES}
   SOURCES
@@ -95,6 +104,11 @@ qt_add_qml_module(reelbrief-ui
     src/androidrecorder.h src/androidrecorder.cpp
     src/hotkeys.h src/hotkeys.cpp
     src/inputlog.h src/inputlog.cpp
+    src/prefs.h src/prefs.cpp
+    src/sounds.h src/sounds.cpp
+    src/setupcheck.h src/setupcheck.cpp
+    src/reviewmodel.h src/reviewmodel.cpp
+    src/appwindows.h src/appwindows.cpp
 )
 # Linux capture backend: gpu-screen-recorder + ffmpeg (both run as programs, nothing is linked). Other
 # platforms get a recorder that says plainly that recording is not available yet.
@@ -120,6 +134,14 @@ set_source_files_properties("${FONT_XBOLD}" PROPERTIES QT_RESOURCE_ALIAS fonts/B
 set_source_files_properties("${FONT_MONO}"  PROPERTIES QT_RESOURCE_ALIAS fonts/JetBrainsMono.ttf)
 qt_add_resources(reelbrief-ui fonts PREFIX / FILES "${FONT_BOLD}" "${FONT_XBOLD}" "${FONT_MONO}")
 
+# The Mac app's sound cues as WAV (QSoundEffect plays WAV only), compiled into the binary.
+file(GLOB SOUND_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/sounds/*.wav")
+foreach(f IN LISTS SOUND_FILES)
+  get_filename_component(name "${f}" NAME)
+  set_source_files_properties("${f}" PROPERTIES QT_RESOURCE_ALIAS "sounds/${name}")
+endforeach()
+qt_add_resources(reelbrief-ui sounds PREFIX / FILES ${SOUND_FILES})
+
 target_include_directories(reelbrief-ui PUBLIC src)
 target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Multimedia)
 if(MSVC)
@@ -142,7 +164,7 @@ if(WIN32)
   # user32: SetWindowDisplayAffinity (pill out of capture), RegisterHotKey, low-level mouse hook, SetWinEventHook.
   # d3d11/dxgi/mf*/avrt/ksuser: the recorder. uiautomationcore/oleaut32/version: names of clicked buttons and apps.
   target_link_libraries(reelbrief-ui PUBLIC user32 ole32 oleaut32 d3d11 dxgi mfplat mfreadwrite mfuuid mf avrt ksuser
-                                            uiautomationcore version)
+                                            uiautomationcore version dwmapi)
 endif()
 
 # --- The app --------------------------------------------------------------------------------
@@ -209,6 +231,13 @@ if(REELBRIEF_BUILD_TESTS)
   target_link_libraries(test_android PRIVATE reelbrief-ui Qt6::Test)
   add_test(NAME android COMMAND test_android)
   set_tests_properties(android PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `review`: the Check Your Notes model (session.json, suggestions, edits.json) and the setup check (doctor --json).
+  qt_add_executable(test_review tests/review_tests.cpp)
+  target_include_directories(test_review PRIVATE tests)
+  target_link_libraries(test_review PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Test)
+  add_test(NAME review COMMAND test_review)
+  set_tests_properties(review PROPERTIES ENVIRONMENT "${TEST_ENV}")
 
   # `inputlog`: click/app-switch events (screen to video pixels, events.json entries, what is never logged).
   qt_add_executable(test_inputlog tests/inputlog_tests.cpp)

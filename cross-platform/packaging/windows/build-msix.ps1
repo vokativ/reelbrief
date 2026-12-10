@@ -118,12 +118,12 @@ if (-not $MakeAppx) { throw "makeappx.exe not found: install the Windows 10/11 S
 $SdkBin = Split-Path -Parent $MakeAppx
 $MakePri = Join-Path $SdkBin "makepri.exe"
 if (-not (Test-Path $MakePri)) { $MakePri = Find-SdkTool "makepri.exe" }
-if (-not $MakePri) { throw "makepri.exe not found next to $MakeAppx: reinstall the Windows SDK" }
+if (-not $MakePri) { throw "makepri.exe not found next to ${MakeAppx}: reinstall the Windows SDK" }
 $SignTool = $null
 if ($SignPfx) {
     $SignTool = Join-Path $SdkBin "signtool.exe"
     if (-not (Test-Path $SignTool)) { $SignTool = Find-SdkTool "signtool.exe" }
-    if (-not $SignTool) { throw "signtool.exe not found next to $MakeAppx: reinstall the Windows SDK" }
+    if (-not $SignTool) { throw "signtool.exe not found next to ${MakeAppx}: reinstall the Windows SDK" }
 }
 
 Write-Host "==> Building reelbrief-cli (release)..."

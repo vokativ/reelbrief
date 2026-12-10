@@ -1,10 +1,15 @@
 #include "winmedia.h"
 
+#include "appwindows.h"
+
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QHash>
+#include <QRegion>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstring>
 #include <deque>
@@ -18,6 +23,8 @@
 #endif
 #include <windows.h>
 
+#include <dwmapi.h>
+
 #include <audioclient.h>
 #include <codecapi.h>
 #include <d3d11.h>
@@ -29,6 +36,10 @@
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <wrl/client.h>
+
+#ifdef _MSC_VER
+#pragma comment(lib, "dwmapi.lib") // cloaked windows and frames of the windows "only this app" looks at
+#endif
 
 using Microsoft::WRL::ComPtr;
 using namespace Qt::StringLiterals;
@@ -434,8 +445,9 @@ struct OutputPick {
     DXGI_OUTPUT_DESC desc{};
 };
 
-// The output of the primary monitor, with the adapter it hangs on (the device must be made on that adapter).
-bool findPrimaryOutput(OutputPick &pick)
+// The output of the monitor whose GDI device name is `screen` ("\\.\DISPLAY2"; QScreen::name() on Windows), or of the
+// primary monitor when `screen` is empty, with the adapter it hangs on (the device must be made on that adapter).
+bool findOutput(const QString &screen, OutputPick &pick)
 {
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
@@ -451,9 +463,15 @@ bool findPrimaryOutput(OutputPick &pick)
             DXGI_OUTPUT_DESC desc{};
             if (FAILED(output->GetDesc(&desc)) || !desc.AttachedToDesktop)
                 continue;
-            MONITORINFO info{};
-            info.cbSize = sizeof(info);
-            if (GetMonitorInfoW(desc.Monitor, &info) && (info.dwFlags & MONITORINFOF_PRIMARY) != 0) {
+            bool wanted = false;
+            if (screen.isEmpty()) {
+                MONITORINFO info{};
+                info.cbSize = sizeof(info);
+                wanted = GetMonitorInfoW(desc.Monitor, &info) && (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            } else {
+                wanted = QString::fromWCharArray(desc.DeviceName).compare(screen, Qt::CaseInsensitive) == 0;
+            }
+            if (wanted) {
                 pick.adapter = adapter;
                 pick.output = output;
                 pick.desc = desc;
@@ -463,17 +481,109 @@ bool findPrimaryOutput(OutputPick &pick)
     }
 }
 
-// The primary monitor through Desktop Duplication: the latest desktop image (kept on the GPU, so it can be repeated),
-// the mouse pointer drawn over it, and the result as NV12 for the encoder.
+// The windows that decide what "only this app" shows: every visible top-level window on the monitor in z-order, told
+// apart as the app's, ReelBrief's own (left out: the pill and the panel are not in the capture anyway) and the others'.
+class AppTracker {
+public:
+    explicit AppTracker(const QString &appPath) : m_app(appwindows::normalizedPath(appPath)), m_ownPid(GetCurrentProcessId()) {}
+
+    // Where the app's windows can be seen on `monitor` right now.
+    QList<QRect> visible(const QRect &monitor)
+    {
+        m_windows.clear();
+        m_monitor = monitor;
+        EnumWindows(&AppTracker::collect, reinterpret_cast<LPARAM>(this)); // top of the z-order first
+        return visibleAppRects(m_windows, monitor);
+    }
+
+private:
+    enum class Kind { Target, Own, Other, Hosted };
+
+    static BOOL CALLBACK collect(HWND window, LPARAM param)
+    {
+        reinterpret_cast<AppTracker *>(param)->consider(window);
+        return TRUE;
+    }
+
+    void consider(HWND window)
+    {
+        if (!IsWindowVisible(window) || IsIconic(window) || appwindows::isCloaked(window))
+            return;
+        const QRect frame = appwindows::frameRect(window);
+        if (!frame.intersects(m_monitor))
+            return;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        const Kind kind = kindOf(window, pid);
+        if (kind == Kind::Own)
+            return;
+        if (kind != Kind::Target && !hidesWhatIsBelow(window))
+            return;
+        m_windows.append(ZWindow{frame, kind == Kind::Target});
+    }
+
+    // Click-through and fully transparent overlays of other programs hide nothing.
+    static bool hidesWhatIsBelow(HWND window)
+    {
+        const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if ((ex & WS_EX_TRANSPARENT) != 0)
+            return false;
+        if ((ex & WS_EX_LAYERED) != 0) {
+            BYTE alpha = 255;
+            DWORD flags = 0;
+            if (GetLayeredWindowAttributes(window, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) != 0 && alpha == 0)
+                return false;
+        }
+        return true;
+    }
+
+    Kind kindOf(HWND window, DWORD pid)
+    {
+        auto found = m_kinds.find(quint32(pid));
+        if (found == m_kinds.end()) {
+            if (m_kinds.size() > 512)
+                m_kinds.clear();
+            const QString path = appwindows::imagePath(quint32(pid));
+            Kind kind = Kind::Other;
+            if (!path.isEmpty() && path.section(u'\\', -1).compare(u"ApplicationFrameHost.exe"_s, Qt::CaseInsensitive) == 0)
+                kind = Kind::Hosted; // a Store app: its program is found through the window itself
+            else if (!path.isEmpty() && appwindows::normalizedPath(path) == m_app)
+                kind = Kind::Target;
+            else if (pid == m_ownPid)
+                kind = Kind::Own;
+            found = m_kinds.insert(quint32(pid), kind);
+        }
+        if (found.value() != Kind::Hosted)
+            return found.value();
+        return appwindows::normalizedPath(appwindows::appPathOfWindow(window)) == m_app ? Kind::Target : Kind::Other;
+    }
+
+    QString m_app;
+    DWORD m_ownPid;
+    QRect m_monitor;
+    QList<ZWindow> m_windows;
+    QHash<quint32, Kind> m_kinds;
+};
+
+// A monitor through Desktop Duplication: the latest desktop image (kept on the GPU, so it can be repeated), the mouse
+// pointer drawn over it, and the result as NV12 for the encoder. A monitor that is turned stands upright in the
+// video, a picture of another size (the resolution changed) is scaled into the video with bars, and with an app
+// chosen everything but that app's windows is black.
 // All calls come from one thread.
 class ScreenSource {
 public:
+    ScreenSource() = default;
+    ~ScreenSource() { releaseUpright(); }
+    ScreenSource(const ScreenSource &) = delete;
+    ScreenSource &operator=(const ScreenSource &) = delete;
+
     // Device and duplication only; what the availability check needs. Empty = works.
-    QString connect()
+    QString connect(const QString &screen = {})
     {
+        m_screen = screen;
         OutputPick pick;
-        if (!findPrimaryOutput(pick))
-            return kScreenUnavailable;
+        if (!findOutput(screen, pick))
+            return screen.isEmpty() ? kScreenUnavailable : kScreenGoneMessage;
         const HRESULT hr = D3D11CreateDevice(pick.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                              nullptr, 0, D3D11_SDK_VERSION, &m_device, nullptr, &m_context);
         if (FAILED(hr)) {
@@ -485,45 +595,20 @@ public:
         return {};
     }
 
-    // connect(), then the textures for the picture. Empty = ready.
-    QString open()
+    // connect(), then what the picture needs. `screen` is the GDI device name of the monitor (empty = primary),
+    // `onlyAppPath` the program whose windows are shown (empty = everything). Empty result = ready.
+    QString open(const QString &screen, const QString &onlyAppPath)
     {
-        if (const QString problem = connect(); !problem.isEmpty())
+        if (const QString problem = connect(screen); !problem.isEmpty())
             return problem;
-        m_texW = m_dupDesc.ModeDesc.Width;
-        m_texH = m_dupDesc.ModeDesc.Height;
-        m_width = int(m_texW & ~1u);
-        m_height = int(m_texH & ~1u);
+        // The video is the monitor as the user sees it: upright, even sizes. The textures follow the first image.
+        m_width = m_rect.width() & ~1;
+        m_height = m_rect.height() & ~1;
         if (m_width < 2 || m_height < 2)
             return kScreenUnavailable;
-
-        D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = m_texW;
-        desc.Height = m_texH;
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        HRESULT hr = m_device->CreateTexture2D(&desc, nullptr, &m_desktop);
-        if (SUCCEEDED(hr)) {
-            // The pointer is drawn with GDI onto this one.
-            desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-            desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
-            hr = m_device->CreateTexture2D(&desc, nullptr, &m_composed);
-        }
-        if (SUCCEEDED(hr)) {
-            desc.BindFlags = 0;
-            desc.MiscFlags = 0;
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            hr = m_device->CreateTexture2D(&desc, nullptr, &m_staging);
-        }
-        if (FAILED(hr)) {
-            logFailure("creating the capture textures", hr);
-            return kScreenUnavailable;
-        }
         m_nv12.assign(size_t(m_width) * size_t(m_height) * 3 / 2, 0);
+        if (!onlyAppPath.isEmpty())
+            m_tracker.emplace(onlyAppPath);
         return {};
     }
 
@@ -542,7 +627,7 @@ public:
         if (!m_dup) {
             if (qpcNow() >= m_nextReopen) {
                 OutputPick pick;
-                if (findPrimaryOutput(pick))
+                if (findOutput(m_screen, pick))
                     duplicate(pick);
                 m_nextReopen = qpcNow() + qpcFrequency() / 2;
             }
@@ -573,13 +658,14 @@ public:
             D3D11_TEXTURE2D_DESC desc{};
             if (SUCCEEDED(resource.As(&image))) {
                 image->GetDesc(&desc);
-                if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+                if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !ensureTextures(desc.Width, desc.Height)) {
                     m_error = u"The screen capture stopped working."_s;
                     ok = false;
                 } else {
-                    // A different size after a resolution change is cropped to what the video has.
-                    D3D11_BOX box{0, 0, 0, std::min(desc.Width, m_texW), std::min(desc.Height, m_texH), 1};
-                    m_context->CopySubresourceRegion(m_desktop.Get(), 0, 0, 0, 0, image.Get(), 0, &box);
+                    // A picture of another size (a resolution change) is scaled into the video when it is composed.
+                    m_context->CopyResource(m_desktop.Get(), image.Get());
+                    m_rotation = imageRotation(rotationFromDxgi(int(m_dupDesc.Rotation)), QSize(int(desc.Width), int(desc.Height)),
+                                               m_rect.size());
                     m_haveImage = true;
                     m_imageDirty = true;
                 }
@@ -589,26 +675,18 @@ public:
         return ok;
     }
 
-    // The latest image with the pointer on it as NV12 in nv12(). Nothing is done when neither the image nor the
-    // pointer changed since the last call. False when reading the picture back failed.
+    // The latest image with the pointer on it as NV12 in nv12(). Nothing is done when neither the image, the
+    // pointer nor the visible part of the app changed since the last call. False when reading the picture back failed.
     bool compose()
     {
         const Cursor cursor = currentCursor();
-        if (!m_imageDirty && cursor == m_lastCursor && m_composedOnce)
+        const bool maskChanged = updateMask();
+        if (!m_imageDirty && !maskChanged && cursor == m_lastCursor && m_composedOnce)
             return true;
-        m_context->CopyResource(m_composed.Get(), m_desktop.Get());
-        if (cursor.visible)
-            drawCursor(cursor);
-        m_context->CopyResource(m_staging.Get(), m_composed.Get());
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        const HRESULT hr = m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-        if (FAILED(hr)) {
-            logFailure("reading the screen image", hr);
-            m_error = u"The screen capture stopped working."_s;
+        if (!(needsTransform() ? composeTransformed(cursor) : composeDirect(cursor)))
             return false;
-        }
-        bgraToNv12(static_cast<const quint8 *>(mapped.pData), int(mapped.RowPitch), m_width, m_height, m_nv12.data());
-        m_context->Unmap(m_staging.Get(), 0);
+        if (m_tracker)
+            blackOutNv12(m_nv12.data(), m_width, m_height, m_black);
         m_imageDirty = false;
         m_composedOnce = true;
         m_lastCursor = cursor;
@@ -654,6 +732,181 @@ private:
         return true;
     }
 
+    // The three textures for images of `w` x `h` (the desktop image, the one the pointer is drawn on with GDI, and
+    // the CPU readable copy). Made again when the size of the image changes.
+    bool ensureTextures(UINT w, UINT h)
+    {
+        if (m_desktop && w == m_texW && h == m_texH)
+            return true;
+        m_desktop.Reset();
+        m_composed.Reset();
+        m_staging.Reset();
+        m_texW = m_texH = 0;
+        if (w < 2 || h < 2)
+            return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        HRESULT hr = m_device->CreateTexture2D(&desc, nullptr, &m_desktop);
+        if (SUCCEEDED(hr)) {
+            // The pointer is drawn with GDI onto this one.
+            desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+            hr = m_device->CreateTexture2D(&desc, nullptr, &m_composed);
+        }
+        if (SUCCEEDED(hr)) {
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            hr = m_device->CreateTexture2D(&desc, nullptr, &m_staging);
+        }
+        if (FAILED(hr)) {
+            logFailure("creating the capture textures", hr);
+            m_desktop.Reset();
+            m_composed.Reset();
+            m_staging.Reset();
+            return false;
+        }
+        m_texW = w;
+        m_texH = h;
+        m_composedOnce = false;
+        return true;
+    }
+
+    // The image goes through the CPU (turned, scaled, with bars) unless it already is the video's picture.
+    bool needsTransform() const
+    {
+        return m_rotation != Rotation::None || int(m_texW & ~1u) != m_width || int(m_texH & ~1u) != m_height;
+    }
+
+    // Where the monitor's picture sits in the video.
+    QRect imageRect() const
+    {
+        if (!needsTransform())
+            return QRect(0, 0, m_width, m_height);
+        return letterboxRect(uprightSize(QSize(int(m_texW), int(m_texH)), m_rotation), QSize(m_width, m_height));
+    }
+
+    // Looks at the windows again at most every 100 ms. True when the black parts of the video changed.
+    bool updateMask()
+    {
+        if (!m_tracker)
+            return false;
+        const qint64 now = qpcNow();
+        if (m_maskReady && now - m_maskAt < qpcFrequency() / 10)
+            return false;
+        m_maskAt = now;
+        QList<QRect> black = blackRects(m_tracker->visible(m_rect), m_rect, imageRect(), QSize(m_width, m_height));
+        if (m_maskReady && black == m_black)
+            return false;
+        m_maskReady = true;
+        m_black = std::move(black);
+        return true;
+    }
+
+    bool readFailed(HRESULT hr)
+    {
+        logFailure("reading the screen image", hr);
+        m_error = u"The screen capture stopped working."_s;
+        return false;
+    }
+
+    // The common case, all on the GPU: image + pointer, read back, converted.
+    bool composeDirect(const Cursor &cursor)
+    {
+        m_context->CopyResource(m_composed.Get(), m_desktop.Get());
+        if (cursor.visible)
+            drawCursor(cursor);
+        m_context->CopyResource(m_staging.Get(), m_composed.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const HRESULT hr = m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(hr))
+            return readFailed(hr);
+        bgraToNv12(static_cast<const quint8 *>(mapped.pData), int(mapped.RowPitch), m_width, m_height, m_nv12.data());
+        m_context->Unmap(m_staging.Get(), 0);
+        return true;
+    }
+
+    // A turned monitor or a picture of another size: read back, stood upright and scaled into the video's picture, the
+    // pointer drawn on that, converted.
+    bool composeTransformed(const Cursor &cursor)
+    {
+        if (!ensureUpright()) {
+            m_error = u"The screen capture stopped working."_s;
+            return false;
+        }
+        m_context->CopyResource(m_staging.Get(), m_desktop.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const HRESULT hr = m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(hr))
+            return readFailed(hr);
+        const QSize image{int(m_texW), int(m_texH)};
+        const QSize upright = uprightSize(image, m_rotation);
+        const QRect dest = letterboxRect(upright, QSize(m_width, m_height));
+        if (dest != m_lastDest) {
+            std::memset(m_uprightBits, 0, size_t(m_width) * size_t(m_height) * 4); // the bars
+            m_lastDest = dest;
+        }
+        drawUpright(static_cast<const quint8 *>(mapped.pData), int(mapped.RowPitch), image, m_rotation, m_uprightBits,
+                    m_width * 4, dest);
+        m_context->Unmap(m_staging.Get(), 0);
+        if (cursor.visible && !dest.isEmpty()) {
+            loadHotspot(cursor);
+            const int x = dest.x() + int(std::lround(double(cursor.position.x - m_origin.x) * dest.width() / upright.width()));
+            const int y = dest.y() + int(std::lround(double(cursor.position.y - m_origin.y) * dest.height() / upright.height()));
+            DrawIconEx(m_uprightDc, x - m_hotspot.x, y - m_hotspot.y, cursor.handle, 0, 0, 0, nullptr, DI_NORMAL);
+            GdiFlush();
+        }
+        bgraToNv12(m_uprightBits, m_width * 4, m_width, m_height, m_nv12.data());
+        return true;
+    }
+
+    // The video-sized BGRA picture of the CPU path, as a DIB section so that GDI can draw the pointer on it.
+    bool ensureUpright()
+    {
+        if (m_uprightBits)
+            return true;
+        m_uprightDc = CreateCompatibleDC(nullptr);
+        if (!m_uprightDc)
+            return false;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = m_width;
+        info.bmiHeader.biHeight = -m_height; // top-down
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void *bits = nullptr;
+        m_uprightDib = CreateDIBSection(m_uprightDc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!m_uprightDib || !bits) {
+            releaseUpright();
+            return false;
+        }
+        m_uprightOld = SelectObject(m_uprightDc, m_uprightDib);
+        m_uprightBits = static_cast<quint8 *>(bits);
+        return true;
+    }
+
+    void releaseUpright()
+    {
+        if (m_uprightDc && m_uprightOld)
+            SelectObject(m_uprightDc, m_uprightOld);
+        if (m_uprightDib)
+            DeleteObject(m_uprightDib);
+        if (m_uprightDc)
+            DeleteDC(m_uprightDc);
+        m_uprightDc = nullptr;
+        m_uprightDib = nullptr;
+        m_uprightOld = nullptr;
+        m_uprightBits = nullptr;
+    }
+
     Cursor currentCursor() const
     {
         Cursor cursor;
@@ -667,20 +920,25 @@ private:
         return cursor;
     }
 
+    void loadHotspot(const Cursor &cursor)
+    {
+        if (cursor.handle == m_hotspotOf)
+            return;
+        m_hotspot = POINT{0, 0};
+        ICONINFO icon{};
+        if (GetIconInfo(cursor.handle, &icon)) {
+            m_hotspot = POINT{LONG(icon.xHotspot), LONG(icon.yHotspot)};
+            if (icon.hbmMask)
+                DeleteObject(icon.hbmMask);
+            if (icon.hbmColor)
+                DeleteObject(icon.hbmColor);
+        }
+        m_hotspotOf = cursor.handle;
+    }
+
     void drawCursor(const Cursor &cursor)
     {
-        if (cursor.handle != m_hotspotOf) {
-            m_hotspot = POINT{0, 0};
-            ICONINFO icon{};
-            if (GetIconInfo(cursor.handle, &icon)) {
-                m_hotspot = POINT{LONG(icon.xHotspot), LONG(icon.yHotspot)};
-                if (icon.hbmMask)
-                    DeleteObject(icon.hbmMask);
-                if (icon.hbmColor)
-                    DeleteObject(icon.hbmColor);
-            }
-            m_hotspotOf = cursor.handle;
-        }
+        loadHotspot(cursor);
         ComPtr<IDXGISurface1> surface;
         HDC dc = nullptr;
         if (FAILED(m_composed.As(&surface)) || FAILED(surface->GetDC(FALSE, &dc)) || !dc)
@@ -696,10 +954,12 @@ private:
     DXGI_OUTDUPL_DESC m_dupDesc{};
     ComPtr<ID3D11Texture2D> m_desktop;  // the latest desktop image, without the pointer
     ComPtr<ID3D11Texture2D> m_composed; // desktop + pointer (GDI compatible)
-    ComPtr<ID3D11Texture2D> m_staging;  // CPU readable copy of m_composed
-    UINT m_texW = 0, m_texH = 0;
-    int m_width = 0, m_height = 0;      // the video: texture size rounded down to even
-    QRect m_rect;
+    ComPtr<ID3D11Texture2D> m_staging;  // CPU readable copy of m_composed (or of m_desktop on the CPU path)
+    UINT m_texW = 0, m_texH = 0;        // size of the images being delivered now
+    int m_width = 0, m_height = 0;      // the video: the monitor's size, even
+    QString m_screen;                   // GDI device name; empty = primary
+    Rotation m_rotation = Rotation::None;
+    QRect m_rect;                       // the monitor in virtual-desktop pixels
     POINT m_origin{0, 0};
     std::vector<quint8> m_nv12;
     qint64 m_nextReopen = 0;
@@ -710,6 +970,17 @@ private:
     HCURSOR m_hotspotOf = nullptr;
     POINT m_hotspot{0, 0};
     QString m_error;
+    // The CPU path's picture.
+    HDC m_uprightDc = nullptr;
+    HBITMAP m_uprightDib = nullptr;
+    HGDIOBJ m_uprightOld = nullptr;
+    quint8 *m_uprightBits = nullptr;
+    QRect m_lastDest;
+    // Only this app.
+    std::optional<AppTracker> m_tracker;
+    QList<QRect> m_black;               // the parts of the video that are black
+    qint64 m_maskAt = 0;
+    bool m_maskReady = false;
 };
 
 // H.264 into an .mp4 through the Media Foundation sink writer. NV12 in, a Media Foundation encoder (a hardware one
@@ -903,6 +1174,212 @@ void bgraToNv12(const quint8 *bgra, int stride, int width, int height, quint8 *n
     }
 }
 
+Rotation rotationFromDxgi(int mode)
+{
+    switch (mode) {
+    case 2:
+        return Rotation::Rotate90;
+    case 3:
+        return Rotation::Rotate180;
+    case 4:
+        return Rotation::Rotate270;
+    default:
+        return Rotation::None; // unspecified or identity
+    }
+}
+
+Rotation imageRotation(Rotation reported, QSize image, QSize monitor)
+{
+    if (reported == Rotation::Rotate90 || reported == Rotation::Rotate270) {
+        const bool imageSquare = image.width() == image.height();
+        const bool monitorSquare = monitor.width() == monitor.height();
+        if (!imageSquare && !monitorSquare && (image.width() > image.height()) == (monitor.width() > monitor.height()))
+            return Rotation::None; // already upright
+    }
+    return reported;
+}
+
+QSize uprightSize(QSize image, Rotation rotation)
+{
+    return (rotation == Rotation::Rotate90 || rotation == Rotation::Rotate270) ? image.transposed() : image;
+}
+
+QRect letterboxRect(QSize source, QSize target)
+{
+    if (source.isEmpty() || target.isEmpty())
+        return {};
+    if (source == target)
+        return QRect(QPoint(0, 0), target);
+    const double scale = std::min(double(target.width()) / source.width(), double(target.height()) / source.height());
+    const int w = std::clamp(int(std::lround(source.width() * scale)), 1, target.width());
+    const int h = std::clamp(int(std::lround(source.height() * scale)), 1, target.height());
+    return QRect((target.width() - w) / 2, (target.height() - h) / 2, w, h);
+}
+
+void drawUpright(const quint8 *src, int srcStride, QSize image, Rotation rotation, quint8 *dst, int dstStride, const QRect &dest)
+{
+    const QSize up = uprightSize(image, rotation);
+    if (dest.isEmpty() || up.isEmpty() || image.isEmpty())
+        return;
+    const int uw = up.width();
+    const int uh = up.height();
+    // The pixel of the image that stands at (u, v) of the upright picture.
+    const auto rawAt = [&](int u, int v) -> const quint8 * {
+        int x = u;
+        int y = v;
+        switch (rotation) {
+        case Rotation::None:
+            break;
+        case Rotation::Rotate90: // the image is turned a quarter clockwise to stand upright
+            x = v;
+            y = uw - 1 - u;
+            break;
+        case Rotation::Rotate180:
+            x = uw - 1 - u;
+            y = uh - 1 - v;
+            break;
+        case Rotation::Rotate270:
+            x = uh - 1 - v;
+            y = u;
+            break;
+        }
+        return src + ptrdiff_t(y) * srcStride + ptrdiff_t(x) * 4;
+    };
+
+    if (dest.size() == up) {
+        // One to one. In tiles, so that a quarter turn does not walk down a whole column for every pixel.
+        constexpr int kTile = 32;
+        for (int ty = 0; ty < uh; ty += kTile) {
+            const int yEnd = std::min(ty + kTile, uh);
+            for (int tx = 0; tx < uw; tx += kTile) {
+                const int xEnd = std::min(tx + kTile, uw);
+                for (int v = ty; v < yEnd; ++v) {
+                    quint8 *out = dst + ptrdiff_t(dest.y() + v) * dstStride + ptrdiff_t(dest.x()) * 4;
+                    if (rotation == Rotation::None) {
+                        std::memcpy(out + ptrdiff_t(tx) * 4, rawAt(tx, v), size_t(xEnd - tx) * 4);
+                        continue;
+                    }
+                    for (int u = tx; u < xEnd; ++u)
+                        std::memcpy(out + ptrdiff_t(u) * 4, rawAt(u, v), 4);
+                }
+            }
+        }
+        return;
+    }
+
+    // Scaled: each destination pixel looks at the image where its centre falls, mixing the four pixels around.
+    const int srcW = image.width();
+    const int srcH = image.height();
+    for (int dy = 0; dy < dest.height(); ++dy) {
+        const double fv = (dy + 0.5) * uh / dest.height();
+        quint8 *out = dst + ptrdiff_t(dest.y() + dy) * dstStride + ptrdiff_t(dest.x()) * 4;
+        for (int dx = 0; dx < dest.width(); ++dx) {
+            const double fu = (dx + 0.5) * uw / dest.width();
+            double fx = fu;
+            double fy = fv;
+            switch (rotation) {
+            case Rotation::None:
+                break;
+            case Rotation::Rotate90:
+                fx = fv;
+                fy = uw - fu;
+                break;
+            case Rotation::Rotate180:
+                fx = uw - fu;
+                fy = uh - fv;
+                break;
+            case Rotation::Rotate270:
+                fx = uh - fv;
+                fy = fu;
+                break;
+            }
+            fx -= 0.5;
+            fy -= 0.5;
+            const double flx = std::floor(fx);
+            const double fly = std::floor(fy);
+            const double tx = fx - flx;
+            const double ty = fy - fly;
+            const int x0 = std::clamp(int(flx), 0, srcW - 1);
+            const int x1 = std::clamp(int(flx) + 1, 0, srcW - 1);
+            const int y0 = std::clamp(int(fly), 0, srcH - 1);
+            const int y1 = std::clamp(int(fly) + 1, 0, srcH - 1);
+            const quint8 *p00 = src + ptrdiff_t(y0) * srcStride + ptrdiff_t(x0) * 4;
+            const quint8 *p01 = src + ptrdiff_t(y0) * srcStride + ptrdiff_t(x1) * 4;
+            const quint8 *p10 = src + ptrdiff_t(y1) * srcStride + ptrdiff_t(x0) * 4;
+            const quint8 *p11 = src + ptrdiff_t(y1) * srcStride + ptrdiff_t(x1) * 4;
+            for (int c = 0; c < 4; ++c) {
+                const double top = p00[c] + (p01[c] - p00[c]) * tx;
+                const double bottom = p10[c] + (p11[c] - p10[c]) * tx;
+                out[dx * 4 + c] = static_cast<quint8>(std::clamp(top + (bottom - top) * ty + 0.5, 0.0, 255.0));
+            }
+        }
+    }
+}
+
+namespace {
+QList<QRect> rectsOf(const QRegion &region)
+{
+    return QList<QRect>(region.begin(), region.end());
+}
+} // namespace
+
+QList<QRect> visibleAppRects(const QList<ZWindow> &windows, const QRect &monitor)
+{
+    QRegion covered; // what the windows above hide
+    QRegion visible;
+    for (const ZWindow &window : windows) {
+        const QRect rect = window.rect.intersected(monitor);
+        if (rect.isEmpty())
+            continue;
+        if (window.app)
+            visible = visible.united(QRegion(rect).subtracted(covered));
+        else
+            covered = covered.united(rect);
+    }
+    return rectsOf(visible);
+}
+
+QList<QRect> blackRects(const QList<QRect> &visible, const QRect &monitor, const QRect &image, QSize video)
+{
+    QRegion shown;
+    if (!monitor.isEmpty() && !image.isEmpty()) {
+        const double sx = double(image.width()) / monitor.width();
+        const double sy = double(image.height()) / monitor.height();
+        for (const QRect &rect : visible) {
+            const QRect local = rect.intersected(monitor);
+            if (local.isEmpty())
+                continue;
+            // Desktop pixels to video pixels, outward, then to even edges (NV12 chroma covers 2x2 pixels).
+            int x1 = image.x() + int(std::floor((local.left() - monitor.left()) * sx));
+            int y1 = image.y() + int(std::floor((local.top() - monitor.top()) * sy));
+            int x2 = image.x() + int(std::ceil((local.left() + local.width() - monitor.left()) * sx));
+            int y2 = image.y() + int(std::ceil((local.top() + local.height() - monitor.top()) * sy));
+            x1 &= ~1;
+            y1 &= ~1;
+            x2 = (x2 + 1) & ~1;
+            y2 = (y2 + 1) & ~1;
+            shown = shown.united(QRect(x1, y1, x2 - x1, y2 - y1));
+        }
+    }
+    return rectsOf(QRegion(0, 0, video.width(), video.height()).subtracted(shown));
+}
+
+void blackOutNv12(quint8 *nv12, int width, int height, const QList<QRect> &rects)
+{
+    quint8 *yPlane = nv12;
+    quint8 *uvPlane = nv12 + ptrdiff_t(width) * height;
+    for (const QRect &rect : rects) {
+        const QRect r = rect.intersected(QRect(0, 0, width, height));
+        if (r.isEmpty())
+            continue;
+        for (int y = r.top(); y <= r.bottom(); ++y)
+            std::memset(yPlane + ptrdiff_t(y) * width + r.left(), 16, size_t(r.width()));
+        // One chroma row serves two picture rows; the byte pairs follow the pixel columns.
+        for (int row = r.top() / 2; row < (r.top() + r.height()) / 2; ++row)
+            std::memset(uvPlane + ptrdiff_t(row) * width + r.left(), 128, size_t(r.width()));
+    }
+}
+
 QByteArray wavHeader(const WavFormat &format, quint64 dataBytes)
 {
     // The RIFF size is the file minus its first 8 bytes: 60 bytes of header plus the samples.
@@ -999,6 +1476,12 @@ QString screenCaptureProblem()
     return kScreenUnavailable;
 }
 
+bool screenExists(const QString &name)
+{
+    OutputPick pick;
+    return findOutput(name, pick);
+}
+
 // --- One capture ----------------------------------------------------------------------------------------------------
 
 Session::Session(const SessionConfig &config, Callbacks callbacks) : m_config(config), m_callbacks(std::move(callbacks)) {}
@@ -1059,7 +1542,7 @@ SessionOutcome Session::capture()
         outcome.error = sound->open();
     }
     if (outcome.error.isEmpty() && !m_stop.load(std::memory_order_acquire))
-        outcome.error = screen.open();
+        outcome.error = screen.open(m_config.screen, m_config.onlyAppPath);
     if (outcome.error.isEmpty() && !m_stop.load(std::memory_order_acquire))
         outcome.error = writer.open(m_config.videoPath, screen.width(), screen.height());
     if (!outcome.error.isEmpty() || m_stop.load(std::memory_order_acquire))

@@ -3,9 +3,10 @@ import QtQuick
 import ReelBrief
 
 // The tray panel, laid out like the Mac popover: header, three mode cards (with the explanation or,
-// while recording, the lock note), the Microphone / Computer sound switches, the graphite RECORD key with its shortcut, the flag tip, the
-// mono privacy footer and two menu rows. Follows the desktop's light/dark preference; Esc or
-// losing focus closes it. Fixed size: idle and recording have exactly the same layout.
+// while recording, the lock note), the Microphone / Computer sound switches, "Screen or Device" (screens and Android
+// phones), "Save to" (the project folder), the graphite RECORD key with its shortcut, the flag tip, the latest brief
+// (Open Notes, Check Your Notes, Show in Folder), the mono privacy footer and the menu rows. Follows the desktop's
+// light/dark preference; Esc or losing focus closes it. Idle and recording have exactly the same layout.
 Window {
     id: win
 
@@ -19,23 +20,84 @@ Window {
           detail: qsTr("Just a video file (.mp4). No notes and no AI prompt.") }
     ]
 
+    // A small flat button of the latest-brief card.
+    component SmallButton: Rectangle {
+        id: btn
+        property string text
+        signal clicked()
+        height: 26
+        radius: 7
+        color: btnArea.containsMouse ? Theme.hairline : Theme.faint
+        border.width: 1
+        border.color: Theme.hairline
+        activeFocusOnTab: true
+        Keys.onSpacePressed: btn.clicked()
+        Keys.onReturnPressed: btn.clicked()
+        Rectangle {
+            anchors { fill: parent; margins: -2 }
+            radius: btn.radius + 2
+            color: "transparent"
+            border.width: 2
+            border.color: Qt.alpha(Theme.ink, 0.6)
+            visible: btn.activeFocus
+        }
+        Accessible.role: Accessible.Button
+        Accessible.name: btn.text
+        Accessible.onPressAction: btn.clicked()
+        Text {
+            anchors { fill: parent; leftMargin: 4; rightMargin: 4 }
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: btn.text
+            textFormat: Text.PlainText
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 9
+            color: Theme.ink
+            font.family: Theme.bodyFamily
+            font.pixelSize: 11
+            font.weight: Font.Medium
+        }
+        MouseArea {
+            id: btnArea
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: btn.clicked()
+        }
+    }
+
     width: 340
     height: content.implicitHeight + 2 * margin
     visible: false
     color: "transparent"
     title: qsTr("ReelBrief")
 
-    // Layer-shell on-demand focus can arrive after show; only an actual loss closes the panel.
+    // Layer-shell on-demand focus can arrive after show; only an actual loss closes the panel (not while the folder
+    // dialog or the project menu is open: the dialog takes the focus).
     property bool hadFocus: false
-    onVisibleChanged: if (!visible) hadFocus = false
+    onVisibleChanged: {
+        if (visible)
+            App.refreshSources()
+        else {
+            hadFocus = false
+            projectPicker.open = false
+        }
+    }
     onActiveChanged: {
         if (active)
             hadFocus = true
-        else if (hadFocus && visible)
+        else if (hadFocus && visible && !projectPicker.busy)
             App.hidePanel()
     }
 
-    Shortcut { sequence: "Escape"; onActivated: App.hidePanel() }
+    Shortcut {
+        sequence: "Escape"
+        onActivated: {
+            if (projectPicker.open)
+                projectPicker.open = false
+            else
+                App.hidePanel()
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -184,12 +246,24 @@ Window {
                             width: (parent.width - 12) / 2
                             title: qsTr("Computer sound")
                             tint: Theme.screen
-                            checked: App.captureSystemAudio
-                            locked: App.locked
+                            // A phone records no sound of its own (the Mac records none either): the switch is off and locked.
+                            checked: !App.phoneSelected && App.captureSystemAudio
+                            locked: App.locked || App.phoneSelected
                             onToggled: App.captureSystemAudio = !App.captureSystemAudio
                         }
                     }
                 }
+            }
+
+            // 2b. What to record, and where it goes.
+            SourcePicker {
+                id: sourcePicker
+                width: content.width
+            }
+            ProjectPicker {
+                id: projectPicker
+                width: content.width
+                overlay: menuLayer
             }
 
             // 3. The big graphite key: RECORD / STOP with its shortcut.
@@ -324,10 +398,80 @@ Window {
                     maximumLineCount: 3
                     elide: Text.ElideRight
                     textFormat: Text.StyledText
-                    text: qsTr("To flag a problem, press <b>%1</b> while recording. Best way: it keeps open menus and dropdowns on screen.").arg(App.flagShortcut)
+                    text: App.hotkeyProblem !== "" ? App.hotkeyProblem
+                          : qsTr("To flag a problem, press <b>%1</b> while recording. Best way: it keeps open menus and dropdowns on screen.").arg(App.flagShortcut)
                     color: Theme.ink
                     font.family: Theme.bodyFamily
                     font.pixelSize: 11
+                }
+            }
+
+            // 4b. The latest brief (or Video-only recording), once there is one.
+            Rectangle {
+                id: latestCard
+                objectName: "latestCard"
+                visible: App.latestKind !== ""
+                width: content.width
+                height: latestColumn.implicitHeight + 24
+                radius: 10
+                color: Theme.faint
+                border.width: 1
+                border.color: Theme.hairline
+                Column {
+                    id: latestColumn
+                    x: 12
+                    y: 12
+                    width: parent.width - 24
+                    spacing: 8
+                    Row {
+                        spacing: 6
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 8; height: 8; radius: 4
+                            color: App.latestKind === "brief" ? Theme.ready : Theme.secondary
+                        }
+                        LabelText {
+                            objectName: "latestTitle"
+                            text: App.latestKind === "video" ? qsTr("Latest video") : qsTr("Latest brief")
+                            color: App.latestKind === "brief" ? Theme.ready : Theme.secondary
+                            font.pixelSize: 9
+                            font.weight: Font.Bold
+                        }
+                    }
+                    Text {
+                        objectName: "latestName"
+                        width: parent.width
+                        text: App.latestName
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        color: Theme.ink
+                        font.family: Theme.bodyFamily
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Row {
+                        spacing: 8
+                        SmallButton {
+                            objectName: "openNotes"
+                            visible: App.latestKind === "brief"
+                            width: (latestColumn.width - 16) / 3
+                            text: qsTr("Open Notes")
+                            onClicked: App.openNotes()
+                        }
+                        SmallButton {
+                            objectName: "checkNotes"
+                            visible: App.latestKind === "brief"
+                            width: (latestColumn.width - 16) / 3
+                            text: qsTr("Check Your Notes")
+                            onClicked: App.reviewLatest()
+                        }
+                        SmallButton {
+                            objectName: "showInFolder"
+                            width: App.latestKind === "brief" ? (latestColumn.width - 16) / 3 : latestColumn.width
+                            text: qsTr("Show in Folder")
+                            onClicked: App.showInFolder()
+                        }
+                    }
                 }
             }
 
@@ -372,8 +516,15 @@ Window {
                 width: content.width
                 spacing: 2
                 MenuRow { width: parent.width; title: qsTr("Copy AI Prompt"); onTriggered: App.copyPrompt() }
+                MenuRow { width: parent.width; title: qsTr("Settings…"); onTriggered: App.showSettings() }
                 MenuRow { width: parent.width; title: qsTr("Quit ReelBrief"); onTriggered: App.quit() }
             }
+        }
+        // The project menu is drawn here, over everything else.
+        Item {
+            id: menuLayer
+            anchors.fill: parent
+            z: 10
         }
     }
 }

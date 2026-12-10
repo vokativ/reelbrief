@@ -74,7 +74,12 @@ Tray::Tray(Controller *controller, QObject *parent) : QObject(parent), m_control
     m_flagAction = m_menu.addAction(tr("Flag"), m_controller, &Controller::flagClick);
     m_menu.addAction(tr("Copy AI Prompt"), m_controller, &Controller::copyPrompt);
     m_cancelAction = m_menu.addAction(tr("Stop Making Notes"), m_controller, &Controller::cancelNotes);
+    // The last brief: only offered once there is one.
+    m_reviewAction = m_menu.addAction(tr("Check Your Notes"), m_controller, &Controller::reviewLatest);
+    m_openNotesAction = m_menu.addAction(tr("Open Latest Notes"), m_controller, &Controller::openNotes);
     m_menu.addSeparator();
+    m_menu.addAction(tr("Settings…"), m_controller, &Controller::showSettings);
+    m_menu.addAction(tr("Setup…"), m_controller, &Controller::showSetup);
     m_menu.addAction(tr("About ReelBrief"), this, &Tray::showAbout);
     m_menu.addAction(tr("Quit"), m_controller, &Controller::quit);
     m_tray.setContextMenu(&m_menu);
@@ -84,10 +89,22 @@ Tray::Tray(Controller *controller, QObject *parent) : QObject(parent), m_control
     });
     connect(m_controller, &Controller::recordingChanged, this, &Tray::update);
     connect(m_controller, &Controller::phaseChanged, this, &Tray::update);
+    connect(m_controller, &Controller::lastSessionChanged, this, &Tray::update);
     // Something went wrong with Record/Stop: say it where people look, even with the panel closed.
     connect(m_controller, &Controller::noticeChanged, this, [this] {
-        if (!m_controller->notice().isEmpty())
+        if (!m_controller->notice().isEmpty()) {
+            m_messageOpensNotes = false;
             m_tray.showMessage(tr("ReelBrief"), m_controller->notice(), QSystemTrayIcon::Warning);
+        }
+    });
+    // "Brief Ready": clicking the message opens the notes.
+    connect(m_controller, &Controller::briefReady, this, [this](const QString &title, const QString &body) {
+        m_messageOpensNotes = true;
+        m_tray.showMessage(title, body, QSystemTrayIcon::Information);
+    });
+    connect(&m_tray, &QSystemTrayIcon::messageClicked, this, [this] {
+        if (m_messageOpensNotes)
+            m_controller->openNotes();
     });
     update();
     m_tray.show();
@@ -101,6 +118,9 @@ void Tray::update()
     m_toggleAction->setText(m_controller->locked() ? tr("Stop Recording") : tr("Start Recording"));
     m_flagAction->setEnabled(recording);
     m_cancelAction->setEnabled(m_controller->processing());
+    const bool hasBrief = !m_controller->lastSession().isEmpty();
+    m_reviewAction->setVisible(hasBrief);
+    m_openNotesAction->setVisible(hasBrief);
 }
 
 void Tray::showAbout()

@@ -1,7 +1,9 @@
 #include "control.h"
 #include "controller.h"
 #include "fonts.h"
+#include "hotkeys.h"
 #include "platform.h"
+#include "prefs.h"
 #include "screenshot.h"
 #include "tray.h"
 
@@ -197,10 +199,19 @@ int main(int argc, char *argv[])
     Platform platform(true);
     Controller controller(&platform);
     controllerPtr = &controller;
-    // The offscreen platform (tests) has no tray host and Qt complains when asked for one.
+    // The offscreen platform (tests) has no tray host and Qt complains when asked for one; it also must not take the
+    // user's real shortcut keys.
+    const bool offscreen = QGuiApplication::platformName() == u"offscreen";
     std::optional<Tray> tray;
-    if (QGuiApplication::platformName() != u"offscreen")
+    if (!offscreen)
         tray.emplace(&controller);
+    // Ctrl+Shift+9 / Ctrl+Shift+8 (Windows; elsewhere GlobalHotkeys does nothing and the compositor binds --toggle / --flag).
+    // Made after the controller, so it goes first.
+    std::optional<GlobalHotkeys> hotkeys;
+    if (!offscreen) {
+        hotkeys.emplace();
+        controller.attachHotkeys(&*hotkeys);
+    }
 
     platform.hidePillFromCapture(true);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
@@ -230,6 +241,9 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    // First launch: walk through the setup (never on the offscreen platform, so tests and screenshots stay quiet).
+    if (!offscreen && !Prefs::instance()->hasCompletedOnboarding())
+        controller.showSetup();
     if (commandFromArgs(args) == u"panel")
         controller.showPanel();
 

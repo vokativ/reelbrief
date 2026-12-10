@@ -8,20 +8,19 @@
   IgnorableNamespaces="uap uap3 desktop rescap">
 
   <!--
-    Name, Publisher and PublisherDisplayName must be the three values Partner Center shows under
-    Product management > Product identity (build-msix.ps1 -IdentityName / -Publisher / -PublisherDisplayName).
-    Version is stamped by build-msix.ps1 -Version. For a local sideload build the script uses
-    Publisher="CN=ReelBrief Dev", the subject of the certificate make-dev-cert.ps1 creates.
+    Name, Publisher and PublisherDisplayName are the values Partner Center shows for ReelBrief (Store ID 9N6X3ZPKLD3Q)
+    under Product management > Product identity. Version is stamped by build-msix.ps1 -Version. For a local sideload
+    build the script replaces Publisher with "CN=ReelBrief Dev", the subject of the certificate make-dev-cert.ps1 creates.
   -->
   <Identity
-    Name="Vokativ.ReelBrief"
-    Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER_ID"
+    Name="NemanjaG.ReelBrief"
+    Publisher="CN=AE09B92B-C43C-409D-9D9D-39C7180403EF"
     Version="0.1.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>ReelBrief</DisplayName>
-    <PublisherDisplayName>Vokativ</PublisherDisplayName>
+    <PublisherDisplayName>Nemanja G</PublisherDisplayName>
     <Description>Record your screen and voice locally to create written feedback notes, before/after screenshots, and synced mobile device logs.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>

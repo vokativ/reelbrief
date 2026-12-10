@@ -134,6 +134,8 @@ public:
             QSettings settings(QSettings::IniFormat, QSettings::UserScope, u"ReelBrief"_s, u"ReelBrief"_s);
             settings.setValue(u"mode"_s, mode);
             settings.setValue(u"saveFolder"_s, docs);
+            settings.setValue(u"reviewAfterRecording"_s, false); // no review window after a brief
+            settings.setValue(u"soundsEnabled"_s, false);
             settings.setValue(u"videosFolder"_s, videos);
             settings.sync();
         }

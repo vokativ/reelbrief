@@ -6,9 +6,12 @@
 
 #include <memory>
 
-// Windows capture, native: Desktop Duplication of the primary monitor (pointer drawn in) encoded to H.264 with
-// Media Foundation, the microphone and the computer's sound through WASAPI (loopback), then one ffmpeg run that
-// copies the video and encodes the two sounds to AAC into the final .mp4. See winmedia.h for the capture itself.
+// Windows capture, native: Desktop Duplication of the chosen monitor (RecordingOptions::screen, the primary one when
+// empty; pointer drawn in, a turned monitor stood upright, a resolution change scaled into the first size) encoded to
+// H.264 with Media Foundation, the microphone and the computer's sound through WASAPI (loopback), then one ffmpeg run
+// that copies the video and encodes the two sounds to AAC into the final .mp4. See winmedia.h for the capture itself.
+// With RecordingOptions::onlyAppPath only that program's visible windows are in the picture and the rest is black
+// (see winmedia::visibleAppRects); an app without a visible window gives a black picture, not a stop.
 //   <data>/recordings/reelbrief-<time>[-N].reserved     claims the name so two instances never share it
 //   <data>/recordings/reelbrief-<time>[-N].video.mp4    the picture, as captured (30 fps, no sound)
 //   <data>/recordings/reelbrief-<time>[-N].mic.wav      the microphone in the device's format, only when that switch is on
@@ -39,11 +42,12 @@ public:
     ~WinRecorder() override;
 
     // ffmpeg is on this computer and Desktop Duplication works on the primary monitor. Cheap: both answers are cached.
+    // start() also fails with a plain sentence when the chosen screen is not connected anymore.
     QString unavailableReason() const override;
     void start(const RecordingOptions &options) override;
     void stop() override;
     void releaseRecording() override;
-    // The primary monitor in physical virtual-desktop pixels; empty before the first frame.
+    // The chosen monitor in physical virtual-desktop pixels; empty before the first frame.
     QRect captureRect() const override { return m_rect; }
 
 private:
