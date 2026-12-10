@@ -203,7 +203,7 @@ The recording pill hides itself from screen capture, so shot 2 was taken from a 
 
 ## 6. Submission options
 
-### Notes for certification (limit 2000 characters *(check)*)
+### Notes for certification (limit 6000; entered under Supplemental info → Additional Testing Information)
 
 ```
 ReelBrief is a free desktop screen and voice recorder that turns a recording into written notes with screenshots. No account or sign-in is needed. It makes no network connections: everything runs on this PC and the speech model is bundled in the package.
@@ -225,10 +225,10 @@ Restricted capability runFullTrust: see the justification field. The microphone 
 ### Restricted capability justification (`runFullTrust`)
 
 ```
-ReelBrief is a Win32 (C++/Qt) desktop program, not a UWP app, so it must run with full trust (runFullTrust) to work. It uses Desktop Duplication and Media Foundation to record the screen the user chooses, WASAPI to record the microphone and the computer's sound, global hotkeys (RegisterHotKey) so the user can start, flag and stop a recording from any app, and optional low-level mouse and UI Automation hooks for a click log that is off by default. After a recording it starts its own bundled console tools (reelbrief-cli.exe, ffmpeg.exe, ffprobe.exe and whisper-cli.exe, all in the package) to make the notes, and, only if the user chooses phone mode, adb and scrcpy that the user installed. None of this can run inside an AppContainer. All processing is local; nothing is uploaded. Recordings are written only to folders the user chooses and to the app's own data folder.
+ReelBrief is a Win32 (C++/Qt) desktop app, not UWP. It records the screen with Desktop Duplication and Media Foundation, the mic and system sound with WASAPI, uses global hotkeys (RegisterHotKey) and an optional, off-by-default click log (mouse hook + UI Automation). It runs its bundled tools (reelbrief-cli, ffmpeg, ffprobe, whisper-cli) to make notes. None of this works in an AppContainer. All processing is local; nothing is uploaded.
 ```
 
-(≈1,000 characters; limit for this field is not stated on the pages I read *(check)*.)
+(439 characters; the field allows 500.) Submission 1 went to certification on 2026-12-10 with these texts, category Developer tools › Utilities (secondary Productivity), price Free, all markets, IARC 3+ / Everyone.
 
 ---
 
