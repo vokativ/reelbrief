@@ -77,7 +77,7 @@ Hyprland rule replies.
 
 | Variable | Effect |
 |---|---|
-| `REELBRIEF_NO_HIDE=1` | do not add the Hyprland `no_screen_share` rule for the pill (grim honours it too and would capture a black box) |
+| `REELBRIEF_NO_HIDE=1` | leave the pill visible to screen capture: no Hyprland `no_screen_share` rule (grim honours it too and would capture a black box), no Windows capture exclusion. The pill then also shows in recordings |
 | `REELBRIEF_FORCE_SCHEME=light\|dark` | pin light/dark instead of the portal value |
 | `REELBRIEF_REDUCED_MOTION=0\|1` | pin reduced motion (no pulsing dot, no key bounce) |
 | `REELBRIEF_LAYER_SHELL=0\|1` | force layer-shell off/on on Wayland (try the frameless fallback) |

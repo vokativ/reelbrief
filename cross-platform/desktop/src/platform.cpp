@@ -268,8 +268,10 @@ void Platform::configurePill(QWindow *window)
         window->setPosition(r.x() + (r.width() - window->width()) / 2, r.bottom() - window->height() - kPillMargin);
     }
 #ifdef Q_OS_WIN
-    // Keep the pill out of screen capture and recordings (including our own).
-    SetWindowDisplayAffinity(reinterpret_cast<HWND>(window->winId()), WDA_EXCLUDEFROMCAPTURE);
+    // Keep the pill out of screen capture and recordings (including our own). REELBRIEF_NO_HIDE=1 leaves it
+    // visible, for screenshots of the app itself.
+    if (!qEnvironmentVariableIsSet("REELBRIEF_NO_HIDE"))
+        SetWindowDisplayAffinity(reinterpret_cast<HWND>(window->winId()), WDA_EXCLUDEFROMCAPTURE);
 #endif
 }
 
