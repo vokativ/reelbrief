@@ -8,7 +8,7 @@ ReelBrief writes it up: one numbered note per thing you said, each with the scre
 
 No typing. No manual screenshots. No uploads. No API fees.
 
-**macOS** · **Windows** (Microsoft Store, in review) · **Linux** (Arch / Omarchy preview) · [Install](#install)
+**Get ReelBrief** · [Windows (Microsoft Store)](https://apps.microsoft.com/detail/9n6x3zpkld3q) · [macOS (Apple silicon)](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/ReelBrief-1.0.0-macos.dmg) · [Arch Linux (preview)](#install)
 
 <p align="center">
   <img src="docs/screenshots/windows/notes.png" width="760" alt="Check Your Notes window: three numbered notes, each with its screenshots, and the Save & Copy AI Prompt button">
@@ -133,12 +133,12 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 
 ## Install
 
-- **macOS 15+ (Apple silicon)**: [ReelBrief 1.0.0](https://github.com/vokativ/reelbrief/releases/latest). Download `ReelBrief-1.0.0-macos.dmg`, open it, and drag ReelBrief to Applications. It is signed and notarized by Apple.
-- **Windows 10 (version 2004 or later) and 11, x64**: ReelBrief 1.1.0 is in Microsoft Store review; the link goes here once it is approved. Nothing else to install: the recorder and the speech model are in the app.
-- **Arch Linux / Omarchy (x86_64, preview)**: [ReelBrief 1.0.0](https://github.com/vokativ/reelbrief/releases/tag/v1.0.0). Download `reelbrief-1.0.0-1-x86_64.pkg.tar.zst` and run `sudo pacman -U ./reelbrief-1.0.0-1-x86_64.pkg.tar.zst`, then open ReelBrief from the app launcher. Speech needs Whisper, and the shortcuts need binding: see **What to install, by mode**.
+- **macOS 15+ (Apple silicon)** — [Download the signed and notarized disk image](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/ReelBrief-1.0.0-macos.dmg), open it, and drag ReelBrief to Applications.
+- **Windows 10 (version 2004 or later) and 11, x64** — [Install ReelBrief for free from the Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The app includes the screen recorder and English speech model.
+- **Arch Linux / Omarchy (x86_64, preview)** — [Download the Arch package](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/reelbrief-1.0.0-1-x86_64.pkg.tar.zst). From your download folder, run `sudo pacman -U ./reelbrief-1.0.0-1-x86_64.pkg.tar.zst`, then open ReelBrief from the app launcher. See the [release notes](https://github.com/vokativ/reelbrief/releases/tag/v1.0.0) for speech setup, shortcuts, and known limitations.
 - **Other Linux distros**: packages for the major distros, aiming for their official repos, *on the way*.
 
-Until then, you can build it yourself on Windows or any Linux distro: see **Build it yourself** under [The Details](#the-details).
+To build from source on Windows or Linux, see **Build it yourself** under [The Details](#the-details).
 
 ---
 
