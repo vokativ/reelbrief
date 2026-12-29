@@ -26,9 +26,14 @@ jobs:
           m = re.search(r'scrcpyVersion\s*=\s*"([^"]+)"', src)
           pinned = m.group(1) if m else "unknown"
 
+          headers = {"Accept": "application/vnd.github+json", "User-Agent": "reelbrief-ci"}
+          token = os.environ.get("GH_TOKEN", "").strip()
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
           req = urllib.request.Request(
               "https://api.github.com/repos/Genymobile/scrcpy/releases/latest",
-              headers={"Accept": "application/vnd.github+json", "User-Agent": "reelbrief-ci"}
+              headers=headers
           )
           with urllib.request.urlopen(req, timeout=30) as resp:
               release = json.load(resp)
