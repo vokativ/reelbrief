@@ -402,6 +402,36 @@ private slots:
 
     // --- SetupCheck against the stand-in ------------------------------------------------------------------------
 
+    void downloadPublishesOnlyVerifiedFiles()
+    {
+        const QString source = m_work->filePath(u"source"_s);
+        const QString target = m_work->filePath(u"models/voice.bin"_s);
+        const QByteArray data("test model");
+        QFile input(source);
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write(data), data.size());
+        input.close();
+        VoiceModel model{QUrl::fromLocalFile(source), target,
+                         QCryptographicHash::hash(data, QCryptographicHash::Sha256), data.size()};
+        VoiceDownload success(model, this);
+        QSignalSpy done(&success, &VoiceDownload::finished);
+        success.start();
+        QTRY_COMPARE(done.size(), 1);
+        QVERIFY(done.first().first().toString().isEmpty());
+
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write("bad model!"), data.size());
+        input.close();
+        VoiceDownload damaged(model, this);
+        QSignalSpy failed(&damaged, &VoiceDownload::finished);
+        damaged.start();
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(!failed.first().first().toString().isEmpty());
+        QFile saved(target);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), data);
+    }
+
     void setupCheckAsksTheEngine()
     {
         useFakeCli();

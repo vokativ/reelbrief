@@ -12,7 +12,7 @@ option(REELBRIEF_BUILD_TESTS "Build the ctest suite" ON)
 # Qt 6.4 is the floor (Ubuntu 24.04 and Linux Mint 22 ship 6.4.2). Developed on 6.12; the Windows target is 6.8.
 # 6.5+ features are behind version checks: QStyleHints::colorScheme (Linux reads the portal instead).
 set(REELBRIEF_MIN_QT 6.4)
-find_package(Qt6 ${REELBRIEF_MIN_QT} REQUIRED COMPONENTS Core Gui Widgets Qml Quick Multimedia)
+find_package(Qt6 ${REELBRIEF_MIN_QT} REQUIRED COMPONENTS Core Gui Widgets Qml Quick Multimedia Network)
 qt_standard_project_setup()
 # Policies exist only in newer Qt; setting them NEW keeps the same behaviour on 6.4 (where they do not exist).
 if(QT_KNOWN_POLICY_QTP0001)
@@ -107,6 +107,7 @@ qt_add_qml_module(reelbrief-ui
     src/prefs.h src/prefs.cpp
     src/sounds.h src/sounds.cpp
     src/setupcheck.h src/setupcheck.cpp
+    src/voicedownload.h src/voicedownload.cpp
     src/reviewmodel.h src/reviewmodel.cpp
     src/appwindows.h src/appwindows.cpp
 )
@@ -147,7 +148,7 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/assets/appicon.png" PRO
 qt_add_resources(reelbrief-ui icons PREFIX / FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/appicon.png")
 
 target_include_directories(reelbrief-ui PUBLIC src)
-target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Multimedia)
+target_link_libraries(reelbrief-ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Multimedia Qt6::Network)
 if(MSVC)
   target_compile_options(reelbrief-ui PRIVATE /W4)
 else()

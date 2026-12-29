@@ -37,7 +37,8 @@ ReelBrief writes nowhere else. Files are not encrypted by ReelBrief and have the
 The only network use is downloading speech models, and only where the speech model is not part of the app:
 
 - **Windows (Microsoft Store version)**: the speech models are inside the package. ReelBrief downloads nothing.
-- **macOS 15 and Linux**: if the Whisper speech model is missing, it can be downloaded once from Hugging Face (`huggingface.co`) when you ask for it in Setup or with `--download-model`, or by the install script. The request carries no recording or personal data; Hugging Face sees the usual connection details (such as your IP address) under its own policy (check which of these ReelBrief starts by itself on Linux).
+- **Linux** downloads the English speech file from Hugging Face when you choose Download in Setup. ReelBrief checks the file before saving it. You can skip this step for Video mode.
+- **macOS** can download Whisper speech files from Hugging Face on first use, from Settings, with `--download-model` or during installation from source. These downloads send no recordings. Hugging Face and its delivery servers receive connection details such as your IP address.
 - The Microsoft Store, Apple and your package manager handle installs and updates under their own policies.
 
 When you paste a brief into an AI assistant, that is your choice and your assistant's policy applies. ReelBrief itself never sends it.

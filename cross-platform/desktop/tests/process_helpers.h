@@ -68,6 +68,8 @@ inline QProcessEnvironment isolatedEnvironment(const QString &socket)
     static const QTemporaryDir runtimeDir;
     env.insert(u"XDG_RUNTIME_DIR"_s, runtimeDir.path());
     env.insert(u"QT_QPA_PLATFORM"_s, u"offscreen"_s);
+    // The host's theme plugin can query the desktop portal even on the offscreen platform.
+    env.remove(u"QT_QPA_PLATFORMTHEME"_s);
     env.insert(u"QT_QUICK_BACKEND"_s, u"software"_s);
     env.insert(u"QT_FORCE_STDERR_LOGGING"_s, u"1"_s);
     env.insert(u"XDG_CURRENT_DESKTOP"_s, u"test"_s);

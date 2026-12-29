@@ -22,7 +22,7 @@ func printUsage() {
       --source <label>                Source label (e.g. "Desktop", "Android · Pixel 8")
       --keep-video                    Keep the raw recording instead of deleting it
       --sensitivity <low|medium|high> Visual change sensitivity (default: medium)
-      --download-model                Download the default Whisper model if missing (only needed for Whisper)
+      --download-model                Download English speech files (~149 MB) to transcribe your voice on this Mac
       -h, --help                      Show this help message
     """
     fputs(usage + "\n", stderr)

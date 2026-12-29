@@ -148,6 +148,14 @@ std::optional<Report> parseDoctor(const QByteArray &output)
         if (section.isObject())
             report.items.append(sectionItem(QLatin1StringView(key), section.toObject()));
     }
+    const auto voice = root.value("voiceModel"_L1).toObject();
+    const auto download = voice.value("download"_L1).toObject();
+    const VoiceModel model{QUrl(download.value("url"_L1).toString()), voice.value("path"_L1).toString(),
+                           QByteArray::fromHex(download.value("sha256"_L1).toString().toLatin1()),
+                           download.value("bytes"_L1).toInteger()};
+    if (!voice.value("valid"_L1).toBool() && model.url.scheme() == "https"_L1 && model.bytes > 0
+        && model.sha256.size() == 32 && QDir::isAbsolutePath(model.path))
+        report.download = model;
     return report;
 }
 
@@ -1052,10 +1060,40 @@ void SetupCheck::refreshMicrophone()
     updateMicrophone();
 }
 
+void SetupCheck::downloadVoice()
+{
+    if (!canDownloadVoice() || m_checking || m_download)
+        return;
+    m_download = new VoiceDownload(*m_report->download, this);
+    m_downloadPercent = 0;
+    m_downloadError.clear();
+    connect(m_download, &VoiceDownload::progress, this, [this](int percent) {
+        m_downloadPercent = percent;
+        emit downloadChanged();
+    });
+    connect(m_download, &VoiceDownload::finished, this, [this](const QString &error) {
+        m_download->deleteLater();
+        m_download = nullptr;
+        m_downloadPercent = -1;
+        m_downloadError = error;
+        emit downloadChanged();
+        if (error.isEmpty())
+            refresh();
+    });
+    emit downloadChanged();
+    m_download->start();
+}
+
+void SetupCheck::cancelDownload()
+{
+    if (m_download)
+        m_download->cancel();
+}
+
 void SetupCheck::refresh()
 {
     updateMicrophone();
-    if (m_process)
+    if (m_process || m_download)
         return;
     const QString cli = brief::findCli(QCoreApplication::applicationDirPath());
     m_cliFound = !cli.isEmpty();
