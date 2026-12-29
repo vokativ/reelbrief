@@ -183,7 +183,8 @@ Window {
     ListView {
         id: list
         objectName: "notes"
-        anchors { left: parent.left; right: parent.right; top: topLine.bottom; bottom: footerBar.top }
+        // The margin is here because a ListView sets its delegates' x itself.
+        anchors { left: parent.left; leftMargin: win.margin; right: parent.right; top: topLine.bottom; bottom: footerBar.top }
         clip: true
         spacing: 12
         topMargin: 14
@@ -206,8 +207,7 @@ Window {
             required property int shotCount
             required property bool flagged
 
-            x: win.margin
-            width: list.width - 2 * win.margin
+            width: list.width - win.margin
             height: Math.max(112, details.height) + 24
             radius: 10
             color: Theme.faint

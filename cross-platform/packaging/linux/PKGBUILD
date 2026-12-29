@@ -9,16 +9,17 @@ license=('Apache-2.0')
 # gpu-screen-recorder does the recording; layer-shell-qt is found at build time, so an optdepend would ship the
 # frameless-window fallback to everyone who didn't happen to have it installed while building.
 # qt6-multimedia (+ its FFmpeg backend, so the choice of backend is not left to the solver) records the phone-mode microphone.
-depends=('ffmpeg' 'gcc-libs' 'qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'qt6-wayland' 'layer-shell-qt' 'gpu-screen-recorder')
+depends=('ffmpeg' 'libgcc' 'libstdc++' 'qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'qt6-wayland' 'layer-shell-qt' 'gpu-screen-recorder' 'whisper-cpp')
 # Rust 1.88+ is needed; no version here because rustup provides an unversioned `cargo` (Arch is rolling)
 makedepends=('cargo' 'cmake' 'qt6-shadertools')
 optdepends=(
-  'whisper-cpp: speech-to-text (whisper-cli)'
   'scrcpy: USB screen recording for Android devices'
   'android-tools: adb logcat synchronization for Android devices'
 )
-source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('bdaf9453ca8a002dbccf3d18038ec7e7265e4334d5c92ff48a92a01328f5880e')
+# A source archive attached to the release. It leaves this file out, so the checksum below can be committed before tagging
+# (how to make it: docs/LINUX_PACKAGING.md).
+source=("${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
+sha256sums=('b695974f1a160e6af7605ab50a694c1eddc76a15a581ef104b4cb21e73f01aa3')
 
 prepare() {
   cd "${srcdir}/${pkgname}-${pkgver}/cross-platform"

@@ -373,6 +373,12 @@ struct MenuBarPopoverView: View {
 
             // Voice Model status (only matters when Whisper is the speech engine)
             if !model.dependencyStatus.hasAppleSpeech {
+            if !model.voiceModelInstalled {
+                Text("ReelBrief downloads English speech files from Hugging Face once to turn your voice into notes and subtitles on this Mac. Your recordings stay here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Image(systemName: model.voiceModelInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
                     .foregroundStyle(model.voiceModelInstalled ? .green : .orange)

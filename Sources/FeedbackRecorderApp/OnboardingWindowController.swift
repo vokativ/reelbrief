@@ -420,7 +420,7 @@ private struct OnboardingView: View {
                                         .clipShape(Capsule())
                                 }
                                 if !viewModel.dependencyStatus.isFeedbackReady {
-                                    Text("This macOS version has no built-in speech engine ReelBrief can use. Install Whisper (one command) to get notes. Video Only works without it.")
+                                    Text("Install Whisper to turn speech into notes on this Mac. On first use, ReelBrief downloads English speech files from Hugging Face (about 149 MB). Your recordings stay here. Video Only works without Whisper.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)

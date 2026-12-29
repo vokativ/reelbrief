@@ -79,7 +79,7 @@ The pill stays out of the recording. When you stop, **Check Your Notes** opens.
 <details>
 <summary><b>Linux</b> (Omarchy / Hyprland): the same app as Windows</summary>
 
-A small pill shows while you record: timer, flag shortcut, and a **Flag** button with a count. The pill stays out of the recording.
+A small pill shows while you record: timer, flag shortcut, and a **Flag** button with a count. On Hyprland the recording shows a black patch where the pill sits, so park it in a corner you don't need. Other desktops may show the pill itself.
 
 <p align="center">
   <img src="docs/screenshots/linux/pill-flagged-dark.png" width="380" alt="Recording pill: 00:05, two flags">
@@ -135,7 +135,7 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 
 - **macOS 15+ (Apple silicon)** — [Download the signed and notarized disk image](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/ReelBrief-1.0.0-macos.dmg), open it, and drag ReelBrief to Applications.
 - **Windows 10 (version 2004 or later) and 11, x64** — [Install ReelBrief for free from the Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The app includes the screen recorder and English speech model.
-- **Arch Linux / Omarchy (x86_64, preview)** — [Download the Arch package](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/reelbrief-1.0.0-1-x86_64.pkg.tar.zst). From your download folder, run `sudo pacman -U ./reelbrief-1.0.0-1-x86_64.pkg.tar.zst`, then open ReelBrief from the app launcher. See the [release notes](https://github.com/vokativ/reelbrief/releases/tag/v1.0.0) for speech setup, shortcuts, and known limitations.
+- **Arch Linux / Omarchy (x86_64, preview)** — [Download the Arch package](https://github.com/vokativ/reelbrief/releases/download/v1.1.0/reelbrief-1.1.0-1-x86_64.pkg.tar.zst). Update your system first (`sudo pacman -Syu`), then from your download folder run `sudo pacman -U ./reelbrief-1.1.0-1-x86_64.pkg.tar.zst` and open ReelBrief from the app launcher. For spoken notes, open Setup and press **Download English speech file** (148 MB, once): it turns your voice into text on your computer. See the [release notes](https://github.com/vokativ/reelbrief/releases/tag/v1.1.0) for shortcuts and known limitations.
 - **Other Linux distros**: packages for the major distros, aiming for their official repos, *on the way*.
 
 To build from source on Windows or Linux, see **Build it yourself** under [The Details](#the-details).
@@ -202,7 +202,7 @@ Everything is free and runs locally. Full commands per OS: [docs/REQUIREMENTS_AN
 - **Windows (Store app)**: nothing for briefs or video: ffmpeg, whisper and the English voice model are in the app. Android phone mode needs `winget install Google.PlatformTools Genymobile.scrcpy`. Building from source also needs `winget install Gyan.FFmpeg` and `whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 - **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb`, plus `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+ (otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp)). For Android add `sudo apt install -y scrcpy` on Ubuntu / Mint; Debian has no `scrcpy` package, so use [scrcpy releases](https://github.com/Genymobile/scrcpy/releases).
 - **Fedora**: `sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install -y ffmpeg android-tools --allowerasing` (RPM Fusion's full ffmpeg: Fedora's `ffmpeg-free` can't read the H.265 videos Macs make), then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy`. Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp).
-- **Arch / Omarchy**: `sudo pacman -S --needed ffmpeg whisper-cpp android-tools scrcpy`
+- **Arch / Omarchy**: the ReelBrief package installs everything for briefs except the voice model, which you download in Setup. For Android phones add `sudo pacman -S --needed android-tools scrcpy`
 
 Don't want to run commands? Paste this into your AI coding assistant:
 *"Check my OS and install the free local tools needed for ReelBrief (desktop briefs / Android / iOS Simulator) using my system package manager."*

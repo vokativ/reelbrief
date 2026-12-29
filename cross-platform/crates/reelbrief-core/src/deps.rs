@@ -638,6 +638,24 @@ impl DependencyStatus {
             .then(|| self.hint_without(|only| only.has_video_decoders = false))
             .flatten();
 
+        let mut voice_model = model(
+            &paths.voice_model,
+            paths.voice_model.is_file(),
+            self.has_whisper_model,
+            true,
+            self.model_download_command(),
+        );
+        // The desktop may repair only the per-user file, never a model in the application package.
+        if self.os == HostOs::Linux
+            && !self.has_whisper_model
+            && paths.voice_model == whisper::user_model_path()
+        {
+            voice_model["download"] = serde_json::json!({
+                "url": VOICE_MODEL_URL,
+                "sha256": VOICE_MODEL_SHA256,
+                "bytes": VOICE_MODEL_BYTES,
+            });
+        }
         serde_json::json!({
             "version": 1,
             "os": self.os,
@@ -658,13 +676,7 @@ impl DependencyStatus {
                 "required": true,
                 "hint": decoders_hint,
             },
-            "voiceModel": model(
-                &paths.voice_model,
-                paths.voice_model.is_file(),
-                self.has_whisper_model,
-                true,
-                self.model_download_command(),
-            ),
+            "voiceModel": voice_model,
             "vadModel": model(
                 &paths.vad_model,
                 paths.vad_model.is_file(),
@@ -719,6 +731,7 @@ const MIN_MODEL_BYTES: u64 = 1_000_000;
 /// SHA-256 of the default voice model (`ggml-base.en.bin`), from its published file pointer at
 /// https://huggingface.co/ggerganov/whisper.cpp/raw/main/ggml-base.en.bin. The download command checks it.
 const VOICE_MODEL_SHA256: &str = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002";
+const VOICE_MODEL_BYTES: u64 = 147_964_211;
 
 /// A published whisper.cpp model: the exact size of the file with this name and, where we pin it, its
 /// SHA-256.
@@ -734,7 +747,7 @@ struct KnownModel {
 const KNOWN_MODELS: [KnownModel; 4] = [
     KnownModel {
         name: "ggml-base.en.bin",
-        bytes: 147_964_211,
+        bytes: VOICE_MODEL_BYTES,
         sha256: Some(VOICE_MODEL_SHA256),
     },
     KnownModel {
@@ -1620,6 +1633,23 @@ mod tests {
             voice_model: PathBuf::from("C:/app/models/ggml-base.en.bin"),
             vad_model: PathBuf::from("C:/app/models/ggml-silero-v5.1.2.bin"),
         }
+    }
+
+    #[test]
+    fn doctor_offers_download_only_for_missing_linux_user_model() {
+        let mut status = status_missing_all(HostOs::Linux, PackageManager::Pacman);
+        let mut paths = found_paths();
+        let report = |status: &DependencyStatus, paths: &FoundPaths| {
+            status.doctor_json(paths, HardwareBackend::Cpu)["voiceModel"]["download"].clone()
+        };
+        assert!(report(&status, &paths).is_null());
+        paths.voice_model = whisper::user_model_path();
+        let offer = report(&status, &paths);
+        assert_eq!(offer["url"], VOICE_MODEL_URL);
+        assert_eq!(offer["sha256"], VOICE_MODEL_SHA256);
+        assert_eq!(offer["bytes"], VOICE_MODEL_BYTES);
+        status.has_whisper_model = true;
+        assert!(report(&status, &paths).is_null());
     }
 
     #[test]

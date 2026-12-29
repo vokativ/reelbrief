@@ -98,7 +98,11 @@ Windows and Linux don't ship a built-in speech engine or video toolkit that Reel
   sudo pacman -S --needed ffmpeg whisper-cpp
   ```
 
-**Voice model (all systems):** download `ggml-base.en.bin` (~148 MB) from
+**The Arch package from [Releases](https://github.com/vokativ/reelbrief/releases) installs `whisper-cpp` for you.** Then open Setup in ReelBrief
+and press **Download English speech file**. It is about 148 MB, downloaded once, and turns your voice into notes and
+subtitles on your computer.
+
+**Voice model by hand (all systems):** download `ggml-base.en.bin` (~148 MB) from
 [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin) and put it in
 `~/.local/share/reelbrief/models/` (Linux) or `%LOCALAPPDATA%\ReelBrief\models\` (Windows).
 
@@ -146,7 +150,7 @@ winget install Google.PlatformTools Genymobile.scrcpy
 ## Mode 4: iOS Simulator & iPhone Mode (macOS)
 
 - **iOS Simulator (supported today)**: Install **Xcode** from the Mac App Store. It provides `xcrun simctl` for both Simulator screen recording and live structured system logs (`log stream --style ndjson`).
-- **Physical iPhone over USB (roadmap)**: Uses macOS built-in `CoreMediaIO` / `AVFoundation` for 60fps screen video plus **Xcode Command Line Tools** (`xcrun devicectl`) or **`pymobiledevice3`** (`pipx install pymobiledevice3`) for live device logs.
+- **Physical iPhone** is under investigation. See the [USB and local network comparison](RECORDING_BACKLOG.md#phones-and-synchronized-logs) for macOS, Windows and Linux.
 
 ---
 

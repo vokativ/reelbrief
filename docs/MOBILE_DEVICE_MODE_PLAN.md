@@ -1,5 +1,9 @@
 # ReelBrief Mobile Device Mode Plan: Synchronized Screen + Voice + Device Logs (iOS & Android)
 
+For current support, proposed tests and open issues, see the [recording backlog](RECORDING_BACKLOG.md#phones-and-synchronized-logs).
+The following design includes future capabilities. Physical iPhone work is planned in
+[iPhone capture research](IPHONE_CAPTURE_RESEARCH.md).
+
 > **Goal**: Plug in an **iPhone** or **Android phone** (or boot an iOS Simulator / Android Emulator), hit record in **ReelBrief**, and talk through bugs or UX issues while using the mobile app. ReelBrief records **three synchronized streams on one unified timeline (`t = 0.000s`)**:
 > 1. **The phone's screen** (crisp mobile video)
 > 2. **Your computer's microphone** (your spoken feedback, transcribed 100% locally)
@@ -49,43 +53,24 @@ Android works identically across **macOS, Windows, and Linux** using `adb` + `sc
 | **Host Microphone** | Native `AVAudioEngine` / `AVCaptureSession` → `<tmp>/mic.wav` | 16 kHz mono PCM |
 | **Live Logs** | **`xcrun simctl spawn <udid> log stream --style ndjson --level debug --predicate 'process == "<AppName>" OR eventType == logEvent'`** | Structured NDJSON with exact timestamps, subsystem, category, process name, and `messageType` (`Default`, `Info`, `Error`, `Fault`) |
 
-#### 2. Physical iPhone over USB (macOS Native + Cross-Platform Path)
+#### 2. Physical iPhone
 
-| Stream | macOS Native (Recommended) | Cross-Platform (Windows / Linux) |
-| :--- | :--- | :--- |
-| **Discovery** | `xcrun devicectl list devices --json-output <tmp>/devices.json` (Xcode 15+ CoreDevice) or `pymobiledevice3 usbmux list` | `pymobiledevice3 usbmux list` (pure Python, works on Win/Linux/macOS) |
-| **Screen Video** | **Native macOS `AVFoundation` + `CoreMediaIO`**: Enable `kCMIOHardwarePropertyAllowScreenCaptureDevices = 1` on `kCMIOObjectSystemObject`, then select the connected iPhone as an `AVCaptureDevice` (`muxed` media type) and record via `AVCaptureMovieFileOutput` — the exact same 60fps zero-latency pipeline QuickTime Player uses! | `pymobiledevice3` / `go-ios` screenshot/QuickTime-USB muxer (or AirPlay receiver fallback); full native capture is macOS-first |
-| **Host Microphone** | Same `AVCaptureSession` (or dedicated `AVAudioEngine`) → `<tmp>/mic.wav` | Host `cpal` / `ffmpeg` mic capture |
-| **Live Device Logs** | **`pymobiledevice3 syslog live`** (supports iOS 17+ RSD tunnels over USB/Wi-Fi, filterable by `--match <AppName>`) or **`idevicesyslog`** (`libimobiledevice`) | **`pymobiledevice3 syslog live`** (identical CLI across OSes) |
+Prototype a trusted USB device on macOS with CoreMediaIO and AVFoundation. Test the Windows and Linux
+video tools and network mirroring separately. Record host narration and make log collection optional.
+The [device comparison](RECORDING_BACKLOG.md#phones-and-synchronized-logs) covers prerequisites and test cases.
 
 ---
 
 ## 3. Synchronized Timeline & Clock Alignment Algorithm
 
-A common pitfall when merging host audio + device video + device logs is **clock skew** (the phone's wall clock may differ from the Mac/PC clock by 0.5–3 seconds, or drift slightly).
+Use the first captured video frame as time zero. Measure the microphone start relative to that frame.
+A process launch timestamp alone cannot establish synchronization.
 
-### Sync Anchor Protocol (`t = 0.000s`)
-
-1. **Pre-Roll Sync Anchor (immediately before starting capture)**:
-   - Record host monotonic + wall clock: `T_host_start = Date().timeIntervalSince1970`.
-   - Query device wall clock once at start:
-     - **Android**: `adb -s <id> shell date +%s.%N` → `T_device_start`.
-     - **iOS Simulator**: Shares host macOS clock (`skew = 0.0s`).
-     - **Physical iPhone**: Compare `T_host_start` against the timestamp of the first incoming `syslog` packet (`T_first_log_device` vs `T_first_log_host_received`).
-   - Compute clock offset:
-     ```text
-     clock_skew = T_device_start - T_host_start
-     ```
-2. **Start All 3 Streams Together**:
-   - Launch `log_stream` first (buffers ~2s pre-roll so early events aren't missed).
-   - Start `device_video` and `host_mic` simultaneously; record exact host start timestamp `T_rec_start` (and adjust by ~150ms if `scrcpy` prints its first frame timestamp / `AVCaptureFileOutput` invokes `didStartRecording`).
-3. **Unified Timeline Conversion**:
-   - Every **Whisper speech segment** is already in host-mic relative seconds: `t_speech = [startSec, endSec]`.
-   - Every **video frame** is in device-video relative seconds: `t_video = t_speech` (since `device_video` and `host_mic` start together).
-   - Every **device log line** with device epoch timestamp `T_log_device` maps cleanly onto the unified timeline:
-     ```text
-     t_log = (T_log_device - clock_skew) - T_rec_start
-     ```
+For device timestamps expressed in Unix seconds, estimate the device clock minus the host clock using
+repeated samples, then subtract that offset and the first frame's host epoch from each event time.
+Validate with a visible event and matching log entry at both ends of a recording. Account for relay
+delay and missing time zones before assigning events to notes. See the
+[timing checks](RECORDING_BACKLOG.md#phones-and-synchronized-logs).
 
 ---
 
@@ -159,11 +144,11 @@ In ReelBrief's macOS Menu Bar (and future Windows/Linux tray):
 
 ---
 
-## 7. Phased Implementation Roadmap
+## 7. Implementation status and open decisions
 
-| Phase | Target | Key Deliverables |
+| Area | Target | Status |
 | :--- | :--- | :--- |
-| **Phase 1: Android USB + iOS Simulator MVP (macOS)** *(1–2 weeks)* | macOS `ReelBrief.app` + `FeedbackCore` | Device discovery (`adb devices`, `xcrun simctl list`), `scrcpy --no-window --record` & `simctl io recordVideo`, host mic capture, `adb logcat -v epoch,usec` & `simctl log stream --style ndjson`, `LogTimelineAligner.swift` + `LogWindowFilter.swift`, upgraded `FEEDBACK.md` + `session.json` with `logSnippet` & `errorCount`. |
-| **Phase 2: Physical iPhone USB Support (macOS)** *(1–2 weeks)* | macOS `ReelBrief.app` | Native `CoreMediaIO` (`kCMIOHardwarePropertyAllowScreenCaptureDevices`) + `AVCaptureSession` 60fps iPhone screen capture, `xcrun devicectl` discovery, and `pymobiledevice3 syslog live` / `idevicesyslog` streaming with automatic RSD tunnel check & friendly setup guide. |
-| **Phase 3: Cross-Platform Mobile Mode (Windows & Linux)** *(1–2 weeks)* | `reelbrief-core` + Tauri v2 | Reuse identical Android `scrcpy` + `adb logcat` pipeline on Windows 11 and Linux, plus `pymobiledevice3` iOS log capture. |
-| **Phase 4: Smart Mobile Diagnostics (100% Local)** *(1 week)* | `FeedbackCore` / `reelbrief-core` | Optional `adb shell dumpsys` / View-hierarchy snapshot at moment `t`, automatic crash-symbolication hook (`ndk-stack` / `atos`), and clickable deep-link from `FEEDBACK.md` to exact line numbers in `logs/device-full.log`. |
+| Android USB | Swift and Qt | Implemented. In the Arch package since 1.1.0. |
+| iOS Simulator | macOS | Implemented with Xcode. |
+| Android wireless and physical iPhone | All three hosts | See the [Android and subtitles plan](ANDROID_AND_SUBTITLES_PLAN.md), [iPhone research](IPHONE_CAPTURE_RESEARCH.md) and [issues #17–20 and proposed tests](RECORDING_BACKLOG.md). |
+| Future local diagnostics | `FeedbackCore` / `reelbrief-core` | Optional `adb shell dumpsys` / View-hierarchy snapshot at moment `t`, automatic crash-symbolication hook (`ndk-stack` / `atos`), and clickable deep-link from `FEEDBACK.md` to exact line numbers in `logs/device-full.log`. |

@@ -321,13 +321,14 @@ Window {
                         detail: qsTr("Something is missing")
                         SettingsRow.ActionButton {
                             text: qsTr("Check again")
+                            enabled: SetupCheck.downloadPercent < 0
                             onClicked: SetupCheck.refresh()
                         }
                     }
                     Text {
                         width: parent.width
                         wrapMode: Text.WordWrap
-                        text: qsTr("Notes need these. Recording just a video works without them.")
+                        text: qsTr("Spoken notes need speech recognition. You can skip it and choose Video in the panel.")
                         textFormat: Text.PlainText
                         color: Theme.secondary
                         font.family: Theme.bodyFamily
@@ -338,6 +339,7 @@ Window {
                         Column {
                             id: problem
                             required property var modelData
+                            readonly property bool offerDownload: modelData.name === "voiceModel" && SetupCheck.canDownloadVoice
                             width: tools.width
                             spacing: 4
                             Text {
@@ -350,8 +352,41 @@ Window {
                                 font.weight: Font.Bold
                             }
                             SettingsRow.HintBox {
+                                visible: !problem.offerDownload
                                 width: parent.width
                                 text: problem.modelData.hint !== "" ? problem.modelData.hint : qsTr("Not found.")
+                            }
+                            Text {
+                                visible: problem.offerDownload
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Download the English speech file from Hugging Face once (148 MB). ReelBrief uses it to turn your voice into notes and subtitles on this computer. Your recordings stay here.")
+                                color: Theme.ink
+                                font.family: Theme.bodyFamily
+                                font.pixelSize: 12
+                            }
+                            SettingsRow.ActionButton {
+                                objectName: "downloadVoice"
+                                visible: problem.offerDownload
+                                primary: true
+                                text: SetupCheck.downloadPercent >= 0
+                                      ? qsTr("Cancel download (%1%)").arg(SetupCheck.downloadPercent)
+                                      : SetupCheck.downloadError !== "" ? qsTr("Try again") : qsTr("Download English speech file")
+                                onClicked: {
+                                    if (SetupCheck.downloadPercent >= 0)
+                                        SetupCheck.cancelDownload()
+                                    else
+                                        SetupCheck.downloadVoice()
+                                }
+                            }
+                            Text {
+                                visible: problem.offerDownload && SetupCheck.downloadError !== ""
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                text: SetupCheck.downloadError
+                                color: Theme.ink
+                                font.family: Theme.bodyFamily
+                                font.pixelSize: 12
                             }
                         }
                     }
@@ -545,7 +580,7 @@ Window {
                     wrapMode: Text.WordWrap
                     text: SetupCheck.androidReady
                           ? qsTr("Turn on USB debugging on the phone, plug it in, and choose it in the ReelBrief panel.")
-                          : qsTr("To record an Android phone, ReelBrief also needs adb and scrcpy. Install them, turn on USB debugging on the phone, plug it in, and choose it in the ReelBrief panel.")
+                          : qsTr("Install adb to connect to the phone and read its logs, and scrcpy to record its screen. Turn on USB debugging, plug in the phone and choose it in the panel.")
                     textFormat: Text.PlainText
                     color: SetupCheck.androidReady ? Theme.secondary : Theme.ink
                     font.family: Theme.bodyFamily

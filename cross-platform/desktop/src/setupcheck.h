@@ -1,4 +1,5 @@
 #pragma once
+#include "voicedownload.h"
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QObject>
@@ -37,6 +38,7 @@ struct Report {
     QString backend;     // vulkan | cpu | openvino | directml | coreml-metal
     QString backendName; // Vulkan | CPU | ...
     QList<Item> items;   // tools, video decoders, voice model, speech detector, in the engine's order
+    std::optional<VoiceModel> download;
 };
 
 // The engine's `doctor --json` output (version 1). Tolerates lines before and after the JSON line. Nothing when the
@@ -191,6 +193,9 @@ class SetupCheck : public QObject {
     // The voice model is an English-only one (its file ends in ".en.bin"), so other spoken languages cannot work.
     Q_PROPERTY(bool voiceModelEnglishOnly READ voiceModelEnglishOnly NOTIFY changed)
     Q_PROPERTY(QString voiceModelHint READ voiceModelHint NOTIFY changed)
+    Q_PROPERTY(bool canDownloadVoice READ canDownloadVoice NOTIFY changed)
+    Q_PROPERTY(int downloadPercent READ downloadPercent NOTIFY downloadChanged)
+    Q_PROPERTY(QString downloadError READ downloadError NOTIFY downloadChanged)
     // "Vulkan", "CPU", ... what the speech engine computes on; empty until checked.
     Q_PROPERTY(QString backendName READ backendName NOTIFY changed)
     Q_PROPERTY(bool microphonePresent READ microphonePresent NOTIFY microphoneChanged)
@@ -226,6 +231,11 @@ public:
     bool voiceModelReady() const;
     bool voiceModelEnglishOnly() const;
     QString voiceModelHint() const;
+    bool canDownloadVoice() const { return m_report && m_report->download.has_value(); }
+    int downloadPercent() const { return m_downloadPercent; }
+    QString downloadError() const { return m_downloadError; }
+    Q_INVOKABLE void downloadVoice();
+    Q_INVOKABLE void cancelDownload();
     QString backendName() const { return m_report ? m_report->backendName : QString(); }
     bool microphonePresent() const { return m_microphonePresent; }
     int microphoneAccess() const { return static_cast<int>(m_microphoneAccess); }
@@ -256,6 +266,7 @@ public:
 signals:
     void changed();
     void microphoneChanged();
+    void downloadChanged();
 
 private:
     void updateMicrophone();
@@ -266,6 +277,9 @@ private:
     QProcess *m_process = nullptr;
     QTimer *m_timeout = nullptr;
     std::optional<setupcheck::Report> m_report;
+    VoiceDownload *m_download = nullptr;
+    int m_downloadPercent = -1;
+    QString m_downloadError;
     bool m_checking = false;
     bool m_cliFound = true;
     bool m_microphonePresent = false;

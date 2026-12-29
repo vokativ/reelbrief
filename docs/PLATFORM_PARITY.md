@@ -1,7 +1,8 @@
 # Windows & Linux Parity Checklist
 
 Goal: Windows and Linux do everything the macOS app does. This is the list of what's still different.
-Tick items off as they land. *(Last updated: 2026-12-10, branch `feature/windows-app`. Background and decisions: [LINUX_WINDOWS_FEASIBILITY.md](LINUX_WINDOWS_FEASIBILITY.md).)*
+This checklist describes source features, which the Arch 1.1.0 package also has. See the [recording backlog](RECORDING_BACKLOG.md) for release checks, research
+and GitHub issues as of 2026-12-29. Earlier design work is in [Linux and Windows feasibility](LINUX_WINDOWS_FEASIBILITY.md).
 
 **Where things stand:** the *brief engine* (notes, flags, before/after shots, FEEDBACK.md, "Check your notes" edits)
 is ported to Rust (`cross-platform/crates/reelbrief-core`). The Qt Quick app (`cross-platform/desktop`) is the front
@@ -48,7 +49,7 @@ that are already allowed fold to one line; explanations show only while somethin
 |---|---|---|---|
 | 2.1 | Built-in screen + mic + system audio recording (ScreenCaptureKit) | **Windows:** native recorder: Desktop Duplication + Media Foundation H.264, microphone and computer sound through WASAPI, then one ffmpeg run into an `.mp4`. Needs nothing installed (ffmpeg is in the package). **Linux:** gpu-screen-recorder + ffmpeg | 🟢 |
 | 2.1a | **Sound:** Microphone and Computer sound switches (both on), recorded as separate tracks; only the Microphone track is transcribed; kept videos keep both | Same on both: separate tracks titled `Microphone` / `Computer sound`, microphone first. A computer without a microphone gets a plain sentence, not a silent recording | 🟢 |
-| 2.2 | Recording pill hidden from the video | Windows: `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on the pill. Linux: a Hyprland layer rule; on other desktops the pill can show up in the video | 🟡 |
+| 2.2 | Recording pill hidden from the video | Windows excludes the pill. The Hyprland portal test showed a black patch, and direct KMS capture showed the pill. See [Linux capture tests](RECORDING_BACKLOG.md#linux-capture-scope-and-the-recording-pill). | 🟡 |
 | 2.3 | Click rings drawn into the video | Not done in the video. With click logging on, the brief's before/after pictures show a ring where you clicked (the engine draws it); the mouse pointer itself is in the Windows video | 🔴 |
 | 2.4 | "Only this app" capture | Windows: Settings and the panel list the apps with windows; the video shows only that app's visible windows and the rest is black (macOS captures just the app). Linux: not done (portal "window" source) | 🟡 Windows · 🔴 Linux |
 | 2.5 | Exact start time from the first written frame (keeps clicks and phone logs in sync) | Same on both: the first frame's wall-clock time goes to the engine as `--start-epoch` | 🟢 |
@@ -91,10 +92,10 @@ that are already allowed fold to one line; explanations show only while somethin
 | # | macOS | Windows / Linux | Status |
 |---|---|---|---|
 | 5.1 | macOS 26+: nothing to install for Feedback mode | **Windows:** the MSIX carries ffmpeg/ffprobe (LGPL build), whisper.cpp (CPU) and the `base.en` and Silero VAD models, so nothing else is needed. **Linux:** needs ffmpeg + whisper-cli + model; plan in [NATIVE_TOOLS_RESEARCH.md](NATIVE_TOOLS_RESEARCH.md) | 🟢 Windows · 🔴 Linux |
-| 5.2 | Whisper model auto-downloaded when needed | Windows: bundled, no download. Linux: no auto-download | 🟢 Windows · 🔴 Linux |
+| 5.2 | Whisper model auto-downloaded when needed | Windows: bundled, no download. Linux: Setup offers a checked one-time download (148 MB) and says what it is for; nothing downloads by itself | 🟢 |
 | 5.3 | `doctor` shows what's built in vs. missing | `doctor` and `doctor --json` (the Setup window reads the JSON): tools next to the program, then `PATH`, then usual install folders; the voice model is checked by size, type and SHA-256 | 🟢 |
 | 5.4 | Docs explain flags, click logging, review | `cross-platform/README.md` (engine, flags, events.json, `doctor`, `review`) and `cross-platform/desktop/README.md` (app) | 🟢 |
-| 5.5 | Distribution | Linux: native `.deb`/`.rpm`/AUR (+AppImage), **no Flatpak** — change-driven install check, see [LINUX_PACKAGING.md](LINUX_PACKAGING.md). Windows: **Microsoft Store (MSIX) only**, see [SIGNING_AND_DISTRIBUTION.md](SIGNING_AND_DISTRIBUTION.md). The MSIX builds and installs signed for sideloading; `reelbrief-cli` works from any console through an app execution alias (the Store allows one per app). First Store submission still to do (name reserved 2026-12-10, due within 3 months) | 🟡 |
+| 5.5 | Distribution | Windows ships through the [Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The [Arch package](https://github.com/vokativ/reelbrief/releases/tag/v1.1.0) is on GitHub Releases. See [Linux packaging](LINUX_PACKAGING.md). | 🟡 |
 | 5.6 | Look & feel | Done in the app: bundled condensed font, Mac colour tokens, sounds. Pre-rendered art is not used. See [DESIGN_LESSONS.md](DESIGN_LESSONS.md) §4 | 🟢 |
 | 5.7 | Speech languages | The bundled `base.en` model is English only, so on Windows Settings shows English only. macOS lists many languages. A multilingual model would be a bigger download | 🟡 |
 
@@ -102,10 +103,9 @@ that are already allowed fold to one line; explanations show only while somethin
 
 ## What is left
 
-1. **Windows Store submission** (5.5): upload the MSIX to Partner Center, privacy policy URL, `runFullTrust` note. See [SIGNING_AND_DISTRIBUTION.md](SIGNING_AND_DISTRIBUTION.md).
-2. **Linux:** global hotkeys (1.4, GlobalShortcuts portal), "Only this app" (2.4), zero-install engine (5.1–5.2: bundle whisper and the model, or download on first use).
-3. **Both:** subtitles for Video Only (1.8), click rings in the video (2.3), hide the pill on every desktop (2.2).
-4. **Polish** (4.5–4.10): small differences in frame picking, labels and error handling between the Rust and Swift engines.
-5. **Not planned:** click logging on Linux (3.2–3.5), iOS Simulator off macOS.
+1. Linux needs [shortcut setup](RECORDING_BACKLOG.md#linux-shortcuts) and [research on window selection and pill visibility](RECORDING_BACKLOG.md#linux-capture-scope-and-the-recording-pill).
+2. Windows and Linux need [Video subtitles](RECORDING_BACKLOG.md#subtitles-for-kept-videos) and click rings in video (2.3). [Android wireless and physical iPhone work](RECORDING_BACKLOG.md#phones-and-synchronized-logs) spans all three hosts.
+3. **Polish** (4.5–4.10): small differences in frame picking, labels and error handling between the Rust and Swift engines.
+4. **Not planned:** click logging on Linux (3.2–3.5), iOS Simulator off macOS.
 
 **CI:** Windows + Linux tests (`cross-platform.yml`, `desktop.yml`) run on every pull request and on `main`. Branches without a PR can be tested with "Run workflow".
