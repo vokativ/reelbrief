@@ -19,7 +19,7 @@ optdepends=(
 # A source archive attached to the release. It leaves this file out, so the checksum below can be committed before tagging
 # (how to make it: docs/LINUX_PACKAGING.md).
 source=("${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
-sha256sums=('422878b7b7477da1878fe7d4dd189896697a2e1920e110882900a9a472cd0c72')
+sha256sums=('b695974f1a160e6af7605ab50a694c1eddc76a15a581ef104b4cb21e73f01aa3')
 
 prepare() {
   cd "${srcdir}/${pkgname}-${pkgver}/cross-platform"
