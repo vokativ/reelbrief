@@ -2,14 +2,19 @@
 
 2026-12-29 · Windows, macOS and Arch Linux · Source reviewed at `c67b7b7`
 
-The most direct improvement for Arch users is to release the existing notes editor and phone picker together.
-Making speech setup reliable is the other part of getting a new user from Record to a usable brief.
-The issues below are open for prioritization. The research items need a decision after testing.
+The Arch package 1.1.0 ships the notes editor, the Android phone picker and one-click speech setup (#11, #12).
+The other issues are open for prioritization. Detailed plans:
+
+- [Linux shortcuts, window capture and the recording pill](LINUX_CAPTURE_PLAN.md) (#13, #15, #16)
+- [Video subtitles and Android over USB and Wi-Fi](ANDROID_AND_SUBTITLES_PLAN.md) (#14, #17)
+- [Physical iPhone](IPHONE_CAPTURE_RESEARCH.md) (#18, #19, #20)
+
+The notes further down are the first assessment, from before 1.1.0. Where they differ, the plans are newer.
 
 | Decision | Current position | Proposed next step |
 |---|---|---|
-| Arch preview | Download predates both Qt features | [#11 Verify and publish the editor and phone picker](https://github.com/vokativ/reelbrief/issues/11) |
-| Arch speech | The executable and model are separate requirements | [#12 Guide setup and verify readiness](https://github.com/vokativ/reelbrief/issues/12) |
+| Arch preview | Both are in the 1.1.0 package. A live phone recording on Arch is still to be tested | [#11 Verify and publish the editor and phone picker](https://github.com/vokativ/reelbrief/issues/11) |
+| Arch speech | 1.1.0 installs Whisper and offers the speech file in Setup | [#12 Guide setup and verify readiness](https://github.com/vokativ/reelbrief/issues/12) |
 | Linux shortcuts | The desktop controls activation | [#13 Assign and test both actions in Setup](https://github.com/vokativ/reelbrief/issues/13) |
 | Video subtitles | Mac supports both kept-video modes | [#14 Add Video mode SRT on Windows and Linux](https://github.com/vokativ/reelbrief/issues/14) |
 | Linux capture scope | A user-selected window is feasible on some desktops | [#15 Compare Wayland and X11](https://github.com/vokativ/reelbrief/issues/15) |
