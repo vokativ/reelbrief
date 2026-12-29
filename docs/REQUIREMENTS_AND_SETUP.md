@@ -146,7 +146,7 @@ winget install Google.PlatformTools Genymobile.scrcpy
 ## Mode 4: iOS Simulator & iPhone Mode (macOS)
 
 - **iOS Simulator (supported today)**: Install **Xcode** from the Mac App Store. It provides `xcrun simctl` for both Simulator screen recording and live structured system logs (`log stream --style ndjson`).
-- **Physical iPhone over USB (roadmap)**: Uses macOS built-in `CoreMediaIO` / `AVFoundation` for 60fps screen video plus **Xcode Command Line Tools** (`xcrun devicectl`) or **`pymobiledevice3`** (`pipx install pymobiledevice3`) for live device logs.
+- **Physical iPhone** is under investigation. See the [USB and local network comparison](RECORDING_BACKLOG.md#phones-and-synchronized-logs) for macOS, Windows and Linux.
 
 ---
 
