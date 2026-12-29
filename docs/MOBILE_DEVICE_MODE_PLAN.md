@@ -150,5 +150,5 @@ In ReelBrief's macOS Menu Bar (and future Windows/Linux tray):
 | :--- | :--- | :--- |
 | Android USB | Swift and Qt | Implemented. In the Arch package since 1.1.0. |
 | iOS Simulator | macOS | Implemented with Xcode. |
-| Android wireless and physical iPhone | All three hosts | See [issues #17–20 and proposed tests](RECORDING_BACKLOG.md). |
+| Android wireless and physical iPhone | All three hosts | See the [Android and subtitles plan](ANDROID_AND_SUBTITLES_PLAN.md), [iPhone research](IPHONE_CAPTURE_RESEARCH.md) and [issues #17–20 and proposed tests](RECORDING_BACKLOG.md). |
 | Future local diagnostics | `FeedbackCore` / `reelbrief-core` | Optional `adb shell dumpsys` / View-hierarchy snapshot at moment `t`, automatic crash-symbolication hook (`ndk-stack` / `atos`), and clickable deep-link from `FEEDBACK.md` to exact line numbers in `logs/device-full.log`. |

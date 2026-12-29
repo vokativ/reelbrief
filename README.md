@@ -79,7 +79,7 @@ The pill stays out of the recording. When you stop, **Check Your Notes** opens.
 <details>
 <summary><b>Linux</b> (Omarchy / Hyprland): the same app as Windows</summary>
 
-A small pill shows while you record: timer, flag shortcut, and a **Flag** button with a count. The pill stays out of the recording.
+A small pill shows while you record: timer, flag shortcut, and a **Flag** button with a count. On Hyprland the recording shows a black patch where the pill sits, so park it in a corner you don't need. Other desktops may show the pill itself.
 
 <p align="center">
   <img src="docs/screenshots/linux/pill-flagged-dark.png" width="380" alt="Recording pill: 00:05, two flags">
