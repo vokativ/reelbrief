@@ -16,7 +16,9 @@ optdepends=(
   'scrcpy: USB screen recording for Android devices'
   'android-tools: adb logcat synchronization for Android devices'
 )
-source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+# A source archive attached to the release. It leaves this file out, so the checksum below can be committed before tagging
+# (how to make it: docs/LINUX_PACKAGING.md).
+source=("${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
 sha256sums=('bdaf9453ca8a002dbccf3d18038ec7e7265e4334d5c92ff48a92a01328f5880e')
 
 prepare() {

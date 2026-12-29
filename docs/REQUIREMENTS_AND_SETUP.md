@@ -98,7 +98,11 @@ Windows and Linux don't ship a built-in speech engine or video toolkit that Reel
   sudo pacman -S --needed ffmpeg whisper-cpp
   ```
 
-**Voice model (all systems):** download `ggml-base.en.bin` (~148 MB) from
+**The Arch package from [Releases](https://github.com/vokativ/reelbrief/releases) installs `whisper-cpp` for you.** Then open Setup in ReelBrief
+and press **Download English speech file**. It is about 148 MB, downloaded once, and turns your voice into notes and
+subtitles on your computer.
+
+**Voice model by hand (all systems):** download `ggml-base.en.bin` (~148 MB) from
 [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin) and put it in
 `~/.local/share/reelbrief/models/` (Linux) or `%LOCALAPPDATA%\ReelBrief\models\` (Windows).
 

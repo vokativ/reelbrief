@@ -1,8 +1,7 @@
 # Windows & Linux Parity Checklist
 
 Goal: Windows and Linux do everything the macOS app does. This is the list of what's still different.
-This checklist describes source features. The Arch 1.0.0 download predates the notes editor, Android
-picker, Setup and Settings. See the [recording backlog](RECORDING_BACKLOG.md) for release checks, research
+This checklist describes source features, which the Arch 1.1.0 package also has. See the [recording backlog](RECORDING_BACKLOG.md) for release checks, research
 and GitHub issues as of 2026-12-29. Earlier design work is in [Linux and Windows feasibility](LINUX_WINDOWS_FEASIBILITY.md).
 
 **Where things stand:** the *brief engine* (notes, flags, before/after shots, FEEDBACK.md, "Check your notes" edits)
@@ -93,10 +92,10 @@ that are already allowed fold to one line; explanations show only while somethin
 | # | macOS | Windows / Linux | Status |
 |---|---|---|---|
 | 5.1 | macOS 26+: nothing to install for Feedback mode | **Windows:** the MSIX carries ffmpeg/ffprobe (LGPL build), whisper.cpp (CPU) and the `base.en` and Silero VAD models, so nothing else is needed. **Linux:** needs ffmpeg + whisper-cli + model; plan in [NATIVE_TOOLS_RESEARCH.md](NATIVE_TOOLS_RESEARCH.md) | 🟢 Windows · 🔴 Linux |
-| 5.2 | Whisper model auto-downloaded when needed | Windows: bundled, no download. Linux: no auto-download | 🟢 Windows · 🔴 Linux |
+| 5.2 | Whisper model auto-downloaded when needed | Windows: bundled, no download. Linux: Setup offers a checked one-time download (148 MB) and says what it is for; nothing downloads by itself | 🟢 |
 | 5.3 | `doctor` shows what's built in vs. missing | `doctor` and `doctor --json` (the Setup window reads the JSON): tools next to the program, then `PATH`, then usual install folders; the voice model is checked by size, type and SHA-256 | 🟢 |
 | 5.4 | Docs explain flags, click logging, review | `cross-platform/README.md` (engine, flags, events.json, `doctor`, `review`) and `cross-platform/desktop/README.md` (app) | 🟢 |
-| 5.5 | Distribution | Windows ships through the [Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The [Arch preview](https://github.com/vokativ/reelbrief/releases/tag/v1.0.0) needs a refresh. See [Linux packaging](LINUX_PACKAGING.md). | 🟡 |
+| 5.5 | Distribution | Windows ships through the [Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The [Arch package](https://github.com/vokativ/reelbrief/releases/tag/v1.1.0) is on GitHub Releases. See [Linux packaging](LINUX_PACKAGING.md). | 🟡 |
 | 5.6 | Look & feel | Done in the app: bundled condensed font, Mac colour tokens, sounds. Pre-rendered art is not used. See [DESIGN_LESSONS.md](DESIGN_LESSONS.md) §4 | 🟢 |
 | 5.7 | Speech languages | The bundled `base.en` model is English only, so on Windows Settings shows English only. macOS lists many languages. A multilingual model would be a bigger download | 🟡 |
 
@@ -104,10 +103,9 @@ that are already allowed fold to one line; explanations show only while somethin
 
 ## What is left
 
-1. [Arch preview and speech](RECORDING_BACKLOG.md#arch-preview-and-speech) cover packaging the editor and Android picker and making transcription setup easier.
-2. Linux needs [shortcut setup](RECORDING_BACKLOG.md#linux-shortcuts) and [research on window selection and pill visibility](RECORDING_BACKLOG.md#linux-capture-scope-and-the-recording-pill).
-3. Windows and Linux need [Video subtitles](RECORDING_BACKLOG.md#subtitles-for-kept-videos) and click rings in video (2.3). [Android wireless and physical iPhone work](RECORDING_BACKLOG.md#phones-and-synchronized-logs) spans all three hosts.
-4. **Polish** (4.5–4.10): small differences in frame picking, labels and error handling between the Rust and Swift engines.
-5. **Not planned:** click logging on Linux (3.2–3.5), iOS Simulator off macOS.
+1. Linux needs [shortcut setup](RECORDING_BACKLOG.md#linux-shortcuts) and [research on window selection and pill visibility](RECORDING_BACKLOG.md#linux-capture-scope-and-the-recording-pill).
+2. Windows and Linux need [Video subtitles](RECORDING_BACKLOG.md#subtitles-for-kept-videos) and click rings in video (2.3). [Android wireless and physical iPhone work](RECORDING_BACKLOG.md#phones-and-synchronized-logs) spans all three hosts.
+3. **Polish** (4.5–4.10): small differences in frame picking, labels and error handling between the Rust and Swift engines.
+4. **Not planned:** click logging on Linux (3.2–3.5), iOS Simulator off macOS.
 
 **CI:** Windows + Linux tests (`cross-platform.yml`, `desktop.yml`) run on every pull request and on `main`. Branches without a PR can be tested with "Run workflow".

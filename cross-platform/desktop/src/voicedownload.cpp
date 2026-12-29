@@ -56,6 +56,8 @@ void VoiceDownload::finish()
         emit finished({});
         return;
     }
+    if (m_error.isEmpty() && m_reply->bytesAvailable() > 0)
+        readData();
     if (m_error.isEmpty() && m_reply->error() != QNetworkReply::NoError)
         m_error = tr("Download interrupted. Check your connection and try again.");
     if (m_error.isEmpty() && (m_file.pos() != m_model.bytes || m_hash.result() != m_model.sha256))

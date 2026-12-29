@@ -64,12 +64,28 @@ Each job is billed rounded up to a whole minute.
 ## Known gaps
 - **The tray app (`reelbrief-desktop`, Qt Quick) is packaged only in the Arch `PKGBUILD`.** The `.deb`, `.rpm` and AppImage still ship `reelbrief-cli` alone, and their launcher entry starts the CLI in a terminal. Adding the app there means a Qt 6 build step per distro (Ubuntu 24.04 / Mint 22 ship Qt 6.4, the floor `desktop.yml` already tests) and `Depends: qt6 runtime` lines.
 - **openSUSE:** the `.rpm` requires the files `/usr/bin/ffmpeg` and `/usr/bin/ffprobe` rather than a package name, so dnf and zypper each find whichever ffmpeg package the distro or RPM Fusion provides.
-- **AUR:** The Arch recipe pins the `v1.0.0` source archive by checksum. ReelBrief is not published to the AUR.
+- **AUR:** ReelBrief is not published to the AUR. The Arch recipe pins `reelbrief-X.Y.Z.tar.gz`, a source archive attached to the release (see "Arch release").
 - **APT/DNF repositories** for automatic updates (e.g. a GitHub Pages–hosted repo or Cloudsmith/packagecloud) are not set up yet — today users download packages from Releases.
-- **Signing:** the Arch package attached to the v1.0.0 release is unsigned (only its SHA-256 is in the release notes). Signing needs a dedicated release key (`makepkg --sign --key <fingerprint>` or a detached `.sig`) and a trusted place to publish its fingerprint; revisit together with installing through a package manager (AUR or our own repository).
-- **Whisper** is still an external install on Linux; bundling it is item 1 in [PLATFORM_PARITY.md](PLATFORM_PARITY.md). Arch has `whisper-cpp` in extra (an optdepends of the PKGBUILD); Debian 14 and Ubuntu 26.10+ have `whisper.cpp-tools`; Fedora's `whisper-cpp` has no command-line tool, so it must be built from source.
+- **Signing:** the Arch packages attached to releases are unsigned (only their SHA-256 is in the release notes). Signing needs a dedicated release key (`makepkg --sign --key <fingerprint>` or a detached `.sig`) and a trusted place to publish its fingerprint; revisit together with installing through a package manager (AUR or our own repository).
+- **Whisper:** on Arch, `whisper-cpp` (in extra) is a dependency of the package, and Setup in the app downloads the voice model. Elsewhere it is an external install: Debian 14 and Ubuntu 26.10+ have `whisper.cpp-tools`; Fedora's `whisper-cpp` has no command-line tool, so it must be built from source.
 
-### For 1.0.1
+## Arch release
 
-- The Arch app's About dialog and `--version` now report the release version (`1.1.0`, from `desktop/CMakeLists.txt`).
+The source archive leaves the PKGBUILD out, so its checksum can go into the PKGBUILD before the tag exists. It is made
+from the tree, not the commit, with a fixed date: the same files give the same archive. Any later change under
+`cross-platform/`, `Resources/`, `LICENSE` or `NOTICE` needs a new archive and checksum.
+
+```sh
+V=1.1.0
+git archive --format=tar.gz --mtime=2026-12-29T00:00:00Z --prefix=reelbrief-$V/ -o reelbrief-$V.tar.gz 'HEAD^{tree}' \
+  cross-platform Resources LICENSE NOTICE ':!cross-platform/packaging/linux/PKGBUILD'
+sha256sum reelbrief-$V.tar.gz    # goes into sha256sums, then commit
+```
+
+Put the archive next to the PKGBUILD in a clean, updated Arch container and run `makepkg` as a normal user (its tests
+run too). Install the package in a second clean container and upgrade the previous release in a third. After merging,
+tag, then attach the archive and the `.pkg.tar.zst` to the release.
+
+### Next
+
 - Make prebuilt Arch packages resilient to Qt updates. The compiled QML currently uses private Qt symbols; verify that a package built against one Qt 6 minor still launches after upgrading to the next.
