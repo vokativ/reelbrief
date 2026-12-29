@@ -52,7 +52,10 @@ final class EventRecorder {
         self.events = []
         self.isRunning = true
 
-        if let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier != Bundle.main.bundleIdentifier {
+        // Only record the frontmost Mac app when capturing the Mac desktop (not for phone recordings).
+        if mapping != nil,
+           let app = NSWorkspace.shared.frontmostApplication,
+           app.bundleIdentifier != Bundle.main.bundleIdentifier {
             events.append(SessionEvent(timeSec: 0, kind: .appSwitch, appName: app.localizedName))
         }
 

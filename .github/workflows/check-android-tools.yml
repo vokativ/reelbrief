@@ -1,0 +1,60 @@
+name: Check Android tools version
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-scrcpy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare pinned scrcpy version with latest upstream release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, re, urllib.request
+
+          with open("Sources/FeedbackCore/AndroidToolsDownloader.swift") as f:
+              src = f.read()
+          m = re.search(r'scrcpyVersion\s*=\s*"([^"]+)"', src)
+          pinned = m.group(1) if m else "unknown"
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/Genymobile/scrcpy/releases/latest",
+              headers={"Accept": "application/vnd.github+json", "User-Agent": "reelbrief-ci"}
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              release = json.load(resp)
+          latest = release.get("tag_name", "unknown")
+
+          sums_text = ""
+          for asset in release.get("assets", []):
+              if asset.get("name") == "SHA256SUMS.txt":
+                  with urllib.request.urlopen(asset["browser_download_url"], timeout=30) as resp:
+                      sums_text = resp.read().decode("utf-8", errors="replace")
+                  break
+
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary_path, "a") as out:
+              out.write("## Android Helper (scrcpy) Version Check\n\n")
+              out.write(f"- **Pinned in ReelBrief:** `{pinned}`\n")
+              out.write(f"- **Latest upstream release:** `{latest}`\n\n")
+              if pinned == latest:
+                  out.write("Up to date.\n")
+              else:
+                  out.write("Update available. Review the new macOS checksums below and update `Sources/FeedbackCore/AndroidToolsDownloader.swift`:\n\n")
+                  out.write("```text\n")
+                  for line in sums_text.splitlines():
+                      if "scrcpy-macos-" in line or "scrcpy-server-" in line:
+                          out.write(line + "\n")
+                  out.write("```\n")
+
+          print(f"Pinned={pinned} Latest={latest}")
+          EOF

@@ -239,33 +239,54 @@ public enum MediaReader {
 
     // MARK: - Frames
 
+    /// Reusable frame extractor that parses the video asset once across multiple calls.
+    public final class FrameExtractor {
+        private let generator: AVAssetImageGenerator
+        private static let tightTolerance = CMTime(value: 1, timescale: 60)
+
+        public init(url: URL) {
+            let asset = AVURLAsset(url: url)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.requestedTimeToleranceBefore = Self.tightTolerance
+            generator.requestedTimeToleranceAfter = Self.tightTolerance
+            self.generator = generator
+        }
+
+        public func frames(at times: [Double]) async throws -> [Double: CGImage] {
+            guard !times.isEmpty else { return [:] }
+            var result: [Double: CGImage] = [:]
+            result.reserveCapacity(times.count)
+            for t in times {
+                let time = CMTime(seconds: max(0, t), preferredTimescale: 600)
+                do {
+                    let (image, _) = try await generator.image(at: time)
+                    result[t] = image
+                } catch {
+                    // Retry with loose tolerance (e.g. right at the end of the file), then always restore.
+                    generator.requestedTimeToleranceBefore = .positiveInfinity
+                    generator.requestedTimeToleranceAfter = .positiveInfinity
+                    defer {
+                        generator.requestedTimeToleranceBefore = Self.tightTolerance
+                        generator.requestedTimeToleranceAfter = Self.tightTolerance
+                    }
+                    if let (image, _) = try? await generator.image(at: time) {
+                        result[t] = image
+                    }
+                }
+            }
+            return result
+        }
+    }
+
+    public static func makeFrameExtractor(for url: URL) -> FrameExtractor {
+        FrameExtractor(url: url)
+    }
+
     /// Grabs exact full-resolution frames at the given times (seconds).
     public static func frames(from url: URL, at times: [Double]) async throws -> [Double: CGImage] {
         guard !times.isEmpty else { return [:] }
-        let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 60)
-        generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 60)
-
-        var result: [Double: CGImage] = [:]
-        for t in times {
-            let time = CMTime(seconds: max(0, t), preferredTimescale: 600)
-            do {
-                let (image, _) = try await generator.image(at: time)
-                result[t] = image
-            } catch {
-                // Retry with loose tolerance (e.g. right at the end of the file)
-                generator.requestedTimeToleranceBefore = .positiveInfinity
-                generator.requestedTimeToleranceAfter = .positiveInfinity
-                if let (image, _) = try? await generator.image(at: time) {
-                    result[t] = image
-                }
-                generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 60)
-                generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 60)
-            }
-        }
-        return result
+        return try await FrameExtractor(url: url).frames(at: times)
     }
 
     public static func frame(from url: URL, at time: Double) async throws -> CGImage {
@@ -382,36 +403,97 @@ public enum MediaReader {
         let cW = CVPixelBufferGetWidthOfPlane(buffer, 1)
         let cH = CVPixelBufferGetHeightOfPlane(buffer, 1)
         let cStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+        guard srcW > 0, srcH > 0, cW > 0, cH > 0 else {
+            return LumaFrame(timeSec: 0, width: width, height: height, pixels: luma, chroma: chroma)
+        }
         let ySrc = yBase.assumingMemoryBound(to: UInt8.self)
         let cSrc = cBase.assumingMemoryBound(to: UInt8.self)
 
         // Sample a 4x4 grid inside each destination cell (fast and smooth enough for change detection)
         let taps = 4
-        for dy in 0..<height {
-            let y0 = dy * srcH / height
-            let y1 = max(y0 + 1, (dy + 1) * srcH / height)
-            for dx in 0..<width {
-                let x0 = dx * srcW / width
-                let x1 = max(x0 + 1, (dx + 1) * srcW / width)
-                var ySum = 0
-                var cSum = 0
-                for ty in 0..<taps {
-                    let sy = min(srcH - 1, y0 + (y1 - y0) * ty / taps)
-                    let yRow = ySrc + sy * yStride
-                    let cy = min(cH - 1, sy * cH / max(1, srcH))
-                    let cRow = cSrc + cy * cStride
-                    for tx in 0..<taps {
-                        let sx = min(srcW - 1, x0 + (x1 - x0) * tx / taps)
-                        ySum += Int(yRow[sx])
-                        let cx = min(cW - 1, sx * cW / max(1, srcW))
-                        let cb = Int(cRow[cx * 2]) - 128
-                        let cr = Int(cRow[cx * 2 + 1]) - 128
-                        cSum += abs(cb) + abs(cr)
+        let n = taps * taps
+
+        // Precompute horizontal sample indices once per frame instead of dividing inside the inner loop.
+        var sxTable = [Int](repeating: 0, count: width * taps)
+        var cxTable = [Int](repeating: 0, count: width * taps)
+        for dx in 0..<width {
+            let x0 = dx * srcW / width
+            let x1 = max(x0 + 1, (dx + 1) * srcW / width)
+            let span = x1 - x0
+            let base = dx * taps
+            for tx in 0..<taps {
+                let sx = min(srcW - 1, x0 + span * tx / taps)
+                sxTable[base + tx] = sx
+                cxTable[base + tx] = min(cW - 1, sx * cW / srcW) * 2
+            }
+        }
+
+        luma.withUnsafeMutableBufferPointer { lumaPtr in
+            chroma.withUnsafeMutableBufferPointer { chromaPtr in
+                sxTable.withUnsafeBufferPointer { sxPtr in
+                    cxTable.withUnsafeBufferPointer { cxPtr in
+                        for dy in 0..<height {
+                            let y0 = dy * srcH / height
+                            let y1 = max(y0 + 1, (dy + 1) * srcH / height)
+                            let ySpan = y1 - y0
+                            let sy0 = min(srcH - 1, y0)
+                            let sy1 = min(srcH - 1, y0 + ySpan / 4)
+                            let sy2 = min(srcH - 1, y0 + (ySpan * 2) / 4)
+                            let sy3 = min(srcH - 1, y0 + (ySpan * 3) / 4)
+
+                            let yRow0 = ySrc + sy0 * yStride
+                            let yRow1 = ySrc + sy1 * yStride
+                            let yRow2 = ySrc + sy2 * yStride
+                            let yRow3 = ySrc + sy3 * yStride
+
+                            let cRow0 = cSrc + min(cH - 1, sy0 * cH / srcH) * cStride
+                            let cRow1 = cSrc + min(cH - 1, sy1 * cH / srcH) * cStride
+                            let cRow2 = cSrc + min(cH - 1, sy2 * cH / srcH) * cStride
+                            let cRow3 = cSrc + min(cH - 1, sy3 * cH / srcH) * cStride
+
+                            let dstRow = dy * width
+                            for dx in 0..<width {
+                                let base = dx * taps
+                                let sx0 = sxPtr[base]
+                                let sx1 = sxPtr[base + 1]
+                                let sx2 = sxPtr[base + 2]
+                                let sx3 = sxPtr[base + 3]
+
+                                let ySum =
+                                    Int(yRow0[sx0]) + Int(yRow0[sx1]) + Int(yRow0[sx2]) + Int(yRow0[sx3]) +
+                                    Int(yRow1[sx0]) + Int(yRow1[sx1]) + Int(yRow1[sx2]) + Int(yRow1[sx3]) +
+                                    Int(yRow2[sx0]) + Int(yRow2[sx1]) + Int(yRow2[sx2]) + Int(yRow2[sx3]) +
+                                    Int(yRow3[sx0]) + Int(yRow3[sx1]) + Int(yRow3[sx2]) + Int(yRow3[sx3])
+
+                                let cx0 = cxPtr[base]
+                                let cx1 = cxPtr[base + 1]
+                                let cx2 = cxPtr[base + 2]
+                                let cx3 = cxPtr[base + 3]
+
+                                let cSum =
+                                    abs(Int(cRow0[cx0]) - 128) + abs(Int(cRow0[cx0 + 1]) - 128) +
+                                    abs(Int(cRow0[cx1]) - 128) + abs(Int(cRow0[cx1 + 1]) - 128) +
+                                    abs(Int(cRow0[cx2]) - 128) + abs(Int(cRow0[cx2 + 1]) - 128) +
+                                    abs(Int(cRow0[cx3]) - 128) + abs(Int(cRow0[cx3 + 1]) - 128) +
+                                    abs(Int(cRow1[cx0]) - 128) + abs(Int(cRow1[cx0 + 1]) - 128) +
+                                    abs(Int(cRow1[cx1]) - 128) + abs(Int(cRow1[cx1 + 1]) - 128) +
+                                    abs(Int(cRow1[cx2]) - 128) + abs(Int(cRow1[cx2 + 1]) - 128) +
+                                    abs(Int(cRow1[cx3]) - 128) + abs(Int(cRow1[cx3 + 1]) - 128) +
+                                    abs(Int(cRow2[cx0]) - 128) + abs(Int(cRow2[cx0 + 1]) - 128) +
+                                    abs(Int(cRow2[cx1]) - 128) + abs(Int(cRow2[cx1 + 1]) - 128) +
+                                    abs(Int(cRow2[cx2]) - 128) + abs(Int(cRow2[cx2 + 1]) - 128) +
+                                    abs(Int(cRow2[cx3]) - 128) + abs(Int(cRow2[cx3 + 1]) - 128) +
+                                    abs(Int(cRow3[cx0]) - 128) + abs(Int(cRow3[cx0 + 1]) - 128) +
+                                    abs(Int(cRow3[cx1]) - 128) + abs(Int(cRow3[cx1 + 1]) - 128) +
+                                    abs(Int(cRow3[cx2]) - 128) + abs(Int(cRow3[cx2 + 1]) - 128) +
+                                    abs(Int(cRow3[cx3]) - 128) + abs(Int(cRow3[cx3 + 1]) - 128)
+
+                                lumaPtr[dstRow + dx] = UInt8(ySum / n)
+                                chromaPtr[dstRow + dx] = UInt8(min(255, cSum / n))
+                            }
+                        }
                     }
                 }
-                let n = taps * taps
-                luma[dy * width + dx] = UInt8(ySum / n)
-                chroma[dy * width + dx] = UInt8(min(255, cSum / n))
             }
         }
         return LumaFrame(timeSec: 0, width: width, height: height, pixels: luma, chroma: chroma)

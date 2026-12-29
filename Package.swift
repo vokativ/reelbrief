@@ -17,7 +17,7 @@ let package = Package(
         ),
         .executable(
             name: "ReelBrief",
-            targets: ["FeedbackRecorderApp"]
+            targets: ["ReelBrief"]
         )
     ],
     targets: [
@@ -28,7 +28,7 @@ let package = Package(
             name: "feedback-process",
             dependencies: ["FeedbackCore"]
         ),
-        .executableTarget(
+        .target(
             name: "FeedbackRecorderApp",
             dependencies: ["FeedbackCore"],
             linkerSettings: [
@@ -36,12 +36,22 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreMediaIO"),
                 .linkedFramework("UserNotifications")
             ]
+        ),
+        .executableTarget(
+            name: "ReelBrief",
+            dependencies: ["FeedbackRecorderApp"]
         ),
         .testTarget(
             name: "FeedbackCoreTests",
             dependencies: ["FeedbackCore"]
+        ),
+        .testTarget(
+            name: "FeedbackRecorderAppTests",
+            dependencies: ["FeedbackRecorderApp", "FeedbackCore"]
         )
     ]
 )

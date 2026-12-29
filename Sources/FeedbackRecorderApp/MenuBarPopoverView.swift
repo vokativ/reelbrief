@@ -43,7 +43,12 @@ final class PopoverViewModel {
     var selectedDisplayID: CGDirectDisplayID?
     var mobileDevices: [MobileDevice] = []
     var selectedMobileDevice: MobileDevice?
+    var isSelectedMobileDeviceConnected: Bool = true
+    var hasIdeviceSyslog: Bool = false
     var isRefreshingSources: Bool = false
+    var isDownloadingAndroidTools: Bool = false
+    var androidToolsDownloadProgress: Double = 0
+    var androidToolsError: String? = nil
 
     // Clicks, scope, speech, review
     var logClicks: Bool = false
@@ -86,6 +91,7 @@ final class PopoverViewModel {
     var onSelectSensitivity: ((DiffSensitivity) -> Void)?
     var onToggleAskBefore: (() -> Void)?
     var onDownloadModel: (() -> Void)?
+    var onDownloadAndroidTools: (() -> Void)?
     var onShowOnboarding: (() -> Void)?
     var onShowAbout: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -109,6 +115,61 @@ final class PopoverViewModel {
     var isRecording: Bool {
         if case .recording = status { return true }
         return false
+    }
+
+    var hasMultipleCaptureSources: Bool {
+        displays.count > 1 || !mobileDevices.isEmpty || selectedMobileDevice != nil
+    }
+
+    var captureSourceCount: Int {
+        max(1, displays.count)
+            + mobileDevices.count
+            + ((selectedMobileDevice != nil && !isSelectedMobileDeviceConnected) ? 1 : 0)
+    }
+
+    var activeCaptureSourceSummary: String {
+        if let selected = selectedMobileDevice {
+            if !isSelectedMobileDeviceConnected {
+                return "Reconnect \(selected.name) to record it, or pick your Mac screen above."
+            }
+            switch selected.kind {
+            case .iosDevice:
+                if hasIdeviceSyslog && selected.udid != nil {
+                    return "Records your iPhone screen over the cable, your voice, and behind-the-scenes app logs."
+                } else if !hasIdeviceSyslog {
+                    return "Records your iPhone screen over the cable and your voice — nothing extra to install."
+                } else {
+                    return "Records your iPhone screen over the cable and your voice (app logs skipped while multiple iPhones are plugged in)."
+                }
+            case .android:
+                let via = selected.isWireless ? "Wi-Fi" : "the cable"
+                return "Records your Android screen over \(via), your voice, and behind-the-scenes app logs."
+            case .iosSimulator:
+                return "Records your iOS Simulator screen, your voice, and behind-the-scenes app logs."
+            }
+        }
+        if let appName = onlyAppName, onlyAppBundleID != nil {
+            return "Records only \(appName) on this screen, your voice, and Mac sound."
+        }
+        return "Records this Mac screen, your voice, and Mac sound."
+    }
+
+    var activeCaptureSourceTitle: String {
+        if let mobile = selectedMobileDevice {
+            return mobile.menuTitle
+        }
+        if let selectedID = selectedDisplayID,
+           let match = displays.first(where: { $0.displayID == selectedID }) {
+            return match.label
+        }
+        return displays.first?.label ?? "Built-in Display"
+    }
+
+    var activeCaptureSourceIcon: String {
+        if selectedMobileDevice != nil {
+            return isSelectedMobileDeviceConnected ? "iphone" : "iphone.slash"
+        }
+        return "display"
     }
 
     var needsScreenRecording: Bool {
@@ -173,6 +234,15 @@ struct MenuBarPopoverView: View {
     @Bindable var model: PopoverViewModel
     // `-previewOpenDrawers YES` on the command line opens both sections (for design screenshots)
     @State private var showAdvanced: Bool = UserDefaults.standard.bool(forKey: "previewOpenDrawers")
+    @State private var showAndroidSetup: Bool = UserDefaults.standard.bool(forKey: "previewOpenDrawers")
+
+    private var needsAndroidSetupControl: Bool {
+        !model.dependencyStatus.isAndroidReady || model.isDownloadingAndroidTools || model.androidToolsError != nil
+    }
+
+    private var androidSetupExpanded: Bool {
+        showAndroidSetup || model.isDownloadingAndroidTools || model.androidToolsError != nil
+    }
     /// The same view type draws the side panel, so it can share the setting helpers.
     var isSettingsPanel = false
     /// Design snapshots only: ImageRenderer can't draw a ScrollView, so lay the panel out flat.
@@ -282,30 +352,94 @@ struct MenuBarPopoverView: View {
                     }
                 }
 
-                if !model.mobileDevices.isEmpty {
-                    ForEach(model.mobileDevices, id: \.id) { device in
-                        sourceRow(
-                            title: device.menuTitle,
-                            icon: "iphone",
-                            isSelected: model.selectedMobileDevice == device
-                        ) {
-                            model.onSelectMobileDevice?(device)
-                        }
+                if let selected = model.selectedMobileDevice, !model.isSelectedMobileDeviceConnected {
+                    sourceRow(
+                        title: "\(selected.menuTitle) · Disconnected",
+                        icon: "iphone.slash",
+                        isSelected: true
+                    ) {
+                        model.onSelectMobileDevice?(selected)
                     }
-                } else {
-                    Text("Connect Android or boot iOS Simulator.")
+                    Text("Reconnect \(selected.name) to record it, or pick your Mac screen above.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 2)
                 }
+
+                if !model.mobileDevices.isEmpty {
+                    ForEach(model.mobileDevices, id: \.self) { device in
+                        sourceRow(
+                            title: device.menuTitle,
+                            icon: "iphone",
+                            isSelected: model.selectedMobileDevice?.id == device.id
+                                && model.selectedMobileDevice?.kind == device.kind
+                        ) {
+                            model.onSelectMobileDevice?(device)
+                        }
+                    }
+                    if let selected = model.selectedMobileDevice,
+                       model.isSelectedMobileDeviceConnected,
+                       selected.kind == .iosDevice {
+                        if model.hasIdeviceSyslog && selected.udid != nil {
+                            Text("Records your iPhone screen over the cable, your voice, and behind-the-scenes app logs.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                        } else if !model.hasIdeviceSyslog {
+                            Text("Records your iPhone screen and your voice — nothing extra to install.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                            DisclosureGroup("Optional: add app logs") {
+                                Text("App logs capture behind-the-scenes error messages from your phone alongside your screenshots, which helps developers and AI spot crashes faster. Your video and spoken notes work great without them.\n\nIf you want app logs on this Mac, install the free libimobiledevice helper in Terminal (brew install libimobiledevice) and click Refresh.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 2)
+                            }
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                        } else {
+                            Text("Records your iPhone screen and your voice. App logs are skipped while more than one iPhone is plugged in so logs never mix.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                        }
+                    }
+                } else if model.selectedMobileDevice == nil {
+                    Text("Plug in an iPhone (cable) or Android phone, or open iOS Simulator.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+
+                if needsAndroidSetupControl {
+                    androidSetupToggleRow
+                    if androidSetupExpanded {
+                        androidHelperBox
+                    }
+                }
             }
 
+            // What to record (desktop only — grayed out as "Not applicable" for phone recordings)
             Divider()
 
-            // What to record
             VStack(alignment: .leading, spacing: 4) {
-                drawerTitle("What to Record")
+                HStack {
+                    drawerTitle("What to Record")
+                    if model.selectedMobileDevice != nil {
+                        Spacer()
+                        Text("Not applicable")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Picker("What to Record", selection: Binding(
                     get: { model.onlyAppBundleID ?? "" },
                     set: { id in
@@ -323,7 +457,11 @@ struct MenuBarPopoverView: View {
                 }
                 .labelsHidden()
                 .frame(maxWidth: .infinity)
-                Text(model.onlyAppBundleID == nil
+                .disabled(model.selectedMobileDevice != nil)
+                .opacity(model.selectedMobileDevice != nil ? 0.5 : 1.0)
+                Text(model.selectedMobileDevice != nil
+                     ? "Not applicable for phone recordings — ReelBrief always records the whole phone screen."
+                     : model.onlyAppBundleID == nil
                      ? (!model.screenRecordingGranted
                         ? "Everything on the screen is recorded. To pick just one app, allow Screen Recording first (Open Setup above)."
                         : model.recordableApps.isEmpty
@@ -466,8 +604,16 @@ struct MenuBarPopoverView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                drawerTitle("Record My Clicks")
-                    .padding(.top, 4)
+                HStack {
+                    drawerTitle("Record My Clicks")
+                    if model.selectedMobileDevice != nil {
+                        Spacer()
+                        Text("Not applicable")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 4)
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Add my clicks as steps", isOn: Binding(
                         get: { model.logClicks },
@@ -475,11 +621,14 @@ struct MenuBarPopoverView: View {
                     ))
                     .toggleStyle(.checkbox)
                     .font(.caption)
-                    Text("Off by default. Writes down when and where you click and which app/window was in front, so your AI can repeat your steps. Never records typing or what's in text fields.")
+                    .disabled(model.selectedMobileDevice != nil)
+                    Text(model.selectedMobileDevice != nil
+                         ? "Not applicable for phone recordings — clicks are only recorded on your Mac screen."
+                         : "Off by default. Writes down when and where you click and which app/window was in front, so your AI can repeat your steps. Never records typing or what's in text fields.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if model.logClicks {
+                    if model.selectedMobileDevice == nil && model.logClicks {
                         Toggle("Name the buttons I click", isOn: Binding(
                             get: { model.nameClicks },
                             set: { _ in model.onToggleNameClicks?() }
@@ -500,6 +649,7 @@ struct MenuBarPopoverView: View {
                     }
                 }
                 .padding(.leading, 16)
+                .opacity(model.selectedMobileDevice != nil ? 0.5 : 1.0)
             }
     }
 
@@ -639,6 +789,11 @@ struct MenuBarPopoverView: View {
                 )
             }
 
+            // Prominent source picker right above Record when more than one screen or phone is available
+            if model.hasMultipleCaptureSources {
+                captureSourceCard
+            }
+
             // 3. Big Hero CTA Button
             heroButton
 
@@ -701,13 +856,19 @@ struct MenuBarPopoverView: View {
 
                     audioChip(
                         title: "Computer sound",
-                        icon: model.captureSystemAudio ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                        isOn: model.captureSystemAudio,
+                        icon: model.selectedMobileDevice == nil && model.captureSystemAudio
+                            ? "speaker.wave.2.fill"
+                            : "speaker.slash.fill",
+                        isOn: model.selectedMobileDevice == nil && model.captureSystemAudio,
                         isWarning: false
                     ) {
                         model.onToggleSystemAudio?()
                     }
-                    .help("Record sound your Mac plays (videos, alerts)")
+                    .disabled(model.selectedMobileDevice != nil)
+                    .opacity(model.selectedMobileDevice != nil ? 0.45 : 1.0)
+                    .help(model.selectedMobileDevice != nil
+                          ? "Not applicable for phone recordings — only your Mac microphone is recorded."
+                          : "Record sound your Mac plays (videos, alerts)")
                     Spacer(minLength: 0)
                 }
             }
@@ -715,6 +876,17 @@ struct MenuBarPopoverView: View {
             // 5. Latest brief: one second of ceremony, then the action
             if model.showLatestCard {
                 latestCard
+            }
+
+            // When only the Mac screen is available and Android helper isn't installed yet,
+            // surface the link right here so users don't have to hunt in More settings.
+            if !model.hasMultipleCaptureSources && needsAndroidSetupControl {
+                VStack(alignment: .trailing, spacing: 6) {
+                    androidSetupToggleRow
+                    if androidSetupExpanded {
+                        androidHelperBox
+                    }
+                }
             }
 
             // 6. More settings open in a panel beside this window (it used to grow down off the screen)
@@ -725,9 +897,9 @@ struct MenuBarPopoverView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.caption.weight(.semibold))
                         .frame(width: 14)
-                    Text("More settings & devices")
+                    Text(model.hasMultipleCaptureSources ? "More settings" : "More settings & devices")
                         .font(.caption.weight(.semibold))
-                    if let mobile = model.selectedMobileDevice {
+                    if !model.hasMultipleCaptureSources, let mobile = model.selectedMobileDevice {
                         Text("· \(mobile.name)")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
@@ -840,6 +1012,327 @@ struct MenuBarPopoverView: View {
             .background(color.opacity(0.15))
             .foregroundStyle(color)
             .clipShape(Capsule())
+    }
+
+    private var captureSourceCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("CHOOSE WHAT TO RECORD")
+                    .font(Theme.label(8.5))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(model.captureSourceCount) available")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Text("·")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Button(model.isRefreshingSources ? "Scanning..." : "Refresh") {
+                    model.onRefreshSources?()
+                }
+                .font(.caption2.weight(.medium))
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .disabled(model.isRefreshingSources || model.isRecording || model.isBusy)
+            }
+
+            if model.captureSourceCount <= 4 {
+                VStack(spacing: 4) {
+                    if model.displays.isEmpty {
+                        prominentSourceRow(
+                            title: "Desktop (Main Screen)",
+                            icon: "display",
+                            isSelected: model.selectedMobileDevice == nil
+                        ) {
+                            model.onSelectDisplay?(nil)
+                        }
+                    } else {
+                        ForEach(model.displays, id: \.displayID) { display in
+                            let isSelected = model.selectedMobileDevice == nil
+                                && (model.selectedDisplayID == display.displayID
+                                    || (model.selectedDisplayID == nil && display.displayID == model.displays.first?.displayID))
+                            prominentSourceRow(
+                                title: display.label,
+                                icon: "display",
+                                isSelected: isSelected
+                            ) {
+                                model.onSelectDisplay?(display.displayID)
+                            }
+                        }
+                    }
+
+                    if let selected = model.selectedMobileDevice, !model.isSelectedMobileDeviceConnected {
+                        prominentSourceRow(
+                            title: selected.menuTitle,
+                            icon: "iphone.slash",
+                            isSelected: true,
+                            isDisconnected: true
+                        ) {
+                            model.onSelectMobileDevice?(selected)
+                        }
+                    }
+
+                    ForEach(model.mobileDevices, id: \.self) { device in
+                        let isSelected = model.selectedMobileDevice?.id == device.id
+                            && model.selectedMobileDevice?.kind == device.kind
+                        prominentSourceRow(
+                            title: device.menuTitle,
+                            icon: "iphone",
+                            isSelected: isSelected
+                        ) {
+                            model.onSelectMobileDevice?(device)
+                        }
+                    }
+                }
+                .disabled(model.isRecording || model.isBusy)
+            } else {
+                Menu {
+                    if model.displays.isEmpty {
+                        Button {
+                            model.onSelectDisplay?(nil)
+                        } label: {
+                            HStack {
+                                Label("Desktop (Main Screen)", systemImage: "display")
+                                if model.selectedMobileDevice == nil {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(model.displays, id: \.displayID) { display in
+                            let isSelected = model.selectedMobileDevice == nil
+                                && (model.selectedDisplayID == display.displayID
+                                    || (model.selectedDisplayID == nil && display.displayID == model.displays.first?.displayID))
+                            Button {
+                                model.onSelectDisplay?(display.displayID)
+                            } label: {
+                                HStack {
+                                    Label(display.label, systemImage: "display")
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !model.mobileDevices.isEmpty || (model.selectedMobileDevice != nil && !model.isSelectedMobileDeviceConnected) {
+                        Divider()
+                    }
+
+                    if let selected = model.selectedMobileDevice, !model.isSelectedMobileDeviceConnected {
+                        Button {
+                            model.onSelectMobileDevice?(selected)
+                        } label: {
+                            Label("\(selected.menuTitle) · Disconnected", systemImage: "iphone.slash")
+                        }
+                    }
+
+                    ForEach(model.mobileDevices, id: \.self) { device in
+                        let isSelected = model.selectedMobileDevice?.id == device.id
+                            && model.selectedMobileDevice?.kind == device.kind
+                        Button {
+                            model.onSelectMobileDevice?(device)
+                        } label: {
+                            HStack {
+                                Label(device.menuTitle, systemImage: "iphone")
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: model.activeCaptureSourceIcon)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(model.selectedMobileDevice != nil && !model.isSelectedMobileDeviceConnected ? Color.orange : Color.accentColor)
+                            .frame(width: 18)
+                        Text(model.activeCaptureSourceTitle)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        if model.selectedMobileDevice != nil && !model.isSelectedMobileDeviceConnected {
+                            Text("Disconnected")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("Switch")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(
+                                model.selectedMobileDevice != nil && !model.isSelectedMobileDeviceConnected
+                                    ? Color.orange.opacity(0.45)
+                                    : Color.primary.opacity(0.14),
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .disabled(model.isRecording || model.isBusy)
+            }
+
+            Text(model.activeCaptureSourceSummary)
+                .font(.caption2)
+                .foregroundStyle(
+                    model.selectedMobileDevice != nil && !model.isSelectedMobileDeviceConnected
+                        ? Color.orange
+                        : Color.secondary
+                )
+                .fixedSize(horizontal: false, vertical: true)
+
+            if needsAndroidSetupControl {
+                androidSetupToggleRow
+                if androidSetupExpanded {
+                    androidHelperBox
+                }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.09), lineWidth: 1))
+    }
+
+    private var androidSetupToggleRow: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    showAndroidSetup.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Need to record an Android phone?")
+                    Image(systemName: androidSetupExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.top, 2)
+    }
+
+    private var androidHelperBox: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("To record an Android phone over USB or Wi-Fi, ReelBrief can download a small free helper (about \(AndroidToolsDownloader.approximateDownloadMB) MB, one time). No Homebrew or Terminal needed.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if model.isDownloadingAndroidTools {
+                ProgressView(value: model.androidToolsDownloadProgress)
+                    .progressViewStyle(.linear)
+                Text("Downloading Android helper… \(Int((model.androidToolsDownloadProgress * 100).rounded()))%")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Download Android Helper (\(AndroidToolsDownloader.approximateDownloadMB) MB)") {
+                        model.onDownloadAndroidTools?()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if showAndroidSetup {
+                        Button("Hide") {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                showAndroidSetup = false
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let err = model.androidToolsError {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
+    }
+
+    private func prominentSourceRow(
+        title: String,
+        icon: String,
+        isSelected: Bool,
+        isDisconnected: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isDisconnected ? Color.orange : (isSelected ? Color.accentColor : Color.secondary))
+                    .frame(width: 16)
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if isDisconnected {
+                    Text("Disconnected")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                } else if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                } else {
+                    Image(systemName: "circle")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(
+                        isDisconnected
+                            ? Color.orange.opacity(0.10)
+                            : (isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(
+                        isDisconnected
+                            ? Color.orange.opacity(0.45)
+                            : (isSelected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10)),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

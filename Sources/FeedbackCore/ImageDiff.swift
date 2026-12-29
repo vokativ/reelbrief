@@ -63,38 +63,72 @@ public enum ImageDiff {
 
     public static func computeDiff(_ a: LumaFrame, _ b: LumaFrame) -> ImageDiffScore {
         precondition(a.width == b.width && a.height == b.height)
-        return computeDiff(deltas: deltas(a, b), width: a.width, height: a.height)
+        let count = a.width * a.height
+        let hasChroma: Bool
+        if let ca = a.chroma, let cb = b.chroma, ca.count == count, cb.count == count {
+            hasChroma = true
+        } else {
+            hasChroma = false
+        }
+        return a.pixels.withUnsafeBufferPointer { la in
+            b.pixels.withUnsafeBufferPointer { lb in
+                if hasChroma, let ca = a.chroma, let cb = b.chroma {
+                    return ca.withUnsafeBufferPointer { caPtr in
+                        cb.withUnsafeBufferPointer { cbPtr in
+                            computeDiffCore(
+                                la: la, lb: lb,
+                                ca: caPtr, cb: cbPtr,
+                                width: a.width, height: a.height
+                            )
+                        }
+                    }
+                }
+                return computeDiffCore(la: la, lb: lb, ca: nil, cb: nil, width: a.width, height: a.height)
+            }
+        }
     }
 
     public static func computeDiff(lumaA: [UInt8], lumaB: [UInt8], width: Int, height: Int) -> ImageDiffScore {
         precondition(lumaA.count == width * height && lumaB.count == width * height)
-        let d = (0..<(width * height)).map { abs(Int(lumaA[$0]) - Int(lumaB[$0])) }
-        return computeDiff(deltas: d, width: width, height: height)
-    }
-
-    /// Per-pixel change: the larger of the brightness change and the color change.
-    static func deltas(_ a: LumaFrame, _ b: LumaFrame) -> [Int] {
-        let count = a.width * a.height
-        var out = [Int](repeating: 0, count: count)
-        if let ca = a.chroma, let cb = b.chroma, ca.count == count, cb.count == count {
-            for i in 0..<count {
-                // Color differences count double: chroma values are on a smaller scale than brightness,
-                // and people notice color changes in a UI (pale banners, highlighted buttons) strongly.
-                out[i] = max(abs(Int(a.pixels[i]) - Int(b.pixels[i])), min(255, 2 * abs(Int(ca[i]) - Int(cb[i]))))
-            }
-        } else {
-            for i in 0..<count {
-                out[i] = abs(Int(a.pixels[i]) - Int(b.pixels[i]))
+        return lumaA.withUnsafeBufferPointer { la in
+            lumaB.withUnsafeBufferPointer { lb in
+                computeDiffCore(la: la, lb: lb, ca: nil, cb: nil, width: width, height: height)
             }
         }
-        return out
     }
 
-    static func computeDiff(deltas: [Int], width: Int, height: Int) -> ImageDiffScore {
+    @inline(__always)
+    private static func pixelDelta(
+        la: UnsafeBufferPointer<UInt8>,
+        lb: UnsafeBufferPointer<UInt8>,
+        ca: UnsafeBufferPointer<UInt8>?,
+        cb: UnsafeBufferPointer<UInt8>?,
+        index i: Int
+    ) -> Int {
+        let dl = abs(Int(la[i]) - Int(lb[i]))
+        if let ca, let cb {
+            // Color differences count double: chroma values are on a smaller scale than brightness,
+            // and people notice color changes in a UI (pale banners, highlighted buttons) strongly.
+            let dc = min(255, 2 * abs(Int(ca[i]) - Int(cb[i])))
+            return dl >= dc ? dl : dc
+        }
+        return dl
+    }
+
+    private static func computeDiffCore(
+        la: UnsafeBufferPointer<UInt8>,
+        lb: UnsafeBufferPointer<UInt8>,
+        ca: UnsafeBufferPointer<UInt8>?,
+        cb: UnsafeBufferPointer<UInt8>?,
+        width: Int,
+        height: Int
+    ) -> ImageDiffScore {
         let count = width * height
+        guard count > 0 else { return .zero }
+
         var totalAbsDiff = 0
         for i in 0..<count {
-            totalAbsDiff += deltas[i]
+            totalAbsDiff += pixelDelta(la: la, lb: lb, ca: ca, cb: cb, index: i)
         }
         let meanDiff = Double(totalAbsDiff) / (Double(count) * 255.0)
 
@@ -107,14 +141,16 @@ public enum ImageDiff {
 
         for row in 0..<gridRows {
             let yStart = row * tileH
+            let yEnd = min(height, yStart + tileH)
             for col in 0..<gridCols {
                 let xStart = col * tileW
+                let xEnd = min(width, xStart + tileW)
                 var tileDiffSum = 0
                 var changedPixels = 0
-                for y in yStart..<min(height, yStart + tileH) {
+                for y in yStart..<yEnd {
                     let rowOffset = y * width
-                    for x in xStart..<min(width, xStart + tileW) {
-                        let d = deltas[rowOffset + x]
+                    for x in xStart..<xEnd {
+                        let d = pixelDelta(la: la, lb: lb, ca: ca, cb: cb, index: rowOffset + x)
                         tileDiffSum += d
                         if d > perPixelDeltaThreshold {
                             changedPixels += 1
@@ -156,19 +192,60 @@ public enum ImageDiff {
     ) -> NormalizedRect? {
         let width = a.width
         let height = a.height
-        let d = deltas(a, b)
+        let count = width * height
+        let hasChroma: Bool
+        if let ca = a.chroma, let cb = b.chroma, ca.count == count, cb.count == count {
+            hasChroma = true
+        } else {
+            hasChroma = false
+        }
+
+        return a.pixels.withUnsafeBufferPointer { la in
+            b.pixels.withUnsafeBufferPointer { lb in
+                if hasChroma, let ca = a.chroma, let cb = b.chroma {
+                    return ca.withUnsafeBufferPointer { caPtr in
+                        cb.withUnsafeBufferPointer { cbPtr in
+                            changedRegionCore(
+                                la: la, lb: lb, ca: caPtr, cb: cbPtr,
+                                width: width, height: height,
+                                cols: cols, rows: rows, minChangedFraction: minChangedFraction
+                            )
+                        }
+                    }
+                }
+                return changedRegionCore(
+                    la: la, lb: lb, ca: nil, cb: nil,
+                    width: width, height: height,
+                    cols: cols, rows: rows, minChangedFraction: minChangedFraction
+                )
+            }
+        }
+    }
+
+    private static func changedRegionCore(
+        la: UnsafeBufferPointer<UInt8>,
+        lb: UnsafeBufferPointer<UInt8>,
+        ca: UnsafeBufferPointer<UInt8>?,
+        cb: UnsafeBufferPointer<UInt8>?,
+        width: Int,
+        height: Int,
+        cols: Int,
+        rows: Int,
+        minChangedFraction: Double
+    ) -> NormalizedRect? {
         let tileW = max(1, width / cols)
         let tileH = max(1, height / rows)
         var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
 
         for row in 0..<rows {
+            let ys = (row * tileH)..<(row == rows - 1 ? height : min(height, (row + 1) * tileH))
             for col in 0..<cols {
-                let ys = (row * tileH)..<(row == rows - 1 ? height : min(height, (row + 1) * tileH))
                 let xs = (col * tileW)..<(col == cols - 1 ? width : min(width, (col + 1) * tileW))
                 var changed = 0
                 var tMinX = Int.max, tMinY = Int.max, tMaxX = -1, tMaxY = -1
                 for y in ys {
-                    for x in xs where d[y * width + x] > perPixelDeltaThreshold {
+                    let rowOffset = y * width
+                    for x in xs where pixelDelta(la: la, lb: lb, ca: ca, cb: cb, index: rowOffset + x) > perPixelDeltaThreshold {
                         changed += 1
                         tMinX = min(tMinX, x); tMaxX = max(tMaxX, x)
                         tMinY = min(tMinY, y); tMaxY = max(tMaxY, y)

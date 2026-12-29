@@ -148,19 +148,14 @@ impl LumaFrame {
 }
 
 /// Per-pixel change: the larger of the brightness change and (2x) the color change.
-fn deltas(a: &LumaFrame, b: &LumaFrame) -> Vec<i32> {
-    let count = a.width * a.height;
-    match (&a.chroma, &b.chroma) {
-        (Some(ca), Some(cb)) if ca.len() == count && cb.len() == count => (0..count)
-            .map(|i| {
-                let dl = (a.pixels[i] as i32 - b.pixels[i] as i32).abs();
-                let dc = (2 * (ca[i] as i32 - cb[i] as i32).abs()).min(255);
-                dl.max(dc)
-            })
-            .collect(),
-        _ => (0..count)
-            .map(|i| (a.pixels[i] as i32 - b.pixels[i] as i32).abs())
-            .collect(),
+#[inline]
+fn pixel_delta(la: &[u8], lb: &[u8], chroma: Option<(&[u8], &[u8])>, index: usize) -> i32 {
+    let dl = (la[index] as i32 - lb[index] as i32).abs();
+    if let Some((ca, cb)) = chroma {
+        let dc = (2 * (ca[index] as i32 - cb[index] as i32).abs()).min(255);
+        dl.max(dc)
+    } else {
+        dl
     }
 }
 
@@ -169,15 +164,24 @@ pub fn compute_diff(a: &LumaFrame, b: &LumaFrame) -> DiffScore {
         a.width == b.width && a.height == b.height,
         "thumbnail sizes differ"
     );
-    compute_diff_from_deltas(&deltas(a, b), a.width, a.height)
-}
-
-fn compute_diff_from_deltas(d: &[i32], width: usize, height: usize) -> DiffScore {
+    let (width, height) = (a.width, a.height);
     let count = width * height;
     if count == 0 {
         return DiffScore::default();
     }
-    let total: i64 = d.iter().map(|&v| v as i64).sum();
+    let chroma = match (&a.chroma, &b.chroma) {
+        (Some(ca), Some(cb)) if ca.len() == count && cb.len() == count => {
+            Some((ca.as_slice(), cb.as_slice()))
+        }
+        _ => None,
+    };
+    let la = a.pixels.as_slice();
+    let lb = b.pixels.as_slice();
+
+    let mut total: i64 = 0;
+    for i in 0..count {
+        total += pixel_delta(la, lb, chroma, i) as i64;
+    }
     let mean_diff = total as f64 / (count as f64 * 255.0);
 
     let tile_w = (width / GRID_COLS).max(1);
@@ -187,13 +191,16 @@ fn compute_diff_from_deltas(d: &[i32], width: usize, height: usize) -> DiffScore
     let mut best_fraction = 0.0;
     for row in 0..GRID_ROWS {
         let y_start = row * tile_h;
+        let y_end = height.min(y_start + tile_h);
         for col in 0..GRID_COLS {
             let x_start = col * tile_w;
+            let x_end = width.min(x_start + tile_w);
             let mut sum = 0i64;
             let mut changed = 0usize;
-            for y in y_start..height.min(y_start + tile_h) {
-                for x in x_start..width.min(x_start + tile_w) {
-                    let v = d[y * width + x];
+            for y in y_start..y_end {
+                let row_offset = y * width;
+                for x in x_start..x_end {
+                    let v = pixel_delta(la, lb, chroma, row_offset + x);
                     sum += v as i64;
                     if v > PER_PIXEL_DELTA_THRESHOLD {
                         changed += 1;
@@ -237,18 +244,26 @@ pub fn changed_region_with(
     min_changed_fraction: f64,
 ) -> Option<NormalizedRect> {
     let (width, height) = (a.width, a.height);
-    let d = deltas(a, b);
+    let count = width * height;
+    let chroma = match (&a.chroma, &b.chroma) {
+        (Some(ca), Some(cb)) if ca.len() == count && cb.len() == count => {
+            Some((ca.as_slice(), cb.as_slice()))
+        }
+        _ => None,
+    };
+    let la = a.pixels.as_slice();
+    let lb = b.pixels.as_slice();
     let tile_w = (width / cols).max(1);
     let tile_h = (height / rows).max(1);
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (usize::MAX, usize::MAX, None, None);
 
     for row in 0..rows {
+        let ys = row * tile_h..if row == rows - 1 {
+            height
+        } else {
+            height.min((row + 1) * tile_h)
+        };
         for col in 0..cols {
-            let ys = row * tile_h..if row == rows - 1 {
-                height
-            } else {
-                height.min((row + 1) * tile_h)
-            };
             let xs = col * tile_w..if col == cols - 1 {
                 width
             } else {
@@ -258,8 +273,9 @@ pub fn changed_region_with(
             let (mut t_min_x, mut t_min_y, mut t_max_x, mut t_max_y) =
                 (usize::MAX, usize::MAX, 0, 0);
             for y in ys.clone() {
+                let row_offset = y * width;
                 for x in xs.clone() {
-                    if d[y * width + x] > PER_PIXEL_DELTA_THRESHOLD {
+                    if pixel_delta(la, lb, chroma, row_offset + x) > PER_PIXEL_DELTA_THRESHOLD {
                         changed += 1;
                         t_min_x = t_min_x.min(x);
                         t_max_x = t_max_x.max(x);
