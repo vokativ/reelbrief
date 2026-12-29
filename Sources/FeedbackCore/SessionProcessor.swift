@@ -69,10 +69,18 @@ public final class SessionProcessor: Sendable {
 
         // 3. Flags (hotkey/button + spoken "flag this"), clicks, notes
         let (voiceFlagTimes, spokenWords) = NoteSegmenter.extractVoiceFlags(from: words)
+        // Android scrcpy stops writing frames when the screen is static at the end of a recording,
+        // so spoken words and flags can legitimately extend past `durationSec`.
+        let maxTimelineSec = max(durationSec, spokenWords.last?.endSec ?? 0) + 2.0
         var events = config.eventLog?.events ?? []
         events += voiceFlagTimes.map { SessionEvent(timeSec: $0, kind: .flag, flagSource: .voice) }
         events = events
-            .filter { $0.timeSec >= 0 && $0.timeSec <= durationSec + 1 }
+            .filter { event in
+                if event.kind == .flag {
+                    return event.timeSec >= 0 && event.timeSec <= maxTimelineSec
+                }
+                return event.timeSec >= 0 && event.timeSec <= durationSec + 1
+            }
             .sorted { $0.timeSec < $1.timeSec }
         let flagTimes = events.filter { $0.kind == .flag }.map(\.timeSec)
 
@@ -117,12 +125,13 @@ public final class SessionProcessor: Sendable {
             parsedDeviceLogs = []
         }
 
+        let frameExtractor = MediaReader.makeFrameExtractor(for: config.videoURL)
         var lastScreen: (luma: LumaFrame, path: String)?
         for noteIdx in notes.indices {
             onProgress?(.analyzingFrames(current: noteIdx + 1, total: notes.count))
             let plan = plans[noteIdx]
             let neededTimes = Array(Set(plan.flatMap { [$0.timeSec] + ($0.beforeTimeSec.map { [$0] } ?? []) })).sorted()
-            let frames = try await MediaReader.frames(from: config.videoURL, at: neededTimes)
+            let frames = try await frameExtractor.frames(at: neededTimes)
 
             var shots: [FeedbackShot] = []
             let letters = Array("abcdefghijklmnopqrstuvwxyz")

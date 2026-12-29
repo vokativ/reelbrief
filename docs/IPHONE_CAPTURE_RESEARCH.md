@@ -132,3 +132,43 @@ These are initial research thresholds for review, not measured performance.
 | Recovery and privacy | Stop ends capture, restart works, partial files are identified, no unintended sender or retained broad archive. | Block the route until resolved. |
 
 For every combination report the observed versions, transport, setup steps and minutes, privilege level, pairing and DDI state, prompt outcomes, clip metrics, marker residuals, interruptions, sanitized evidence and decision. Distinguish unsupported, failed and untested. Use only synthetic data, explicit opt-in and app-scoped excerpts. Remove temporary archives, pairing identifiers and unfiltered logs from shared evidence. Review [ReelBrief's privacy policy](../PRIVACY.md) and existing retention paths before any implementation or release, especially LAN use and logs saved with a kept video.
+
+## Bench results (2026-12-30)
+
+Tested on macOS 27.2.1 (Apple silicon), Xcode 27.3 (`27C47`), with a paired physical iPhone 14 (`iPhone14,7`, iOS 27.2.1) over USB and a Pixel 7 (Android API 37.2) over wireless ADB on the local network. No personal identifiers, UDIDs, serials, ECIDs, or LAN addresses are included here.
+
+### Mac USB video (#18)
+
+| Path | Setup & permissions | Start lag | Stop lag | Output (5 s probe) | Reliability notes |
+| --- | --- | --- | --- | --- | --- |
+| CoreMediaIO + `AVCaptureMovieFileOutput` | No Xcode, no Developer Mode; **requires Camera TCC** | `0.986 s` / `1.124 s` | `2.515 s` / `2.750 s` | `1170×2532` H.264 Main `.mov` (video-only), 262 / 121 frames | Pass 2 container reported `duration=0.100s` despite 121 frames (`3.69 MB`). Rejected. |
+| CoreMediaIO + `AVCaptureVideoDataOutput` + `AVAssetWriter` | No Xcode, no Developer Mode; **requires Camera TCC** | `1.047 s` | **`0.050 s`** | `1170×2532` H.264 High `.mp4`, `4.23 s` / 169 frames (`~39.9 fps`), `6.08 Mbps`, `3.22 MB` | Exact `ptsSpan=4.215s`, exact frame-0 wall clock, clean restart. Exposes opaque `deviceUID`, not hardware UDID. **Selected.** |
+| `xcrun devicectl device capture screenrecording` (open-ended SIGINT) | Requires full Xcode + Developer Mode; no Camera TCC | `0.743 s` / `0.216 s` | `0.273 s` (Pass 1) | `1170×2532` H.264 High `.mp4`, `5.05 s` / 206 frames (`~40.8 fps`), `14.1 Mbps`, `8.97 MB` | File is written only after Stop. Pass 2 hung ~10 min during cleanup and failed (`Mercury error 1001`, no file). Deferred. |
+
+Note: the actual Xcode 27.3 subcommand is `devicectl device capture screenrecording` (not `screen-record`). Before Camera permission was granted, `AVCaptureMovieFileOutput` failed with `-11805 "Cannot Record"`. Because macOS groups iOS screen-capture muxed devices under Camera permission, ReelBrief explains this in plain English before triggering Apple's prompt and never accesses the Mac's webcam.
+
+### Mac USB logs (#18)
+
+| Method | Privileges | Result | Notes |
+| --- | --- | --- | --- |
+| `/usr/bin/log collect --device-udid` | Standard user (no `sudo`) | Blocked (`rc=77`: `"Must be root to collect logs from attached device"`) | Not usable from a standard desktop app. |
+| `idevicesyslog` (`libimobiledevice 1.4.0`) | Unprivileged, zero prompts | `3,267` lines in `3.01 s` (`~1,089 lines/s`, `630 KB`) | Omits year and timezone (`MMM dd HH:mm:ss.SSSSSS`). Normalized into `iosNdjson` by `IOSSyslogNormalizer`; treated as strictly optional so video + voice work with nothing extra installed. |
+
+Because CoreMediaIO exposes an opaque `deviceUID` rather than a hardware UDID, ReelBrief attaches `idevicesyslog` only when there is an unambiguous single connected iPhone (`1` CoreMediaIO iOS device and `1` `idevice_id -l` entry).
+
+### Android wireless sanity check (#17)
+
+- `scrcpy -s <ip>:<port> --no-window --no-audio --record` exited cleanly (`rc=0`, stop lag `0.340 s`), pushing `scrcpy-server` over Wi-Fi at `32.7 MB/s` (`0.021 s`) and saving a valid `1080×2400` H.264 `.mp4`.
+- Simultaneous `adb logcat -v epoch,usec -T 1` captured `664` lines aligned to host time (`+0.107 s` start / `-0.098 s` end).
+- On macOS 15+, LAN access requires Local Network privacy permission; `Info.plist` now declares `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_adb-tls-connect._tcp`, `_adb-tls-pairing._tcp`).
+
+### Wireless iPhone check (#20, cable unplugged)
+
+Tested on the same macOS 27.2.1 host / iPhone 14 (iOS 27.2.1) with the USB cable physically disconnected:
+
+- **CoreMediaIO wireless** (`kCMIOHardwarePropertyAllowWirelessScreenCaptureDevices = 1`): returned `0` devices (both `muxed` and `video`).
+- **`idevice_id -n` / `idevicesyslog -n`**: empty list / `0` lines (`"Waiting for device ... to become available"`).
+- **`xcrun devicectl`**: connected over `localNetwork` TCP tunnel and advertised `screenrecording` + `viewdevicescreen`, confirming developer-paired Wi-Fi reachability — however, the 5 s capture probe failed immediately (`rc=1`, `com.apple.dt.CoreDeviceError 30002`: `"A screen recording is already in progress"`), left over from the earlier dropped USB `devicectl` Pass 2 session. This reinforces avoiding `devicectl` as the primary path until on-device orphaned-session recovery is reliable.
+
+**Decision for physical iPhone on macOS:** **USB cable only.** Wireless iPhone capture is not supported based on these results; ReelBrief clearly states that a cable is required.
+

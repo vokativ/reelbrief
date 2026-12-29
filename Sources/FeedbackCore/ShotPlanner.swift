@@ -62,16 +62,11 @@ public enum ShotPlanner {
     ) -> [[PlannedShot]] {
         let clickEvents = clicks.filter { $0.kind == .click }.sorted { $0.timeSec < $1.timeSec }
         var used = Set<Int>()
-        var plans: [[PlannedShot]] = []
-        var previousEnd = -Double.infinity
+        var plans: [[PlannedShot]] = Array(repeating: [], count: notes.count)
 
-        for note in notes {
-            var shots: [PlannedShot] = []
-            let flagEnd = note.flagTimesSec.max() ?? note.endSec
-            let windowStart = max(note.startSec - lookBackSec, previousEnd - 1.0)
-            let windowEnd = max(note.endSec, flagEnd) + 1.0
-
-            // 1. Flags
+        // Pass 1: assign flags across ALL notes first so an earlier unflagged note's
+        // passive screen change can never steal a transition that a later note's flag points at.
+        for (noteIdx, note) in notes.enumerated() {
             for flag in note.flagTimesSec.sorted() {
                 let candidates = transitions.indices.filter { idx in
                     let t = transitions[idx]
@@ -87,7 +82,7 @@ public enum ShotPlanner {
                 if let idx = best {
                     used.insert(idx)
                     let t = transitions[idx]
-                    shots.append(PlannedShot(
+                    plans[noteIdx].append(PlannedShot(
                         kind: t.isTransient ? .transient : .change,
                         reason: .flag,
                         timeSec: t.afterTimeSec,
@@ -98,7 +93,7 @@ public enum ShotPlanner {
                         priority: 100
                     ))
                 } else {
-                    shots.append(PlannedShot(
+                    plans[noteIdx].append(PlannedShot(
                         kind: .still,
                         reason: .flag,
                         timeSec: clamp(flag, durationSec),
@@ -110,8 +105,16 @@ public enum ShotPlanner {
                     ))
                 }
             }
+        }
 
-            // 2. Screen changes in the note's window
+        // Pass 2: fill remaining screen changes and fallback context stills per note.
+        var previousEnd = -Double.infinity
+        for (noteIdx, note) in notes.enumerated() {
+            var shots = plans[noteIdx]
+            let flagEnd = note.flagTimesSec.max() ?? note.endSec
+            let windowStart = max(note.startSec - lookBackSec, previousEnd - 1.0)
+            let windowEnd = max(note.endSec, flagEnd) + 1.0
+
             let changeIdx = transitions.indices.filter { idx in
                 !used.contains(idx)
                     && transitions[idx].afterTimeSec >= windowStart
@@ -160,7 +163,7 @@ public enum ShotPlanner {
             }
 
             shots.sort { ($0.beforeTimeSec ?? $0.timeSec) < ($1.beforeTimeSec ?? $1.timeSec) }
-            plans.append(shots)
+            plans[noteIdx] = shots
             previousEnd = windowEnd
         }
 

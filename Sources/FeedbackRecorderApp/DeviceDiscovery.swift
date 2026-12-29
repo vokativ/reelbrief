@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import FeedbackCore
 import Foundation
@@ -5,13 +6,14 @@ import Foundation
 enum CaptureSource: Equatable, Hashable, Sendable {
     case desktop(displayID: CGDirectDisplayID?)
     case android(serial: String, name: String)
+    case iosDevice(cmioUniqueID: String, udid: String?, name: String)
     case iosSimulator(udid: String, name: String)
 
     var isMobile: Bool {
         switch self {
         case .desktop:
             return false
-        case .android, .iosSimulator:
+        case .android, .iosDevice, .iosSimulator:
             return true
         }
     }
@@ -22,6 +24,8 @@ enum CaptureSource: Equatable, Hashable, Sendable {
             return "Desktop"
         case .android(_, let name):
             return "Android · \(name)"
+        case .iosDevice(_, _, let name):
+            return "iPhone · \(name)"
         case .iosSimulator(_, let name):
             return "iOS Simulator · \(name)"
         }
@@ -33,6 +37,8 @@ enum CaptureSource: Equatable, Hashable, Sendable {
             return "Desktop"
         case .android(_, let name):
             return name
+        case .iosDevice(_, _, let name):
+            return name
         case .iosSimulator(_, let name):
             return name
         }
@@ -42,17 +48,36 @@ enum CaptureSource: Equatable, Hashable, Sendable {
 struct MobileDevice: Sendable, Equatable, Hashable {
     enum Kind: Sendable, Equatable, Hashable {
         case android
+        case iosDevice
         case iosSimulator
     }
 
     let id: String
     let name: String
     let kind: Kind
+    let udid: String?
+    let isWireless: Bool
+
+    init(
+        id: String,
+        name: String,
+        kind: Kind,
+        udid: String? = nil,
+        isWireless: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.udid = udid
+        self.isWireless = isWireless
+    }
 
     var captureSource: CaptureSource {
         switch kind {
         case .android:
             return .android(serial: id, name: name)
+        case .iosDevice:
+            return .iosDevice(cmioUniqueID: id, udid: udid, name: name)
         case .iosSimulator:
             return .iosSimulator(udid: id, name: name)
         }
@@ -61,7 +86,9 @@ struct MobileDevice: Sendable, Equatable, Hashable {
     var menuTitle: String {
         switch kind {
         case .android:
-            return "Android · \(name)"
+            return "Android · \(name)" + (isWireless ? " (Wi-Fi)" : " (USB)")
+        case .iosDevice:
+            return "iPhone · \(name) (USB)"
         case .iosSimulator:
             return "iOS Simulator · \(name)"
         }
@@ -84,20 +111,26 @@ enum DeviceDiscovery {
     }
 
     static func findADB() -> String? {
-        findExecutable(
-            named: "adb",
-            extraPaths: ["~/Library/Android/sdk/platform-tools/adb"]
-        )
+        DependencyChecker.findAndroidExecutable("adb")
     }
 
     static func findScrcpy() -> String? {
-        findExecutable(named: "scrcpy")
+        DependencyChecker.findAndroidExecutable("scrcpy")
+    }
+
+    static func findIdeviceID() -> String? {
+        findExecutable(named: "idevice_id")
+    }
+
+    static func findIdeviceSyslog() -> String? {
+        findExecutable(named: "idevicesyslog")
     }
 
     static func discoverMobileDevices() async -> [MobileDevice] {
         async let android = discoverAndroidDevices()
-        async let ios = discoverBootedSimulators()
-        return await (android + ios)
+        async let iosDevices = discoverPhysicalIOSDevices()
+        async let simulators = discoverBootedSimulators()
+        return await (android + iosDevices + simulators)
     }
 
     private static func discoverAndroidDevices() async -> [MobileDevice] {
@@ -106,24 +139,50 @@ enum DeviceDiscovery {
             return []
         }
 
-        var devices: [MobileDevice] = []
-        for rawLine in output.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("List of devices") else { continue }
-            let parts = line.split(whereSeparator: { $0.isWhitespace })
-            guard parts.count >= 2, parts[1] == "device" else { continue }
-
-            let serial = String(parts[0])
-            var name = serial
-            for token in parts.dropFirst(2) {
-                if token.hasPrefix("model:") {
-                    name = String(token.dropFirst("model:".count)).replacingOccurrences(of: "_", with: " ")
-                    break
-                }
-            }
-            devices.append(MobileDevice(id: serial, name: name, kind: .android))
+        return ADBDeviceParser.parseDevicesOutput(output).map { parsed in
+            MobileDevice(
+                id: parsed.serial,
+                name: parsed.name,
+                kind: .android,
+                isWireless: parsed.isWireless
+            )
         }
-        return devices
+    }
+
+    private static func discoverPhysicalIOSDevices() async -> [MobileDevice] {
+        IOSUSBCapture.enableScreenCaptureDevices()
+        let session = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.external],
+            mediaType: .muxed,
+            position: .unspecified
+        )
+        let iosDevices = session.devices
+            .filter { $0.modelID == "iOS Device" && $0.isConnected }
+            .sorted { $0.localizedName.localizedCaseInsensitiveCompare($1.localizedName) == .orderedAscending }
+        guard !iosDevices.isEmpty else { return [] }
+
+        // Only attach a hardware UDID for optional app logs when there is an unambiguous 1-to-1 match.
+        var matchedUDID: String?
+        if iosDevices.count == 1, let ideviceIDPath = findIdeviceID(),
+           let output = await runQuickCommand(executable: ideviceIDPath, arguments: ["-l"]) {
+            let udids = output
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if udids.count == 1 {
+                matchedUDID = udids[0]
+            }
+        }
+
+        return iosDevices.map { device in
+            MobileDevice(
+                id: device.uniqueID,
+                name: device.localizedName,
+                kind: .iosDevice,
+                udid: iosDevices.count == 1 ? matchedUDID : nil,
+                isWireless: false
+            )
+        }
     }
 
     private static func discoverBootedSimulators() async -> [MobileDevice] {

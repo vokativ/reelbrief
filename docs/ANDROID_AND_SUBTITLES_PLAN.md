@@ -39,6 +39,16 @@ The two can ship separately. They meet in one test: an Android Video recording w
 
 ReelBrief should say why each item is needed before a download starts. Show only what is missing for the chosen feature. Pressing Record or Stop for Video must never start a download. Recordings stay on the computer.
 
+### Cross-platform tool discovery & on-demand download (note for Windows & Linux)
+
+On **macOS** (implemented 2026-12-30), `adb` and `scrcpy` are checked in this order before offering the on-demand download:
+1. User-installed SDK / package locations: `$ANDROID_HOME/platform-tools`, `$ANDROID_SDK_ROOT/platform-tools`, `~/Library/Android/sdk/platform-tools` (Android Studio), `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, and `PATH`.
+2. ReelBrief's verified on-demand helper folder (`~/Library/Application Support/ReelBrief/tools/android/`), fetched from pinned `Genymobile/scrcpy` `v5.2` (~13 MB arm64 / ~14 MB x86_64, self-contained with `adb`, `scrcpy`, and `scrcpy-server`, checked by SHA-256).
+3. Cold-install testing on a dev machine without uninstalling anything: set `REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS=1`.
+4. Weekly CI version-check: `.github/workflows/check-android-tools.yml`.
+
+When bringing this to **Windows and Linux** later, follow the same order — check Android Studio's SDK folder (`%LOCALAPPDATA%\Android\Sdk\platform-tools` on Windows, `~/Android/Sdk/platform-tools` on Linux) and `$ANDROID_HOME` / `$ANDROID_SDK_ROOT` / package-manager installs first, then fall back to a pinned, SHA-256-verified on-demand `scrcpy` download.
+
 | Item | Why it is needed and what it does | How people get it |
 | --- | --- | --- |
 | **English speech file**, 148 MB, from Hugging Face | Whisper needs it to recognise English words. Without it there are no spoken notes or subtitles. Video still works. | **Windows Store:** included. **Linux:** press **Download English speech file** in Setup. ReelBrief checks the file before using it. **Other Windows builds:** copy the command shown in Setup. **Mac:** only when Apple's speech recognition can't be used. Press **Download** in the panel, or let the first brief get it. |

@@ -155,7 +155,7 @@ To build from source on Windows or Linux, see **Build it yourself** under [The D
 - **AI-safe prompt.** The brief tells your AI to look at the pictures, list the issues, and ask before changing code.
 - **Clicks as steps (macOS and Windows, off by default).** macOS: **More settings & devices › Advanced**. Windows: **Settings › Advanced › Add my clicks as steps**. Records when and where you clicked and which window was in front, so the AI can repeat your steps. Never records typing or reads text fields. "Name the buttons I click" turns a position into "Clicked the Save button" (macOS needs Accessibility for it).
 - **Record one app (macOS and Windows).** macOS: **More settings & devices › What to Record**, e.g. "Only Safari". Windows: **Settings › What to record**. Other windows and notifications stay out.
-- **Phone & Simulator.** Plug in an Android phone and pick it in the panel (needs `adb` and `scrcpy`). On a Mac you can also boot an iOS Simulator. Phone screen, your microphone and live device logs on one timeline.
+- **Phone & Simulator.** Plug in an Android phone (USB or Wi-Fi) or an iPhone (USB cable only — wireless iPhone capture is not supported). On a Mac you can also boot an iOS Simulator. Phone screen, your microphone and live device logs on one timeline. On macOS, ReelBrief uses your existing `adb`/`scrcpy` (including Android Studio) or offers a one-click ~13 MB Android helper download in Settings.
 - **Private.** On macOS 26+, speech uses Apple's on-device recognition and video is read with AVFoundation. On Linux and Windows, local whisper.cpp and ffmpeg do the same; the Windows Store app includes both. Temporary videos are deleted unless you keep them.
 
 </details>

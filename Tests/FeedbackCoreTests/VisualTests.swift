@@ -213,6 +213,27 @@ final class VisualTests: XCTestCase {
         XCTAssertEqual(uses.count, 1)
     }
 
+    func testFlagOnNextNoteWinsTransitionOverEarlierNoteScreenChange() {
+        let notes = [
+            FeedbackNote(index: 1, startSec: 2.1, endSec: 23.4, text: "Walking through"),
+            FeedbackNote(index: 2, startSec: 24.96, endSec: 33.6, text: "Flagged", isFlagged: true, flagTimesSec: [24.73])
+        ]
+        let transitions = [transition(12.5, 19.75), transition(22.5, 23.5)]
+        let plans = ShotPlanner.plan(notes: notes, transitions: transitions, clicks: [], durationSec: 35.1)
+        let flagShot = plans[1].first { $0.reason == .flag }
+        XCTAssertEqual(flagShot?.beforeTimeSec, 22.5)
+        XCTAssertEqual(flagShot?.timeSec, 23.5)
+    }
+
+    func testLateFlagBeyondStaticVideoTailIsClamped() {
+        let note = FeedbackNote(index: 1, startSec: 3.0, endSec: 34.6, text: "Flag at end", isFlagged: true, flagTimesSec: [33.0])
+        let plans = ShotPlanner.plan(notes: [note], transitions: [], clicks: [], durationSec: 29.97)
+        XCTAssertEqual(plans[0].count, 1)
+        XCTAssertEqual(plans[0][0].reason, .flag)
+        XCTAssertEqual(plans[0][0].kind, .still)
+        XCTAssertEqual(plans[0][0].timeSec, 29.92, accuracy: 0.01)
+    }
+
     // MARK: - Renderer
 
     func testRendererZoomsIntoSmallChangeAndWritesSeparateImages() throws {

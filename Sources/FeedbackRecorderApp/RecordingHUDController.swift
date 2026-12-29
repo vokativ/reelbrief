@@ -4,6 +4,13 @@ import Foundation
 import Observation
 import SwiftUI
 
+struct ProcessingProgress: Equatable, Sendable {
+    let step: Int
+    let totalSteps: Int
+    let phaseTitle: String
+    let detail: String
+}
+
 @MainActor
 @Observable
 final class RecordingHUDModel {
@@ -14,6 +21,7 @@ final class RecordingHUDModel {
     /// Lights the key caps when a flag came from the keyboard (shows people the shortcut works).
     var keysPulse: Bool = false
     var showsFlag: Bool = true
+    var processing: ProcessingProgress? = nil
     var onStop: (() -> Void)?
     /// Called on mouse-DOWN with the press time (minus a beat), so the flag shows the screen before the
     /// click closes any open menu.
@@ -32,7 +40,7 @@ private struct PressDownStyle: ButtonStyle {
     }
 }
 
-private struct RecordingHUDView: View {
+struct RecordingHUDView: View {
     @Bindable var model: RecordingHUDModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dotOn = true
@@ -43,6 +51,100 @@ private struct RecordingHUDView: View {
     }
 
     var body: some View {
+        Group {
+            if let progress = model.processing {
+                processingPill(progress)
+            } else {
+                recordingPill
+            }
+        }
+        .background(
+            pillShape
+                .fill(LinearGradient(
+                    colors: [Theme.graphiteRaised, Theme.graphite],
+                    startPoint: .top, endPoint: .bottom
+                ))
+        )
+        .overlay(
+            // A thin highlight on the top edge makes it read as a physical object
+            pillShape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
+                lineWidth: 1
+            )
+        )
+        .shadow(color: .black.opacity(0.35), radius: 14, x: 0, y: 6)
+        .environment(\.colorScheme, .dark)
+        .fixedSize()
+        .padding(14)
+        .task(id: reduceMotion) {
+            guard !reduceMotion else { dotOn = true; return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(900))
+                dotOn.toggle()
+            }
+        }
+    }
+
+    private func processingPill(_ progress: ProcessingProgress) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(.white)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(progress.totalSteps > 1 ? "STEP \(progress.step) OF \(progress.totalSteps)" : "WORKING")
+                        .font(Theme.label(8.5))
+                        .tracking(Theme.labelTracking)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                        .fixedSize()
+
+                    Spacer(minLength: 10)
+
+                    if progress.totalSteps > 1 {
+                        HStack(spacing: 4) {
+                            ForEach(1...progress.totalSteps, id: \.self) { idx in
+                                Capsule()
+                                    .fill(segmentColor(for: idx, current: progress.step))
+                                    .frame(width: 18, height: 4)
+                                    .opacity(idx == progress.step && !reduceMotion ? (dotOn ? 1.0 : 0.6) : 1.0)
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.7), value: dotOn)
+                            }
+                        }
+                    }
+                }
+
+                Text(progress.phaseTitle)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
+
+                Text(progress.detail)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .frame(minWidth: 210, alignment: .leading)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .frame(minWidth: 260, minHeight: 62, alignment: .leading)
+    }
+
+    private func segmentColor(for index: Int, current: Int) -> Color {
+        if index < current {
+            return .white
+        } else if index == current {
+            return Theme.flag
+        } else {
+            return .white.opacity(0.18)
+        }
+    }
+
+    private var recordingPill: some View {
         HStack(spacing: 14) {
             // Live dot + big condensed timer: the one thing that matters while recording
             HStack(alignment: .center, spacing: 10) {
@@ -85,31 +187,6 @@ private struct RecordingHUDView: View {
         .padding(.trailing, 10)
         .padding(.vertical, 10)
         .frame(minHeight: 52)
-        .background(
-            pillShape
-                .fill(LinearGradient(
-                    colors: [Theme.graphiteRaised, Theme.graphite],
-                    startPoint: .top, endPoint: .bottom
-                ))
-        )
-        .overlay(
-            // A thin highlight on the top edge makes it read as a physical object
-            pillShape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
-            )
-        )
-        .shadow(color: .black.opacity(0.35), radius: 14, x: 0, y: 6)
-        .environment(\.colorScheme, .dark)
-        .fixedSize()
-        .padding(14)
-        .task(id: reduceMotion) {
-            guard !reduceMotion else { dotOn = true; return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(900))
-                dotOn.toggle()
-            }
-        }
     }
 
     private var pillShape: RoundedRectangle {
@@ -246,9 +323,44 @@ final class RecordingHUDController {
         model.flagCount = 0
         model.flagPulse = false
         model.showsFlag = showsFlag
+        model.processing = nil
         model.onFlag = onFlag
         model.onStop = onStop
 
+        ensurePanel()
+        resizeAndCenterPanel()
+        panel?.orderFrontRegardless()
+        return windowID
+    }
+
+    func showProcessing(_ progress: ProcessingProgress) {
+        model.processing = progress
+        model.onStop = nil
+        model.onFlag = nil
+        ensurePanel()
+        resizeAndCenterPanel()
+        panel?.orderFrontRegardless()
+    }
+
+    func updateProcessing(_ progress: ProcessingProgress) {
+        guard model.processing != nil else { return }
+        let previous = model.processing
+        model.processing = progress
+        let sizeChanged = previous?.phaseTitle.count != progress.phaseTitle.count
+            || previous?.detail.count != progress.detail.count
+            || previous?.totalSteps != progress.totalSteps
+        if sizeChanged {
+            resizeAndCenterPanel()
+        }
+    }
+
+    /// Design-check helper: sets processing state without needing to open a floating window.
+    func snapshotProcessingPNG(_ progress: ProcessingProgress) -> Data? {
+        model.processing = progress
+        return snapshotPNG()
+    }
+
+    private func ensurePanel() {
         if panel == nil {
             let hosting = NSHostingController(rootView: RecordingHUDView(model: model))
             self.hostingController = hosting
@@ -272,10 +384,6 @@ final class RecordingHUDController {
             // its window list, which would break that exclusion.
             self.panel = newPanel
         }
-
-        resizeAndCenterPanel()
-        panel?.orderFrontRegardless()
-        return windowID
     }
 
     func update(elapsedSeconds: Int) {
@@ -320,6 +428,7 @@ final class RecordingHUDController {
 
     func hide() {
         panel?.orderOut(nil)
+        model.processing = nil
         model.onStop = nil
         model.onFlag = nil
     }

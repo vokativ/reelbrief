@@ -16,12 +16,16 @@ VAD_MODEL_FILE="$MODELS_DIR/ggml-silero-v5.1.2.bin"
 VAD_MODEL_URL="https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"
 VAD_MODEL_SHA256="29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
 
-SDK_VERSION="$(xcrun --show-sdk-version 2>/dev/null || true)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
 if [[ -z "$SDK_VERSION" || "${SDK_VERSION%%.*}" -lt 26 ]]; then
     echo "error: building ReelBrief needs Xcode 26 (the macOS 26 SDK); found SDK '${SDK_VERSION:-none}'." >&2
     echo "       Install Xcode 26, then run: sudo xcode-select -s /Applications/Xcode.app" >&2
     echo "       The built app still runs on macOS 15 and later." >&2
     exit 1
+fi
+if [[ -z "${SDKROOT:-}" ]]; then
+    SDKROOT="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+    export SDKROOT
 fi
 
 echo "==> Building ReelBrief (release)..."

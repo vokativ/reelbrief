@@ -34,5 +34,14 @@
     <string>ReelBrief records your voice while you talk through feedback on screen so it can write down your notes privately on your Mac.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>ReelBrief captures your selected display so it can save matching before-and-after screenshots alongside your spoken feedback.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>ReelBrief uses this macOS permission only to record the screen of an iPhone plugged into your Mac. It never turns on your Mac’s camera.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>ReelBrief uses your local network only to find and record an Android phone connected over Wi-Fi on the same network. Nothing leaves your network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_adb-tls-connect._tcp</string>
+        <string>_adb-tls-pairing._tcp</string>
+    </array>
 </dict>
 </plist>
