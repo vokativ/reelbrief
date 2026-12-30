@@ -121,6 +121,7 @@ struct GlyphView: View {
             .font(.system(size: size, weight: .bold))
             .foregroundStyle(glyph.color)
             .frame(width: size + 4, height: size + 4)
+            .accessibilityHidden(true)
     }
 }
 
@@ -151,5 +152,7 @@ struct BigStat: View {
                 .tracking(Theme.labelTracking)
                 .foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(text) \(caption)")
     }
 }

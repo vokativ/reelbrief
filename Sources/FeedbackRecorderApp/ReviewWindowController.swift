@@ -131,10 +131,36 @@ final class ReviewViewModel {
         onToggleReviewAfter(value)
     }
 
+    private var imageCache: [String: NSImage] = [:]
+
+    func shotImage(for shot: FeedbackShot) -> NSImage? {
+        let path = shot.contextImagePath ?? shot.imagePath
+        if let cached = imageCache[path] {
+            return cached
+        }
+        guard let image = NSImage(contentsOf: sessionDirectory.appendingPathComponent(path)) else {
+            return nil
+        }
+        imageCache[path] = image
+        return image
+    }
+
+    func shotBadge(for shot: FeedbackShot) -> String {
+        let time = TimestampFormatter.formatMMSS(shot.timeSec)
+        if shot.reason == .flag { return "FLAGGED · \(time)" }
+        if shot.kind == .transient { return "BRIEF · \(time)" }
+        if shot.kind == .change { return "AFTER · \(time)" }
+        return "SCREEN · \(time)"
+    }
+
+    func openShot(_ shot: FeedbackShot) {
+        let path = shot.contextImagePath ?? shot.imagePath
+        NSWorkspace.shared.open(sessionDirectory.appendingPathComponent(path))
+    }
+
     func thumbnail(for note: FeedbackNote) -> NSImage? {
         guard let shot = note.shots.first else { return nil }
-        let path = shot.contextImagePath ?? shot.imagePath
-        return NSImage(contentsOf: sessionDirectory.appendingPathComponent(path))
+        return shotImage(for: shot)
     }
 
     @discardableResult
@@ -213,6 +239,9 @@ private struct ReviewTimeline: View {
                         .frame(width: width, height: 22)
                         .offset(x: start, y: 10)
                         .help("Note \(note.index) · \(TimestampFormatter.formatMMSS(note.startSec))")
+                        .accessibilityLabel("Note \(note.index) at \(TimestampFormatter.formatMMSS(note.startSec))\(note.isFlagged ? ", flagged" : "")\(note.isRemoved ? ", removed" : "")")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityHint("Jumps to this note")
 
                         // Screenshot ticks
                         ForEach(Array(note.shots.enumerated()), id: \.offset) { _, shot in
@@ -220,6 +249,7 @@ private struct ReviewTimeline: View {
                                 .fill(Theme.screen)
                                 .frame(width: 2, height: 6)
                                 .offset(x: x(shot.timeSec) - 1, y: 34)
+                                .accessibilityHidden(true)
                         }
 
                         // Flag pins
@@ -228,6 +258,7 @@ private struct ReviewTimeline: View {
                                 .font(.system(size: 9, weight: .heavy))
                                 .foregroundStyle(Theme.flag)
                                 .offset(x: x(flag) - 2, y: -2)
+                                .accessibilityHidden(true)
                         }
                     }
                 }
@@ -258,9 +289,10 @@ private struct ReviewTimeline: View {
     }
 }
 
-private struct ReviewView: View {
+struct ReviewView: View {
     @Bindable var model: ReviewViewModel
     @State private var selected: Int?
+    @State private var shotIndexByNote: [Int: Int] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -269,6 +301,7 @@ private struct ReviewView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Check your notes")
                             .font(.title2.bold())
+                            .accessibilityAddTraits(.isHeader)
                         Text("Optional. Remove anything that isn't feedback and fix words the transcript got wrong. Then copy the prompt for your AI assistant.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -398,19 +431,98 @@ private struct ReviewView: View {
     private func noteRow(index: Int, note: FeedbackNote) -> some View {
         let removed = note.isRemoved
         HStack(alignment: .top, spacing: 12) {
-            Group {
-                if let image = model.thumbnail(for: note) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                } else {
-                    Rectangle().fill(Color.primary.opacity(0.06))
-                        .overlay(Image(systemName: "photo").foregroundStyle(.tertiary))
+            let activeShotIdx = min(max(0, shotIndexByNote[index] ?? 0), max(0, note.shots.count - 1))
+            let activeShot = note.shots.indices.contains(activeShotIdx) ? note.shots[activeShotIdx] : nil
+            VStack(spacing: 6) {
+                Button {
+                    if let activeShot { model.openShot(activeShot) }
+                } label: {
+                    ZStack(alignment: .bottomLeading) {
+                        Group {
+                            if let activeShot, let image = model.shotImage(for: activeShot) {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                            } else {
+                                Rectangle().fill(Color.primary.opacity(0.06))
+                                    .overlay(Image(systemName: "photo").foregroundStyle(.tertiary))
+                            }
+                        }
+                        .frame(width: 180, height: 112)
+
+                        if let activeShot {
+                            Text(model.shotBadge(for: activeShot))
+                                .font(Theme.label(8.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.72))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .padding(6)
+                        }
+                    }
+                    .frame(width: 180, height: 112)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .disabled(activeShot == nil)
+                .help("Click to open full image in Preview")
+                .accessibilityLabel(activeShot.map { "Note \(note.index) screenshot \(activeShotIdx + 1) of \(note.shots.count), \(model.shotBadge(for: $0))" } ?? "No screenshot")
+                .accessibilityHint("Opens full-size picture in Preview")
+
+                if note.shots.count > 1 {
+                    HStack(spacing: 6) {
+                        Button {
+                            shotIndexByNote[index] = (activeShotIdx - 1 + note.shots.count) % note.shots.count
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 10, weight: .bold))
+                                .frame(width: 22, height: 18)
+                                .background(Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Previous picture")
+                        .accessibilityHint("Cycles through screenshots for note \(note.index)")
+
+                        Spacer(minLength: 0)
+
+                        HStack(spacing: 4) {
+                            Text("\(activeShotIdx + 1) / \(note.shots.count)")
+                                .font(Theme.label(9.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            if note.shots.count <= 5 {
+                                HStack(spacing: 3) {
+                                    ForEach(0..<note.shots.count, id: \.self) { dot in
+                                        Capsule()
+                                            .fill(dot == activeShotIdx ? Color.accentColor : Color.primary.opacity(0.2))
+                                            .frame(width: dot == activeShotIdx ? 10 : 4, height: 4)
+                                    }
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Picture \(activeShotIdx + 1) of \(note.shots.count)")
+
+                        Spacer(minLength: 0)
+
+                        Button {
+                            shotIndexByNote[index] = (activeShotIdx + 1) % note.shots.count
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .frame(width: 22, height: 18)
+                                .background(Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Next picture")
+                        .accessibilityHint("Cycles through screenshots for note \(note.index)")
+                    }
+                    .frame(width: 180)
                 }
             }
-            .frame(width: 180, height: 112)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.12)))
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -438,6 +550,7 @@ private struct ReviewView: View {
                     }
                     .controlSize(.small)
                     .help(removed ? "Put this note back in the brief" : "Leave this note out of the brief (e.g. narration, “okay let me go back”)")
+                    .accessibilityLabel(removed ? "Restore note \(note.index)" : "Remove note \(note.index)")
                 }
 
                 TextField(
@@ -448,6 +561,7 @@ private struct ReviewView: View {
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...5)
                 .disabled(removed)
+                .accessibilityLabel("Note \(note.index) text")
 
                 if model.sortIntoTypes {
                     HStack(spacing: 8) {
@@ -464,6 +578,7 @@ private struct ReviewView: View {
                         .labelsHidden()
                         .frame(maxWidth: 420)
                         .disabled(removed)
+                        .accessibilityLabel("Note \(note.index) type")
 
                         if note.isKindSuggested {
                             Label("SUGGESTED", systemImage: "sparkles")

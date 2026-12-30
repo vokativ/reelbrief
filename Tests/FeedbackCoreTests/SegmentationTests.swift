@@ -126,6 +126,39 @@ final class SegmentationTests: XCTestCase {
         XCTAssertTrue(notes[0].isFlagged)
     }
 
+    func testTwoMidSentenceFlagsSplitIntoSeparateNotes() {
+        let sentences = [
+            SpokenSentence(startSec: 1.49, endSec: 3.05, text: "First thing."),
+            SpokenSentence(startSec: 3.11, endSec: 4.31, text: "Right now yeah."),
+            SpokenSentence(startSec: 4.37, endSec: 5.75, text: "Third part.")
+        ]
+        let notes = NoteSegmenter.buildNotes(sentences: sentences, flagTimes: [2.02, 5.08])
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertTrue(notes[0].isFlagged)
+        XCTAssertEqual(notes[0].flagTimesSec, [2.02])
+        XCTAssertTrue(notes[1].isFlagged)
+        XCTAssertEqual(notes[1].flagTimesSec, [5.08])
+    }
+
+    func testTwoFlagsInsideOneSentenceBecomeSeparateFlaggedNotes() {
+        let sentences = [SpokenSentence(startSec: 1.0, endSec: 6.0, text: "Continuous speech across two flags.")]
+        let notes = NoteSegmenter.buildNotes(sentences: sentences, flagTimes: [2.0, 5.0])
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertTrue(notes[0].isFlagged)
+        XCTAssertEqual(notes[0].flagTimesSec, [2.0])
+        XCTAssertEqual(notes[0].text, "Continuous speech across two flags.")
+        XCTAssertTrue(notes[1].isFlagged)
+        XCTAssertEqual(notes[1].flagTimesSec, [5.0])
+    }
+
+    func testAccidentalDoubleTapWithinHalfSecondStaysOneNote() {
+        let sentences = [SpokenSentence(startSec: 1.0, endSec: 4.0, text: "Double tapped the flag key.")]
+        let notes = NoteSegmenter.buildNotes(sentences: sentences, flagTimes: [2.0, 2.3])
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertTrue(notes[0].isFlagged)
+        XCTAssertEqual(notes[0].flagTimesSec, [2.0, 2.3])
+    }
+
     // MARK: - Steps
 
     func testStepsAreClicksSinceThePreviousNote() {

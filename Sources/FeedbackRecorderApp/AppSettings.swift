@@ -67,6 +67,7 @@ final class AppSettings {
         static let soundsEnabled = "soundsEnabled"
         static let sortNotesIntoTypes = "sortNotesIntoTypes"
         static let hasSeenScreenCaptureBypassNotice = "hasSeenScreenCaptureBypassNotice"
+        static let hasDismissedMenuBarHint = "hasDismissedMenuBarHint"
     }
 
     private let defaults: UserDefaults
@@ -87,7 +88,8 @@ final class AppSettings {
             Keys.nameClicks: false,
             Keys.reviewAfterRecording: true,
             Keys.soundsEnabled: true,
-            Keys.hasSeenScreenCaptureBypassNotice: false
+            Keys.hasSeenScreenCaptureBypassNotice: false,
+            Keys.hasDismissedMenuBarHint: false
         ])
     }
 
@@ -95,6 +97,12 @@ final class AppSettings {
     var hasSeenScreenCaptureBypassNotice: Bool {
         get { defaults.bool(forKey: Keys.hasSeenScreenCaptureBypassNotice) }
         set { defaults.set(newValue, forKey: Keys.hasSeenScreenCaptureBypassNotice) }
+    }
+
+    /// Whether the one-time "ReelBrief stays in your menu bar above" hint has been dismissed or retired on first record.
+    var hasDismissedMenuBarHint: Bool {
+        get { defaults.bool(forKey: Keys.hasDismissedMenuBarHint) }
+        set { defaults.set(newValue, forKey: Keys.hasDismissedMenuBarHint) }
     }
 
     // MARK: - Clicks, scope, speech, review

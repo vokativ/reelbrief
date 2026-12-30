@@ -80,6 +80,9 @@ final class OnboardingViewModel {
     }
 
     func openSettingsAndApplications() {
+        // Track that the user is heading to System Settings to grant Screen Recording
+        // (macOS "Quit & Reopen" can terminate the app without bringing it back).
+        OnboardingWindowController.lastOpenedScreenRecordingSettingsAt = Date()
         // Puts ReelBrief in the Screen Recording list (switched off) so it only needs flipping on.
         // macOS shows its own prompt the first time; later calls just return.
         _ = CGRequestScreenCaptureAccess()
@@ -153,6 +156,7 @@ final class OnboardingViewModel {
     }
 
     func completeOnboarding() {
+        OnboardingWindowController.lastOpenedScreenRecordingSettingsAt = nil
         settings.hasCompletedOnboarding = true
         settings.wasInSetupBeforeQuit = false
         UserDefaults.standard.synchronize()
@@ -230,6 +234,7 @@ struct OnboardingView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Scroll down to see the rest of Setup")
+                .accessibilityLabel("Scroll down to see the rest of Setup")
                 Spacer()
             }
             .padding(.bottom, 12)
@@ -310,6 +315,7 @@ struct OnboardingView: View {
                     Text("1. Permissions")
                         .font(.headline)
                         .fixedSize()
+                        .accessibilityAddTraits(.isHeader)
                     if viewModel.microphoneStatus == .authorized {
                         allowedChip("mic.fill", "Microphone")
                     }
@@ -346,6 +352,7 @@ struct OnboardingView: View {
                             Image(systemName: viewModel.screenRecordingGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                                 .font(.title3)
                                 .foregroundStyle(viewModel.screenRecordingGranted ? .green : .orange)
+                                .accessibilityHidden(true)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -397,6 +404,7 @@ struct OnboardingView: View {
                             Image(systemName: viewModel.dependencyStatus.isFeedbackReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                                 .font(.title3)
                                 .foregroundStyle(viewModel.dependencyStatus.isFeedbackReady ? .green : .orange)
+                                .accessibilityHidden(true)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -483,6 +491,7 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("2. What You Get & Where It's Saved")
                     .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
 
                 VStack(alignment: .leading, spacing: 10) {
                     ModePicker(selected: viewModel.selectedMode) { mode in
@@ -590,6 +599,7 @@ struct OnboardingView: View {
             Image(systemName: icon)
                 .font(.title3)
                 .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text(title)
                 .font(.caption.weight(.bold))
             Text(detail)
@@ -601,6 +611,7 @@ struct OnboardingView: View {
         .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
     }
 
     private var permissionsDone: Bool {
@@ -876,6 +887,8 @@ private struct ScreenRecordingDragAnimationView: View {
                 .offset(cursorOffset)
         }
         .frame(height: 126)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Animation showing how to drag ReelBrief from Applications into Screen Recording settings and switch it on")
         .task {
             while !Task.isCancelled {
                 phase = .idle
@@ -951,33 +964,40 @@ private struct ScreenRecordingDragAnimationView: View {
 
 @MainActor
 final class OnboardingWindowController {
+    /// Set only when the user clicks "Open Settings & Applications" so a normal Quit while
+    /// Setup is open never respawns the app behind the user's back.
+    static var lastOpenedScreenRecordingSettingsAt: Date?
+
     private let settings: AppSettings
     private let viewModel: OnboardingViewModel
-    private let onDidClose: (() -> Void)?
+    private let onDidClose: ((Bool) -> Void)?
     private var window: NSWindow?
     private var resizeObserver: (any NSObjectProtocol)?
     private var keyObserver: NSObjectProtocol?
     private var closeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
+    private var closedAsCompleted = false
 
     init(
         settings: AppSettings,
         onChooseProjectFolder: @escaping () -> URL?,
         onChooseVideoFolder: @escaping () -> Void,
-        onDidClose: (() -> Void)? = nil
+        onDidClose: ((Bool) -> Void)? = nil
     ) {
         self.settings = settings
         self.onDidClose = onDidClose
-        var closeWindow: (() -> Void)?
+        var closeWindow: ((Bool) -> Void)?
         self.viewModel = OnboardingViewModel(
             settings: settings,
             onChooseProjectFolder: onChooseProjectFolder,
             onChooseVideoFolder: onChooseVideoFolder,
-            onDone: {
-                closeWindow?()
+            onDone: { [weak settings] in
+                let completed = settings?.hasCompletedOnboarding == true && CGPreflightScreenCaptureAccess()
+                closeWindow?(completed)
             }
         )
-        closeWindow = { [weak self] in
+        closeWindow = { [weak self] completed in
+            self?.closedAsCompleted = completed
             self?.window?.close()
         }
     }
@@ -1047,17 +1067,20 @@ final class OnboardingWindowController {
                 // Synchronously (the observer runs on the main queue), so a quick reopen can't be undone by it
                 MainActor.assumeIsolated { DockPresence.closed(windowID) }
                 Task { @MainActor [weak self] in
-                    self?.settings.wasInSetupBeforeQuit = false
+                    guard let self else { return }
+                    let completed = self.closedAsCompleted
+                    self.closedAsCompleted = false
+                    OnboardingWindowController.lastOpenedScreenRecordingSettingsAt = nil
+                    self.settings.wasInSetupBeforeQuit = false
                     UserDefaults.standard.synchronize()
-                    self?.stopPolling()
-                    self?.onDidClose?()
+                    self.stopPolling()
+                    self.onDidClose?(completed)
                 }
             }
         }
 
-        // Persist that the user is actively in Setup so macOS "Quit & Reopen"
-        // restores the Setup window cleanly upon relaunch (even if TCC sends SIGKILL).
-        settings.wasInSetupBeforeQuit = true
+        // Only persist wasInSetupBeforeQuit when Screen Recording is not yet granted (the TCC Quit & Reopen case).
+        settings.wasInSetupBeforeQuit = !CGPreflightScreenCaptureAccess()
         UserDefaults.standard.synchronize()
 
         // Show ReelBrief's vintage cameraman icon in the Dock & Cmd+Tab while Setup is open

@@ -72,6 +72,8 @@ final class MenuBarController: NSObject {
     private var previewFlag: ((FlagSource, Date) -> Void)?
     private var onboardingController: OnboardingWindowController?
     private var recordingPromptController: RecordingPromptWindowController?
+    private var standaloneMenuWindow: NSWindow?
+    private var standaloneMenuCloseObserver: NSObjectProtocol?
 
     init(
         settings: AppSettings,
@@ -227,33 +229,140 @@ final class MenuBarController: NSObject {
 
     // MARK: - Public Actions (called by HotKeyManager, AppDelegate)
 
-    func showMenuFromReopen() {
-        syncPopoverModel()
-        NSApp.activate(ignoringOtherApps: true)
-        if let button = statusItem.button,
-           let window = button.window,
-           window.occlusionState.contains(.visible) {
-            if !popover.isShown {
+    private var isStatusItemVisible: Bool {
+        guard let button = statusItem.button, let window = button.window else { return false }
+        return window.occlusionState.contains(.visible) && button.frame.width > 0
+    }
+
+    private func currentPresentationState() -> LaunchPresentationState {
+        LaunchPresentationState(
+            hasCompletedOnboarding: settings.hasCompletedOnboarding,
+            wasInSetupBeforeQuit: settings.wasInSetupBeforeQuit,
+            screenRecordingGranted: CGPreflightScreenCaptureAccess(),
+            previewSetupAsNew: UserDefaults.standard.bool(forKey: "previewSetupAsNew"),
+            statusItemVisible: isStatusItemVisible
+        )
+    }
+
+    private func applyPresentation(for event: LaunchPresentationEvent) {
+        let decision = LaunchPresentationRouter.decide(event: event, state: currentPresentationState())
+        switch decision {
+        case .showSetup:
+            showOnboarding()
+
+        case .showMenuPopover(let pulseIcon):
+            standaloneMenuWindow?.close()
+            syncPopoverModel()
+            NSApp.activate(ignoringOtherApps: true)
+            if let button = statusItem.button, !popover.isShown {
                 showPopover(from: button)
             }
-        } else {
-            // Fallback when the menu bar icon is hidden behind a MacBook notch:
-            // open onboarding/guide or show a quick menu at cursor.
-            showOnboarding()
+            if pulseIcon && popover.isShown {
+                pulseStatusItemIcon()
+            }
+
+        case .showStandaloneMenuWindow:
+            showStandaloneMenuWindow()
+
+        case .doNothing:
+            break
+        }
+    }
+
+    private func showStandaloneMenuWindow() {
+        syncPopoverModel()
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        refreshSourcesLazily()
+
+        if standaloneMenuWindow == nil {
+            let hosting = NSHostingController(rootView: MenuBarPopoverView(model: popoverModel))
+            let window = NSWindow(contentViewController: hosting)
+            window.title = "ReelBrief"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.collectionBehavior = [.moveToActiveSpace]
+            self.standaloneMenuWindow = window
+
+            let id = ObjectIdentifier(window)
+            standaloneMenuCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    DockPresence.closed(id)
+                    self?.closeSettingsPanel()
+                }
+            }
+        }
+
+        guard let window = standaloneMenuWindow else { return }
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let size = window.frame.size
+            let origin = NSPoint(
+                x: visible.maxX - size.width - 16,
+                y: visible.maxY - size.height - 12
+            )
+            window.setFrameOrigin(origin)
+        }
+        DockPresence.opened(ObjectIdentifier(window))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func showMenuFromReopen() {
+        applyPresentation(for: .appReopened)
+    }
+
+    private func pulseStatusItemIcon() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let button = statusItem.button else { return }
+        button.contentTintColor = .controlAccentColor
+        Task { @MainActor in
+            for step in 0..<3 {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.22
+                    button.animator().alphaValue = 0.45
+                }, completionHandler: nil)
+                try? await Task.sleep(for: .milliseconds(230))
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.22
+                    button.animator().alphaValue = 1.0
+                }, completionHandler: nil)
+                if step < 2 {
+                    try? await Task.sleep(for: .milliseconds(230))
+                }
+            }
+            button.contentTintColor = nil
+            button.alphaValue = 1.0
         }
     }
 
     func showOnboardingIfNeeded() {
-        let shouldShow = settings.wasInSetupBeforeQuit
-            || !settings.hasCompletedOnboarding
-            || !CGPreflightScreenCaptureAccess()
-            || UserDefaults.standard.bool(forKey: "previewSetupAsNew")
-        guard shouldShow else { return }
-        showOnboarding()
+        let state = currentPresentationState()
+        // Consume wasInSetupBeforeQuit as a one-shot flag so it can never stick across later launches.
+        if settings.wasInSetupBeforeQuit {
+            settings.wasInSetupBeforeQuit = false
+            UserDefaults.standard.synchronize()
+        }
+        if state.needsSetupOnLaunch {
+            applyPresentation(for: .appLaunched)
+            return
+        }
+        // Setup is already done: wait briefly for status item layout, then anchor & reveal
+        // (or open the standalone menu window if hidden behind a notch / overflow manager).
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            self?.applyPresentation(for: .appLaunched)
+        }
     }
 
     func showOnboarding() {
         popover.performClose(nil)
+        standaloneMenuWindow?.close()
         if onboardingController == nil {
             onboardingController = OnboardingWindowController(
                 settings: settings,
@@ -265,8 +374,17 @@ final class MenuBarController: NSObject {
                 onChooseVideoFolder: { [weak self] in
                     self?.presentVideoOnlyFolderPicker()
                 },
-                onDidClose: { [weak self] in
-                    self?.syncPopoverModel()
+                onDidClose: { [weak self] completed in
+                    guard let self else { return }
+                    self.syncPopoverModel()
+                    if completed {
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            self?.applyPresentation(for: .setupClosed(completed: true))
+                        }
+                    } else {
+                        self.applyPresentation(for: .setupClosed(completed: false))
+                    }
                 }
             )
         }
@@ -361,6 +479,7 @@ final class MenuBarController: NSObject {
         popover.close()
         popover.contentViewController?.view.window?.orderOut(nil)
         popover.animates = wasAnimated
+        standaloneMenuWindow?.close()
     }
 
     private func runFrontmostAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
@@ -550,6 +669,11 @@ final class MenuBarController: NSObject {
             self.settings.speechLanguage = identifier
             self.syncPopoverModel()
         }
+        popoverModel.onDismissMenuBarHint = { [weak self] in
+            guard let self else { return }
+            self.settings.hasDismissedMenuBarHint = true
+            self.popoverModel.showMenuBarHint = false
+        }
         popoverModel.onQuit = {
             NSApp.terminate(nil)
         }
@@ -594,6 +718,7 @@ final class MenuBarController: NSObject {
         popoverModel.soundsEnabled = settings.soundsEnabled
         popoverModel.compatibleVideo = settings.compatibleVideo
         popoverModel.saveSubtitles = settings.saveSubtitles
+        popoverModel.showMenuBarHint = !settings.hasDismissedMenuBarHint && settings.hasCompletedOnboarding
         popoverModel.logClicks = settings.logClicks
         popoverModel.nameClicks = settings.nameClicks
         popoverModel.accessibilityGranted = EventRecorder.isAccessibilityTrusted
@@ -818,6 +943,10 @@ final class MenuBarController: NSObject {
     private func beginRecording(mode: RecordingMode, source: CaptureSource, wholeScreenThisTime: Bool = false) {
         if !source.isMobile && !confirmScreenCaptureBypassNoticeIfNeeded() {
             return
+        }
+        if !settings.hasDismissedMenuBarHint {
+            settings.hasDismissedMenuBarHint = true
+            popoverModel.showMenuBarHint = false
         }
         // Starting takes a moment: until it is done no second recording can be started from the menu or the shortcut
         state = .processing(status: "Starting...")
@@ -1864,8 +1993,18 @@ private final class SettingsSidePanel: NSPanel {
 }
 
 extension MenuBarController {
+    private var activeMenuHostWindow: NSWindow? {
+        if popover.isShown, let window = popover.contentViewController?.view.window {
+            return window
+        }
+        if let window = standaloneMenuWindow, window.isVisible {
+            return window
+        }
+        return nil
+    }
+
     func openSettingsPanel() {
-        guard popover.isShown, let popoverWindow = popover.contentViewController?.view.window else { return }
+        guard let hostWindow = activeMenuHostWindow else { return }
         onRefreshSourcesForPanel()
         if settingsPanel == nil {
             let panel = SettingsSidePanel(
@@ -1885,10 +2024,10 @@ extension MenuBarController {
             settingsPanel = panel
         }
         guard let panel = settingsPanel else { return }
-        panel.level = popoverWindow.level
+        panel.level = hostWindow.level
         popoverModel.settingsPanelOpen = true
         positionSettingsPanel()
-        if panel.parent == nil { popoverWindow.addChildWindow(panel, ordered: .above) }
+        if panel.parent == nil { hostWindow.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
         panel.makeKey()
     }
@@ -1900,16 +2039,19 @@ extension MenuBarController {
         panel.orderOut(nil)
     }
 
-    /// Right of the popover, top edges level, as tall as its content but never past the screen bottom.
-    /// No room on the right → left of the popover.
+    /// Right of the menu window/popover, top edges level, as tall as its content but never past the screen bottom.
+    /// No room on the right → left of the host window.
     func positionSettingsPanel() {
-        guard let panel = settingsPanel, let popoverWindow = popover.contentViewController?.view.window,
-              let screen = popoverWindow.screen ?? NSScreen.main else { return }
+        guard let panel = settingsPanel, let hostWindow = activeMenuHostWindow,
+              let screen = hostWindow.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let pop = popoverWindow.frame
-        let contentView = popover.contentViewController?.view
-        // the popover window has a transparent margin + arrow; align with the visible card
-        let card = contentView.map { $0.convert($0.bounds, to: nil) }.map { popoverWindow.convertToScreen($0) } ?? pop
+        let card: NSRect
+        if popover.isShown, let contentView = popover.contentViewController?.view {
+            // the popover window has a transparent margin + arrow; align with the visible card
+            card = hostWindow.convertToScreen(contentView.convert(contentView.bounds, to: nil))
+        } else {
+            card = hostWindow.frame
+        }
         let gap: CGFloat = 8
         let width: CGFloat = 348
         let top = card.maxY

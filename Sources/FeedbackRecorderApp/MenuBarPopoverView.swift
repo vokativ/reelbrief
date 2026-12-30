@@ -68,6 +68,8 @@ final class PopoverViewModel {
     var compatibleVideo: Bool = false
     var settingsPanelOpen = false
     var saveSubtitles = true
+    var showMenuBarHint: Bool = false
+    var onDismissMenuBarHint: (() -> Void)?
     var onToggleSubtitles: (() -> Void)?
     var onToggleSettingsPanel: (() -> Void)?
     var onSettingsPanelContentHeight: ((CGFloat) -> Void)?
@@ -273,8 +275,10 @@ struct MenuBarPopoverView: View {
                 .keyboardShortcut(.cancelAction)
                 .help("Close (Esc)")
                 .accessibilityLabel("Close settings")
+                .accessibilityHint("Press Escape to close")
                 Text("Settings & Devices")
                     .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
             }
             .padding(.horizontal, 14)
@@ -673,6 +677,40 @@ struct MenuBarPopoverView: View {
                 statusBadge
             }
 
+            if model.showMenuBarHint && !model.isRecording {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text("ReelBrief stays in your menu bar above — click the camera icon anytime, or press \(HotKeyManager.defaultShortcutDisplay).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button {
+                        model.onDismissMenuBarHint?()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .padding(3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss tip")
+                    .accessibilityLabel("Dismiss tip")
+                    .accessibilityHint("Hides this menu bar tip")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             // 2. Modes, as cards that show what you get
             ModePicker(
                 selected: model.selectedMode,
@@ -916,6 +954,9 @@ struct MenuBarPopoverView: View {
             }
             .buttonStyle(.plain)
             .help(model.settingsPanelOpen ? "Close the settings panel" : "Open settings beside this window")
+            .accessibilityLabel(model.hasMultipleCaptureSources ? "More settings" : "More settings and devices")
+            .accessibilityValue(model.settingsPanelOpen ? "Open" : "Closed")
+            .accessibilityHint(model.settingsPanelOpen ? "Closes the settings panel" : "Opens settings beside this window")
 
             Divider()
 
@@ -968,6 +1009,7 @@ struct MenuBarPopoverView: View {
         Text(text)
             .font(.caption.weight(.bold))
             .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func settingToggle(_ title: String, detail: String, isOn: Bool, action: @escaping () -> Void) -> some View {
@@ -1012,6 +1054,7 @@ struct MenuBarPopoverView: View {
             .background(color.opacity(0.15))
             .foregroundStyle(color)
             .clipShape(Capsule())
+            .accessibilityLabel("Status: \(text)")
     }
 
     private var captureSourceCard: some View {
@@ -1226,6 +1269,7 @@ struct MenuBarPopoverView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(androidSetupExpanded ? "Expanded" : "Collapsed")
         }
         .padding(.top, 2)
     }
@@ -1333,6 +1377,9 @@ struct MenuBarPopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isDisconnected ? "Disconnected" : (isSelected ? "Selected" : ""))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -1366,6 +1413,8 @@ struct MenuBarPopoverView: View {
                 .background(graphiteSurface)
             }
             .buttonStyle(PressableStyle())
+            .accessibilityLabel(model.selectedMode == .videoOnly ? "Start recording video" : "Start recording")
+            .accessibilityHint("Shortcut: Command Shift 9")
 
         case .recording(let elapsed):
             Button {
@@ -1396,6 +1445,9 @@ struct MenuBarPopoverView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.rec.opacity(0.6), lineWidth: 1.5))
             }
             .buttonStyle(PressableStyle())
+            .accessibilityLabel("Stop recording")
+            .accessibilityValue(elapsed)
+            .accessibilityHint("Shortcut: Command Shift 9")
 
         case .processing(let label):
             busyRow(label)
@@ -1510,6 +1562,7 @@ struct MenuBarPopoverView: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help("More")
+                    .accessibilityLabel("More actions for latest brief")
                 }
 
             case .video(let name, let finishedAt):
@@ -1602,6 +1655,9 @@ struct MenuBarPopoverView: View {
         }
         .buttonStyle(.plain)
         .disabled(model.isRecording || model.isBusy)
+        .accessibilityLabel(title)
+        .accessibilityValue(isWarning ? "Permission needed" : (isOn ? "On" : "Off"))
+        .accessibilityAddTraits(isOn && !isWarning ? .isSelected : [])
     }
 
     private func sourceRow(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -1627,6 +1683,9 @@ struct MenuBarPopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isSelected ? "Selected" : "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func shortSensitivityTitle(_ preset: DiffSensitivity) -> String {
@@ -1707,6 +1766,7 @@ struct MenuRowButton: View {
                 Image(systemName: symbol)
                     .font(.callout)
                     .frame(width: 16)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.callout)
                 Spacer()
@@ -1723,6 +1783,7 @@ struct MenuRowButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .onHover { hovering = $0 }
     }
 }

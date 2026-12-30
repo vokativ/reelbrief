@@ -24,6 +24,9 @@ public enum NoteSegmenter {
     public static let sentenceGapSec = 1.2
     /// Notes never grow longer than this.
     public static let maxNoteSec = 45.0
+    /// Two flag presses closer than this are treated as an accidental double-tap on one note.
+    /// Distinct flags at or beyond this spacing always become separate flagged notes.
+    public static let duplicateFlagWindowSec = 0.5
 
     /// Spoken commands that act like pressing the Flag shortcut. Matched as whole words, longest first.
     /// Deliberately explicit (no bare "bug" or "screenshot") so normal talk does not trigger them.
@@ -171,7 +174,16 @@ public enum NoteSegmenter {
             // A flag right after a sentence closes that thought ("...does nothing. [flag]")
             // (half a second of slack: people press the key as they start the next sentence)
             let flagBetween = flags.contains { $0 >= last.endSec - 0.3 && $0 <= sentence.startSec + 0.5 }
-            if gap >= newNoteGapSec || tooLong || opensTopic || flagBetween {
+            // Two distinct flags inside continuous speech always split into separate items in review.
+            let groupFlag = flags.first { $0 >= first.startSec - 0.25 && $0 <= last.endSec + 0.3 }
+            let sentenceHasDistinctFlag = groupFlag.map { firstFlag in
+                flags.contains {
+                    $0 >= firstFlag + duplicateFlagWindowSec
+                        && $0 >= sentence.startSec - 0.25
+                        && $0 <= sentence.endSec + 0.25
+                }
+            } ?? false
+            if gap >= newNoteGapSec || tooLong || opensTopic || flagBetween || sentenceHasDistinctFlag {
                 groups.append([sentence])
             } else {
                 current.append(sentence)
@@ -191,9 +203,13 @@ public enum NoteSegmenter {
             )
         }
 
-        // Attach every flag to the note it belongs to (or create a silent note for it)
+        // Attach every flag to its own note; only accidental double-taps (< duplicateFlagWindowSec) share one.
         for flag in flags {
-            if let idx = noteIndex(for: flag, in: notes) {
+            if let dupIdx = notes.firstIndex(where: { note in
+                note.isFlagged && note.flagTimesSec.contains { abs($0 - flag) < duplicateFlagWindowSec }
+            }) {
+                notes[dupIdx].flagTimesSec.append(flag)
+            } else if let idx = noteIndex(for: flag, in: notes, allowFlagged: false) {
                 notes[idx].isFlagged = true
                 notes[idx].flagTimesSec.append(flag)
             } else {
@@ -201,7 +217,10 @@ public enum NoteSegmenter {
             }
         }
 
-        notes.sort { $0.startSec < $1.startSec }
+        notes.sort {
+            if $0.startSec != $1.startSec { return $0.startSec < $1.startSec }
+            return ($0.flagTimesSec.first ?? $0.startSec) < ($1.flagTimesSec.first ?? $1.startSec)
+        }
         for i in notes.indices {
             notes[i].index = i + 1
         }
@@ -210,17 +229,20 @@ public enum NoteSegmenter {
 
     /// Which note a flag belongs to: the note it falls inside, else the note that just ended (within 4s),
     /// else a note starting within 1.5s after it.
-    static func noteIndex(for flag: Double, in notes: [FeedbackNote]) -> Int? {
-        if let inside = notes.firstIndex(where: { flag >= $0.startSec - 0.25 && flag <= $0.endSec + 0.25 }) {
+    static func noteIndex(for flag: Double, in notes: [FeedbackNote], allowFlagged: Bool = true) -> Int? {
+        func eligible(_ note: FeedbackNote) -> Bool {
+            allowFlagged || !note.isFlagged
+        }
+        if let inside = notes.firstIndex(where: { eligible($0) && flag >= $0.startSec - 0.25 && flag <= $0.endSec + 0.25 }) {
             return inside
         }
         let before = notes.enumerated()
-            .filter { $0.element.endSec <= flag && flag - $0.element.endSec <= 4.0 }
+            .filter { eligible($0.element) && $0.element.endSec <= flag && flag - $0.element.endSec <= 4.0 }
             .max { $0.element.endSec < $1.element.endSec }
         if let before {
             return before.offset
         }
-        return notes.firstIndex { $0.startSec > flag && $0.startSec - flag <= 1.5 }
+        return notes.firstIndex { eligible($0) && $0.startSec > flag && $0.startSec - flag <= 1.5 }
     }
 
     /// Attaches clicks / app switches that happened since the previous note (max 20s back) as "steps",

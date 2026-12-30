@@ -82,6 +82,7 @@ struct ModePicker: View {
         .opacity(isDisabled ? (isSelected ? 0.75 : 0.35) : 1)
         .saturation(isDisabled ? 0 : 1)
         .accessibilityLabel("\(Self.title(mode)): \(Self.explanation(mode))")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func output(_ symbol: String, on: Bool, help: String) -> some View {
@@ -89,6 +90,7 @@ struct ModePicker: View {
             .font(.system(size: compact ? 12 : 15, weight: .semibold))
             .foregroundStyle(on ? Color.primary : Color.primary.opacity(0.18))
             .help(on ? help : "No \(help.lowercased())")
+            .accessibilityHidden(true)
     }
 
     static func title(_ mode: RecordingMode) -> String {

@@ -132,6 +132,10 @@ struct RecordingHUDView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .frame(minWidth: 260, minHeight: 62, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(progress.totalSteps > 1
+            ? "Step \(progress.step) of \(progress.totalSteps): \(progress.phaseTitle). \(progress.detail)"
+            : "\(progress.phaseTitle). \(progress.detail)")
     }
 
     private func segmentColor(for index: Int, current: Int) -> Color {
@@ -169,6 +173,8 @@ struct RecordingHUDView: View {
                         .fixedSize()
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Recording \(scopeLabel), \(model.elapsedText)")
 
             if model.showsFlag {
                 // One unit: the key row and the button share exactly one width (the widest of the two),
@@ -273,6 +279,9 @@ struct RecordingHUDView: View {
         .buttonStyle(PressDownStyle {
             model.onFlag?(Date(timeIntervalSinceNow: -0.15))
         })
+        .accessibilityLabel("Flag this moment")
+        .accessibilityValue(model.flagCount > 0 ? "\(model.flagCount) flagged" : "None flagged yet")
+        .accessibilityHint("Press Command Shift 8 to flag without closing open menus")
         .help("Flag this moment. Tip: \(HotKeyManager.flagShortcutDisplay) works better: clicking here closes any open menu or dropdown first.")
     }
 
@@ -291,6 +300,8 @@ struct RecordingHUDView: View {
                 .frame(width: 32, height: 32)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Stop recording")
+            .accessibilityHint("Shortcut: Command Shift 9")
             .help("Stop recording (\(HotKeyManager.defaultShortcutDisplay))")
     }
 }

@@ -139,6 +139,7 @@ final class AppLayerTests: XCTestCase {
         XCTAssertEqual(settings.sensitivity, .medium)
         XCTAssertEqual(settings.lastRecordingMode, .feedbackOnly)
         XCTAssertFalse(settings.hasSeenScreenCaptureBypassNotice)
+        XCTAssertFalse(settings.hasDismissedMenuBarHint)
 
         settings.captureMic = false
         settings.logClicks = true
@@ -147,6 +148,7 @@ final class AppLayerTests: XCTestCase {
         settings.onlyAppBundleID = "com.example.test"
         settings.onlyAppName = "TestApp"
         settings.hasSeenScreenCaptureBypassNotice = true
+        settings.hasDismissedMenuBarHint = true
 
         let reloaded = AppSettings(defaults: defaults)
         XCTAssertFalse(reloaded.captureMic)
@@ -156,6 +158,7 @@ final class AppLayerTests: XCTestCase {
         XCTAssertEqual(reloaded.onlyAppBundleID, "com.example.test")
         XCTAssertEqual(reloaded.onlyAppName, "TestApp")
         XCTAssertTrue(reloaded.hasSeenScreenCaptureBypassNotice)
+        XCTAssertTrue(reloaded.hasDismissedMenuBarHint)
     }
 
     func testEventRecorderIgnoresInitialMacAppSwitchInMobileMode() {
@@ -186,10 +189,13 @@ final class AppLayerTests: XCTestCase {
         let iPhone = MobileDevice(id: "mock-iphone", name: "iPhone", kind: .iosDevice, udid: "mock-udid")
         let android = MobileDevice(id: "mock-android", name: "Pixel Phone", kind: .android, isWireless: false)
 
-        // Desktop ready
+        // Desktop ready with one-time menu bar hint
         let desktop = PopoverViewModel()
         desktop.displays = [display]
         desktop.selectedDisplayID = display.displayID
+        desktop.showMenuBarHint = true
+        assertRenders(MenuBarPopoverView(model: desktop), "desktop menu with hint")
+        desktop.showMenuBarHint = false
         assertRenders(MenuBarPopoverView(model: desktop), "desktop menu")
         assertRenders(MenuBarPopoverView(model: desktop, isSettingsPanel: true, flatForSnapshot: true), "desktop settings")
 
@@ -258,6 +264,48 @@ final class AppLayerTests: XCTestCase {
             }
             XCTAssertGreaterThanOrEqual(cg.width, 600, "onboarding (granted=\(granted)) width too small")
             XCTAssertGreaterThanOrEqual(cg.height, 400, "onboarding (granted=\(granted)) height too small")
+        }
+
+        // ReviewView with a multi-shot flagged note (Option A switcher)
+        let reviewMeta = SessionMetadata(
+            sessionId: "test-session",
+            createdAt: "2026-12-30T00:00:00Z",
+            durationSec: 12,
+            sensitivity: .medium,
+            notes: [
+                FeedbackNote(
+                    index: 1,
+                    startSec: 1.5,
+                    endSec: 4.0,
+                    text: "First flagged item",
+                    isFlagged: true,
+                    flagTimesSec: [2.0],
+                    shots: [
+                        FeedbackShot(kind: .still, reason: .flag, timeSec: 2.0, imagePath: "screenshots/01a.png"),
+                        FeedbackShot(kind: .change, reason: .screenChange, timeSec: 3.5, beforeTimeSec: 2.8, imagePath: "screenshots/01b-after.png")
+                    ]
+                )
+            ],
+            rawTranscript: []
+        )
+        let reviewVM = ReviewViewModel(
+            metadata: reviewMeta,
+            sessionDirectory: FileManager.default.temporaryDirectory,
+            reviewAfterRecording: true,
+            sortIntoTypes: false,
+            onCopyPrompt: {},
+            onOpenFolder: {},
+            onToggleReviewAfter: { _ in },
+            onToggleSortIntoTypes: { _ in },
+            onClose: {}
+        )
+        let reviewRenderer = ImageRenderer(content: ReviewView(model: reviewVM).environment(\.colorScheme, .light))
+        reviewRenderer.scale = 2
+        if let cg = reviewRenderer.cgImage {
+            XCTAssertGreaterThanOrEqual(cg.width, 760, "review view width too small")
+            XCTAssertGreaterThanOrEqual(cg.height, 520, "review view height too small")
+        } else {
+            XCTFail("review view failed to render CGImage")
         }
     }
 }

@@ -84,12 +84,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// macOS "Quit & Reopen" (after allowing Screen Recording) doesn't always reopen the app.
-    /// If we're quit while Setup is open and the permission isn't active yet, start ourselves again
-    /// a moment later. If macOS already reopened us, `open` just brings the running copy forward.
+    /// Only relaunch if the user recently clicked "Open Settings & Applications" in this session
+    /// — never respawn after a normal Quit while Setup happens to be open.
     private func relaunchIfQuitForScreenRecordingPermission() {
         guard !isHeadlessSnapshot else { return }
-        guard UserDefaults.standard.bool(forKey: "wasInSetupBeforeQuit"),
+        guard let openedAt = OnboardingWindowController.lastOpenedScreenRecordingSettingsAt,
+              Date().timeIntervalSince(openedAt) < 120,
               !CGPreflightScreenCaptureAccess() else { return }
+        OnboardingWindowController.lastOpenedScreenRecordingSettingsAt = nil
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = ["-c", "sleep 1.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
