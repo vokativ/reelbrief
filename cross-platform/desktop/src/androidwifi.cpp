@@ -5,6 +5,16 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -193,6 +203,13 @@ QString disconnectTargetForDevice(const AndroidDevice &device, const QList<Andro
 
 AndroidWifiManager::AndroidWifiManager(QObject *parent) : QObject(parent)
 {
+#ifdef Q_OS_WIN
+    const auto hideConsole = [](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    };
+    m_mdnsProcess.setCreateProcessArgumentsModifier(hideConsole);
+    m_actionProcess.setCreateProcessArgumentsModifier(hideConsole);
+#endif
     m_mdnsProcess.setStandardInputFile(QProcess::nullDevice());
     m_mdnsTimeout.setSingleShot(true);
     connect(&m_mdnsTimeout, &QTimer::timeout, this, [this] {

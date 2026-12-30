@@ -269,6 +269,11 @@ Controller::Controller(Platform *platform, QObject *parent)
     });
 
     // A phone video and its microphone are put together by ffmpeg (Video mode); a hung one is given up on.
+#ifdef Q_OS_WIN
+    m_mux.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     connect(&m_mux, &QProcess::finished, this, &Controller::onMuxFinished);
     connect(&m_mux, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
@@ -2079,6 +2084,11 @@ void Controller::ensureEngine()
     // so the tray-only idle state stays small.
     loadEmbeddedFonts();
     m_engine = new QQmlEngine(this);
+    const int id = qmlTypeId("ReelBrief", 1, 0, "SetupCheck");
+    const QJSValue instance = id < 0 ? QJSValue() : m_engine->singletonInstance<QJSValue>(id);
+    if (auto *check = qobject_cast<SetupCheck *>(instance.toQObject())) {
+        connect(check, &SetupCheck::androidToolsInstalled, this, &Controller::refreshSources, Qt::UniqueConnection);
+    }
 }
 
 QQuickWindow *Controller::createWindow(const QString &type)

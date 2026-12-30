@@ -273,17 +273,41 @@ QList<AndroidDevice> parseAdbDevices(const QByteArray &adbDevicesL)
     return devices;
 }
 
+QString androidToolsDirFor(const QString &dataDir, const QString &localAppData, const QString &packageFamily)
+{
+    return packagedDataDir(dataDir, localAppData, packageFamily) + u"/tools/android"_s;
+}
+
+QString androidToolsDir()
+{
+    QString family;
+#ifdef Q_OS_WIN
+    UINT32 length = 0;
+    if (GetCurrentPackageFamilyName(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER && length > 1) {
+        std::wstring buf(length, L'\0');
+        if (GetCurrentPackageFamilyName(&length, buf.data()) == ERROR_SUCCESS)
+            family = QString::fromWCharArray(buf.c_str());
+    }
+#endif
+    return androidToolsDirFor(dataDir(), QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation), family);
+}
+
 QString findScrcpy()
 {
+    const QString helperDir = androidToolsDir();
     if (ignoreSystemAndroidTools()) {
         const QString appDir = QCoreApplication::applicationDirPath();
-        return QStandardPaths::findExecutable(u"scrcpy"_s, tools::bundledDirs(appDir));
+        QStringList dirs = tools::bundledDirs(appDir);
+        dirs << helperDir;
+        return QStandardPaths::findExecutable(u"scrcpy"_s, dirs);
     }
     QString hit = tools::find(u"scrcpy"_s);
 #ifdef Q_OS_WIN
     if (hit.isEmpty())
         hit = wingetScrcpy();
 #endif
+    if (hit.isEmpty() && !helperDir.isEmpty())
+        hit = QStandardPaths::findExecutable(u"scrcpy"_s, {helperDir});
     return hit;
 }
 
@@ -298,11 +322,17 @@ QString findAdb()
         if (const QString beside = QStandardPaths::findExecutable(u"adb"_s, dirs); !beside.isEmpty())
             return beside;
     }
+    const QString helperDir = androidToolsDir();
     if (ignoreSystemAndroidTools()) {
         const QString appDir = QCoreApplication::applicationDirPath();
-        return QStandardPaths::findExecutable(u"adb"_s, tools::bundledDirs(appDir));
+        QStringList dirs = tools::bundledDirs(appDir);
+        dirs << helperDir;
+        return QStandardPaths::findExecutable(u"adb"_s, dirs);
     }
-    return tools::find(u"adb"_s);
+    QString hit = tools::find(u"adb"_s);
+    if (hit.isEmpty() && !helperDir.isEmpty())
+        hit = QStandardPaths::findExecutable(u"adb"_s, {helperDir});
+    return hit;
 }
 
 QString packagedDataDir(const QString &dataDir, const QString &localAppData, const QString &packageFamily)
@@ -334,7 +364,7 @@ QString androidRecordingsDir()
 QString androidToolsMissingReason()
 {
 #ifdef Q_OS_WIN
-    return u"Phone recording needs adb and scrcpy on this computer. Install scrcpy (it includes adb): winget install -e --id Genymobile.scrcpy"_s;
+    return u"Phone recording needs adb and scrcpy. Click Connect phone or open Setup to download the Android helper (~11 MB), or install scrcpy with winget."_s;
 #else
     return u"Phone recording needs adb and scrcpy on this computer. Install scrcpy and adb from your package manager."_s;
 #endif
@@ -423,6 +453,11 @@ QSize parseVideoSize(const QByteArray &ffprobeCsv)
 
 AndroidDeviceScanner::AndroidDeviceScanner(QObject *parent) : QObject(parent)
 {
+#ifdef Q_OS_WIN
+    m_process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     m_process.setStandardInputFile(QProcess::nullDevice());
     m_process.setStandardErrorFile(QProcess::nullDevice());
     m_timeout.setSingleShot(true);
@@ -532,6 +567,14 @@ AndroidRecorder::AndroidRecorder(const AndroidDevice &device, QObject *parent) :
     });
 
     // Not a pipe: adb writes the log straight into the file, nobody has to read it.
+#ifdef Q_OS_WIN
+    const auto hideConsole = [](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    };
+    m_logcat.setCreateProcessArgumentsModifier(hideConsole);
+    m_ffmpeg.setCreateProcessArgumentsModifier(hideConsole);
+    m_probe.setCreateProcessArgumentsModifier(hideConsole);
+#endif
     m_logcat.setStandardInputFile(QProcess::nullDevice());
     m_logcat.setStandardErrorFile(QProcess::nullDevice());
 

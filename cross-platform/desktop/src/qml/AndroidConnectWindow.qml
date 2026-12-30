@@ -157,7 +157,10 @@ Window {
     title: qsTr("Connect Android phone")
 
     onVisibleChanged: {
-        if (!visible) {
+        if (visible) {
+            if (!SetupCheck.checking)
+                SetupCheck.refresh()
+        } else {
             clearSensitive()
             App.cancelAndroidWifiAction()
         }
@@ -208,6 +211,57 @@ Window {
                 color: Theme.ink
                 font.family: Theme.bodyFamily
                 font.pixelSize: 11
+            }
+        }
+
+        Rectangle {
+            objectName: "androidHelperBox"
+            visible: SetupCheck.canDownloadAndroidTools && !SetupCheck.checking && SetupCheck.error === "" && !SetupCheck.androidReady
+            width: content.width
+            height: helperCol.implicitHeight + 16
+            radius: 8
+            color: Qt.alpha(Theme.accent, 0.08)
+            border.width: 1
+            border.color: Qt.alpha(Theme.accent, 0.32)
+            Column {
+                id: helperCol
+                x: 10
+                y: 8
+                width: parent.width - 20
+                spacing: 6
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: qsTr("Phone recording needs the Android helper (scrcpy + adb, ~%1 MB). Download it once from GitHub — checked before use.").arg(SetupCheck.androidDownloadApproxMB)
+                    color: Theme.ink
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                }
+                SheetButton {
+                    objectName: "downloadAndroidHelperSheetButton"
+                    width: 190
+                    primary: true
+                    text: SetupCheck.androidDownloadPercent >= 0
+                          ? qsTr("Cancel download (%1%)").arg(SetupCheck.androidDownloadPercent)
+                          : SetupCheck.androidDownloadError !== "" ? qsTr("Try again") : qsTr("Download Android helper")
+                    onClicked: {
+                        if (SetupCheck.androidDownloadPercent >= 0)
+                            SetupCheck.cancelAndroidDownload()
+                        else
+                            SetupCheck.downloadAndroidTools()
+                    }
+                }
+                Text {
+                    visible: SetupCheck.androidDownloadError !== ""
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: SetupCheck.androidDownloadError
+                    color: Theme.red
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 10
+                }
             }
         }
 
@@ -267,10 +321,21 @@ Window {
                 font.pixelSize: 11
             }
             Text {
+                visible: Qt.platform.os !== "windows"
                 width: parent.width
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
                 text: qsTr("If Linux reports \"no permissions\", add your user to the plugdev group or install Android udev rules, then log out and back in.")
+                color: Theme.secondary
+                font.family: Theme.bodyFamily
+                font.pixelSize: 10
+            }
+            Text {
+                visible: Qt.platform.os === "windows"
+                width: parent.width
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                text: qsTr("If the phone doesn't appear on Windows, try another USB data cable, unlock the phone, or check for your phone maker's USB driver.")
                 color: Theme.secondary
                 font.family: Theme.bodyFamily
                 font.pixelSize: 10

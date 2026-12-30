@@ -1,4 +1,5 @@
 #pragma once
+#include "androidtoolsdownload.h"
 #include "voicedownload.h"
 #include <QByteArray>
 #include <QElapsedTimer>
@@ -196,6 +197,10 @@ class SetupCheck : public QObject {
     Q_PROPERTY(bool canDownloadVoice READ canDownloadVoice NOTIFY changed)
     Q_PROPERTY(int downloadPercent READ downloadPercent NOTIFY downloadChanged)
     Q_PROPERTY(QString downloadError READ downloadError NOTIFY downloadChanged)
+    Q_PROPERTY(bool canDownloadAndroidTools READ canDownloadAndroidTools CONSTANT)
+    Q_PROPERTY(int androidDownloadPercent READ androidDownloadPercent NOTIFY androidDownloadChanged)
+    Q_PROPERTY(QString androidDownloadError READ androidDownloadError NOTIFY androidDownloadChanged)
+    Q_PROPERTY(int androidDownloadApproxMB READ androidDownloadApproxMB CONSTANT)
     // "Vulkan", "CPU", ... what the speech engine computes on; empty until checked.
     Q_PROPERTY(QString backendName READ backendName NOTIFY changed)
     Q_PROPERTY(bool microphonePresent READ microphonePresent NOTIFY microphoneChanged)
@@ -236,6 +241,12 @@ public:
     QString downloadError() const { return m_downloadError; }
     Q_INVOKABLE void downloadVoice();
     Q_INVOKABLE void cancelDownload();
+    bool canDownloadAndroidTools() const;
+    int androidDownloadPercent() const { return m_androidDownloadPercent; }
+    QString androidDownloadError() const { return m_androidDownloadError; }
+    int androidDownloadApproxMB() const;
+    Q_INVOKABLE void downloadAndroidTools();
+    Q_INVOKABLE void cancelAndroidDownload();
     QString backendName() const { return m_report ? m_report->backendName : QString(); }
     bool microphonePresent() const { return m_microphonePresent; }
     int microphoneAccess() const { return static_cast<int>(m_microphoneAccess); }
@@ -267,6 +278,8 @@ signals:
     void changed();
     void microphoneChanged();
     void downloadChanged();
+    void androidDownloadChanged();
+    void androidToolsInstalled();
 
 private:
     void updateMicrophone();
@@ -280,6 +293,9 @@ private:
     VoiceDownload *m_download = nullptr;
     int m_downloadPercent = -1;
     QString m_downloadError;
+    AndroidToolsDownload *m_androidDownload = nullptr;
+    int m_androidDownloadPercent = -1;
+    QString m_androidDownloadError;
     bool m_checking = false;
     bool m_cliFound = true;
     bool m_microphonePresent = false;
