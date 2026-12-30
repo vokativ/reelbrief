@@ -1,2 +1,14 @@
+qt.multimedia.ffmpeg: Using Qt multimedia with FFmpeg version 8.1.4 GPL version 3 or later
+Failed to connect to pipewire instance "Host is down"
+PulseAudioService: pa_context_connect() failed
 qt.qpa.services: Failed to register with host portal QDBusError("org.freedesktop.portal.Error.Failed", "Could not register app ID: Connection already associated with an application ID")
 pill-surface: window
+QSoundEffect: playback of this format is not supported on the selected audio device
+QSoundEffect: playback of this format is not supported on the selected audio device
+qt.qpa.wayland.textinput: virtual void QtWaylandClient::QWaylandTextInputv3::disableSurface(wl_surface*) Trying to disable 0x239d1520 but 0x0 is focused
+qt.qpa.wayland.textinput: virtual void QtWaylandClient::QWaylandTextInputv3::disableSurface(wl_surface*) Trying to disable 0x23cb4910 but 0x0 is focused
+qt.qpa.wayland.textinput: virtual void QtWaylandClient::QWaylandTextInputv3::disableSurface(wl_surface*) Trying to disable 0x23cb4910 but 0x0 is focused
+QSoundEffect: playback of this format is not supported on the selected audio device
+QSoundEffect: playback of this format is not supported on the selected audio device
+qt.qpa.wayland.textinput: virtual void QtWaylandClient::QWaylandTextInputv3::disableSurface(wl_surface*) Trying to disable 0x23810fe0 but 0x0 is focused
+qt.qpa.wayland.textinput: virtual void QtWaylandClient::QWaylandTextInputv3::disableSurface(wl_surface*) Trying to disable 0x23810fe0 but 0x0 is focused

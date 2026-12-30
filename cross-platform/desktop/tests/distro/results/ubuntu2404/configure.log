@@ -15,6 +15,6 @@
 -- Found XKB: /usr/lib/x86_64-linux-gnu/libxkbcommon.so (found suitable version "1.6.0", minimum required is "0.5.0") 
 -- Found WrapVulkanHeaders: /usr/include  
 -- reelbrief-desktop: Qt 6.4.2, D-Bus portal: ON, layer-shell: OFF
--- Configuring done (0.9s)
--- Generating done (0.0s)
+-- Configuring done (0.8s)
+-- Generating done (0.1s)
 -- Build files have been written to: /tmp/build

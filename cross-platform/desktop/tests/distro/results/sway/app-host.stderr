@@ -1,1 +1,9 @@
+qt.multimedia.ffmpeg: Using Qt multimedia with FFmpeg version 7.1.6-0+deb13u1 GPL version 2 or later
+qt.multimedia.ffmpeg: Available HW decoding frameworks:
+qt.multimedia.ffmpeg: Available HW encoding frameworks:
+PulseAudioService: pa_context_connect() failed
 pill-surface: layer-shell
+qt.multimedia.soundeffect: Failed to update audio output. No audio devices available.
+qt.multimedia.soundeffect: Failed to update audio output. No audio devices available.
+qt.multimedia.soundeffect: Failed to update audio output. No audio devices available.
+qt.multimedia.soundeffect: Failed to update audio output. No audio devices available.

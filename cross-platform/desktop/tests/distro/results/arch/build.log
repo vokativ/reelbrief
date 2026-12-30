@@ -1,74 +1,163 @@
-[1/74] Copying reelbrief-ui qml sources into build dir
-[2/74] Copying reelbrief-ui qml resources into build dir
-[3/74] Populating .qmlls.build.ini file at /tmp/build/.qt/.qmlls.build.ini
-[4/74] Building CXX object CMakeFiles/reelbrief-ui_resources_1.dir/.qt/rcc/qrc_qmake_ReelBrief_init.cpp.o
-[5/74] Building CXX object CMakeFiles/reelbrief-ui_resources_2.dir/.qt/rcc/qrc_reelbrief-ui_raw_qml_0_init.cpp.o
-[6/74] Building CXX object CMakeFiles/reelbrief-ui_resources_3.dir/.qt/rcc/qrc_fonts_init.cpp.o
-[7/74] Automatic MOC and UIC for target reelbrief-uiplugin_init
-[8/74] Running qmlimportscanner for reelbrief-desktop
-[9/74] Running AUTOMOC file extraction for target reelbrief-uiplugin_init
-[10/74] Running moc --collect-json for target reelbrief-uiplugin_init
-[11/74] Building CXX object CMakeFiles/reelbrief-uiplugin_init.dir/reelbrief-uiplugin_init_autogen/mocs_compilation.cpp.o
-[12/74] Automatic MOC and UIC for target reelbrief-ui
-[13/74] Running AUTOMOC file extraction for target reelbrief-ui
-[14/74] Running moc --collect-json for target reelbrief-ui
-[15/74] Automatic QML type registration for target reelbrief-ui
-[16/74] Running rcc for resource qmake_ReelBrief
-[17/74] Generating .rcc/qmlcache/reelbrief-ui_qmlcache_loader.cpp
-[18/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_Theme_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_Theme_qml.cpp.aotstats
-[19/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_LabelText_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_LabelText_qml.cpp.aotstats
-[20/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_TimerReadout_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_TimerReadout_qml.cpp.aotstats
-[21/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_Keycap_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_Keycap_qml.cpp.aotstats
-[22/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_FlagGlyph_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_FlagGlyph_qml.cpp.aotstats
-[23/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_OutputIcon_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_OutputIcon_qml.cpp.aotstats
-[24/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_ModeCard_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_ModeCard_qml.cpp.aotstats
-[25/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_MenuRow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_MenuRow_qml.cpp.aotstats
-[26/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_PillWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_PillWindow_qml.cpp.aotstats
-[27/74] Generating .rcc/qmlcache/reelbrief-ui_src_qml_PanelWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_PanelWindow_qml.cpp.aotstats
-[28/74] Running rcc for resource reelbrief-ui_raw_qml_0
-[29/74] Running rcc for resource fonts
-[30/74] Building CXX object CMakeFiles/reelbrief-uiplugin_init.dir/reelbrief_uiplugin_init.cpp.o
-[31/74] Building CXX object CMakeFiles/reelbrief-ui.dir/reelbrief-ui_autogen/mocs_compilation.cpp.o
-[32/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_qmake_ReelBrief.cpp.o
-[33/74] Building CXX object CMakeFiles/reelbrief-ui.dir/reelbrief-ui_qmltyperegistrations.cpp.o
-[34/74] Building CXX object CMakeFiles/reelbrief-ui.dir/src/controller.cpp.o
-[35/74] Building CXX object CMakeFiles/reelbrief-ui.dir/src/platform.cpp.o
-[36/74] Building CXX object CMakeFiles/reelbrief-ui.dir/src/fonts.cpp.o
-[37/74] Building CXX object CMakeFiles/reelbrief-ui.dir/src/control.cpp.o
-[38/74] Building CXX object CMakeFiles/reelbrief-ui.dir/src/screenshot.cpp.o
-[39/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_qmlcache_loader.cpp.o
-[40/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_LabelText_qml.cpp.o
-[41/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_Theme_qml.cpp.o
-[42/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_TimerReadout_qml.cpp.o
-[43/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_Keycap_qml.cpp.o
-[44/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_FlagGlyph_qml.cpp.o
-[45/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_OutputIcon_qml.cpp.o
-[46/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_ModeCard_qml.cpp.o
-[47/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_MenuRow_qml.cpp.o
-[48/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_PillWindow_qml.cpp.o
-[49/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_reelbrief-ui_raw_qml_0.cpp.o
-[50/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_fonts.cpp.o
-[51/74] Running qmlimportscanner for test_ui
-[52/74] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_PanelWindow_qml.cpp.o
-[53/74] Linking CXX static library libreelbrief-ui.a
-[54/74] Automatic MOC and UIC for target reelbrief-uiplugin
-[55/74] Building CXX object CMakeFiles/reelbrief-uiplugin.dir/reelbrief-uiplugin_autogen/mocs_compilation.cpp.o
-[56/74] Building CXX object CMakeFiles/reelbrief-uiplugin.dir/reelbrief-uiplugin_ReelBriefPlugin.cpp.o
-[57/74] Linking CXX static library ReelBrief/libreelbrief-uiplugin.a
-[58/74] Automatic MOC and UIC for target reelbrief-desktop
-[59/74] Automatic MOC and UIC for target test_ui
-[60/74] Building CXX object CMakeFiles/reelbrief-desktop.dir/reelbrief-desktop_autogen/mocs_compilation.cpp.o
-[61/74] Building CXX object CMakeFiles/reelbrief-desktop.dir/src/main.cpp.o
-[62/74] Building CXX object CMakeFiles/test_ui.dir/test_ui_autogen/mocs_compilation.cpp.o
-[63/74] Building CXX object CMakeFiles/reelbrief-desktop.dir/src/tray.cpp.o
-[64/74] Linking CXX executable reelbrief-desktop
-[65/74] Automatic MOC and UIC for target test_control
-[66/74] Automatic MOC and UIC for target test_screenshot
-[67/74] Building CXX object CMakeFiles/test_control.dir/test_control_autogen/mocs_compilation.cpp.o
-[68/74] Building CXX object CMakeFiles/test_ui.dir/tests/ui_tests.cpp.o
-[69/74] Building CXX object CMakeFiles/test_screenshot.dir/test_screenshot_autogen/mocs_compilation.cpp.o
-[70/74] Building CXX object CMakeFiles/test_control.dir/tests/control_tests.cpp.o
-[71/74] Linking CXX executable test_ui
-[72/74] Linking CXX executable test_control
-[73/74] Building CXX object CMakeFiles/test_screenshot.dir/tests/screenshot_tests.cpp.o
-[74/74] Linking CXX executable test_screenshot
+[0/2] Re-checking globbed directories...
+[1/163] Copying reelbrief-ui qml resources into build dir
+[2/163] Copying reelbrief-ui qml sources into build dir
+[3/163] Populating .qmlls.build.ini file at /tmp/build/.qt/.qmlls.build.ini
+[4/163] Building CXX object CMakeFiles/reelbrief-ui_resources_1.dir/.qt/rcc/qrc_qmake_ReelBrief_init.cpp.o
+[5/163] Building CXX object CMakeFiles/reelbrief-ui_resources_2.dir/.qt/rcc/qrc_reelbrief-ui_raw_qml_0_init.cpp.o
+[6/163] Building CXX object CMakeFiles/reelbrief-ui_resources_3.dir/.qt/rcc/qrc_fonts_init.cpp.o
+[7/163] Building CXX object CMakeFiles/reelbrief-ui_resources_4.dir/.qt/rcc/qrc_sounds_init.cpp.o
+[8/163] Building CXX object CMakeFiles/reelbrief-ui_resources_5.dir/.qt/rcc/qrc_icons_init.cpp.o
+[9/163] Automatic MOC and UIC for target reelbrief-uiplugin_init
+[10/163] Running qmlimportscanner for reelbrief-desktop
+[11/163] Running AUTOMOC file extraction for target reelbrief-uiplugin_init
+[12/163] Running moc --collect-json for target reelbrief-uiplugin_init
+[13/163] Automatic MOC and UIC for target reelbrief-ui
+[14/163] Running AUTOMOC file extraction for target reelbrief-ui
+[15/163] Running moc --collect-json for target reelbrief-ui
+[16/163] Automatic QML type registration for target reelbrief-ui
+[17/163] Running rcc for resource qmake_ReelBrief
+[18/163] Automatic MOC and UIC for target fake_portal
+[19/163] Generating .rcc/qmlcache/reelbrief-ui_qmlcache_loader.cpp
+[20/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_LabelText_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_LabelText_qml.cpp.aotstats
+[21/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_Theme_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_Theme_qml.cpp.aotstats
+[22/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_TimerReadout_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_TimerReadout_qml.cpp.aotstats
+[23/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_Keycap_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_Keycap_qml.cpp.aotstats
+[24/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_OutputIcon_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_OutputIcon_qml.cpp.aotstats
+[25/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_FlagGlyph_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_FlagGlyph_qml.cpp.aotstats
+[26/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_SoundSwitch_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_SoundSwitch_qml.cpp.aotstats
+[27/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_ModeCard_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_ModeCard_qml.cpp.aotstats
+[28/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_MenuRow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_MenuRow_qml.cpp.aotstats
+[29/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_PillWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_PillWindow_qml.cpp.aotstats
+[30/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_AboutWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_AboutWindow_qml.cpp.aotstats
+[31/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_PanelWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_PanelWindow_qml.cpp.aotstats
+[32/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_SourcePicker_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_SourcePicker_qml.cpp.aotstats
+[33/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_ProjectPicker_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_ProjectPicker_qml.cpp.aotstats
+[34/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_SettingsRow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_SettingsRow_qml.cpp.aotstats
+[35/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_SettingsWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_SettingsWindow_qml.cpp.aotstats
+[36/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_SetupWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_SetupWindow_qml.cpp.aotstats
+[37/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_RecordingPromptWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_RecordingPromptWindow_qml.cpp.aotstats
+[38/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_ReviewWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_ReviewWindow_qml.cpp.aotstats
+[39/163] Generating .rcc/qmlcache/reelbrief-ui_src_qml_AndroidConnectWindow_qml.cpp, .rcc/qmlcache/reelbrief-ui_src_qml_AndroidConnectWindow_qml.cpp.aotstats
+[40/163] Running rcc for resource reelbrief-ui_raw_qml_0
+[41/163] Running rcc for resource sounds
+[42/163] Running rcc for resource icons
+[43/163] Building CXX object CMakeFiles/reelbrief-uiplugin_init.dir/reelbrief-uiplugin_init_autogen/mocs_compilation.cpp.o
+[44/163] Running rcc for resource fonts
+[45/163] Building CXX object CMakeFiles/reelbrief-uiplugin_init.dir/reelbrief_uiplugin_init.cpp.o
+[46/163] Building CXX object CMakeFiles/reelbrief-ui.dir/reelbrief-ui_autogen/mocs_compilation.cpp.o
+[47/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_qmake_ReelBrief.cpp.o
+[48/163] Building CXX object CMakeFiles/reelbrief-ui.dir/reelbrief-ui_qmltyperegistrations.cpp.o
+[49/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/briefrunner.cpp.o
+[50/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/subtitlerunner.cpp.o
+[51/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/controller.cpp.o
+[52/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/control.cpp.o
+[53/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/platform.cpp.o
+[54/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/fonts.cpp.o
+[55/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/recorder.cpp.o
+[56/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/screenshot.cpp.o
+[57/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/tools.cpp.o
+[58/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/micrecorder.cpp.o
+[59/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/androidrecorder.cpp.o
+[60/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/androidwifi.cpp.o
+[61/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/portalshortcuts.cpp.o
+[62/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/hotkeys.cpp.o
+[63/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/screencastportal.cpp.o
+[64/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/waylandwindowrecorder.cpp.o
+[65/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/inputlog.cpp.o
+[66/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/prefs.cpp.o
+[67/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/sounds.cpp.o
+[68/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/voicedownload.cpp.o
+[69/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/setupcheck.cpp.o
+[70/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/appwindows.cpp.o
+[71/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_qmlcache_loader.cpp.o
+[72/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/reviewmodel.cpp.o
+[73/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_Theme_qml.cpp.o
+[74/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_LabelText_qml.cpp.o
+[75/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_TimerReadout_qml.cpp.o
+[76/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_Keycap_qml.cpp.o
+[77/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_FlagGlyph_qml.cpp.o
+[78/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_OutputIcon_qml.cpp.o
+[79/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_ModeCard_qml.cpp.o
+[80/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_SoundSwitch_qml.cpp.o
+[81/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_MenuRow_qml.cpp.o
+[82/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_PillWindow_qml.cpp.o
+[83/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_AboutWindow_qml.cpp.o
+[84/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_PanelWindow_qml.cpp.o
+[85/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_SourcePicker_qml.cpp.o
+[86/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_ProjectPicker_qml.cpp.o
+[87/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_SettingsRow_qml.cpp.o
+[88/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_SetupWindow_qml.cpp.o
+[89/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_SettingsWindow_qml.cpp.o
+[90/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_RecordingPromptWindow_qml.cpp.o
+[91/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_ReviewWindow_qml.cpp.o
+[92/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_reelbrief-ui_raw_qml_0.cpp.o
+[93/163] Building CXX object CMakeFiles/reelbrief-ui.dir/src/gsrrecorder.cpp.o
+[94/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_fonts.cpp.o
+[95/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_sounds.cpp.o
+[96/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.qt/rcc/qrc_icons.cpp.o
+[97/163] Building CXX object CMakeFiles/fake_portal.dir/fake_portal_autogen/mocs_compilation.cpp.o
+[98/163] Building CXX object CMakeFiles/reelbrief-ui.dir/.rcc/qmlcache/reelbrief-ui_src_qml_AndroidConnectWindow_qml.cpp.o
+[99/163] Linking CXX static library libreelbrief-ui.a
+[100/163] Automatic MOC and UIC for target reelbrief-uiplugin
+[101/163] Building CXX object CMakeFiles/reelbrief-uiplugin.dir/reelbrief-uiplugin_autogen/mocs_compilation.cpp.o
+[102/163] Building CXX object CMakeFiles/reelbrief-uiplugin.dir/reelbrief-uiplugin_ReelBriefPlugin.cpp.o
+[103/163] Linking CXX static library ReelBrief/libreelbrief-uiplugin.a
+[104/163] Automatic MOC and UIC for target reelbrief-desktop
+[105/163] Building CXX object CMakeFiles/fake_portal.dir/tests/fake_portal_main.cpp.o
+[106/163] Building CXX object CMakeFiles/reelbrief-desktop.dir/reelbrief-desktop_autogen/mocs_compilation.cpp.o
+[107/163] Building CXX object CMakeFiles/reelbrief-desktop.dir/src/main.cpp.o
+[108/163] Linking CXX executable fake_portal
+[109/163] Running qmlimportscanner for test_ui
+[110/163] Running qmlimportscanner for test_recorder
+[111/163] Running qmlimportscanner for test_brief
+[112/163] Running qmlimportscanner for test_android
+[113/163] Running qmlimportscanner for test_review
+[114/163] Running qmlimportscanner for test_inputlog
+[115/163] Running qmlimportscanner for test_hotkeys
+[116/163] Running qmlimportscanner for test_portal_dbus
+[117/163] Building CXX object CMakeFiles/reelbrief-desktop.dir/src/tray.cpp.o
+[118/163] Automatic MOC and UIC for target setup_launch_router_tests
+[119/163] Linking CXX executable reelbrief-desktop
+[120/163] Automatic MOC and UIC for target test_control
+[121/163] Automatic MOC and UIC for target test_ui
+[122/163] Automatic MOC and UIC for target test_screenshot
+[123/163] Automatic MOC and UIC for target test_brief
+[124/163] Automatic MOC and UIC for target test_recorder
+[125/163] Automatic MOC and UIC for target test_android
+[126/163] Automatic MOC and UIC for target test_review
+[127/163] Automatic MOC and UIC for target test_inputlog
+[128/163] Automatic MOC and UIC for target test_hotkeys
+[129/163] Building CXX object CMakeFiles/test_ui.dir/test_ui_autogen/mocs_compilation.cpp.o
+[130/163] Automatic MOC and UIC for target test_portal_dbus
+[131/163] Building CXX object CMakeFiles/test_control.dir/test_control_autogen/mocs_compilation.cpp.o
+[132/163] Building CXX object CMakeFiles/test_control.dir/tests/control_tests.cpp.o
+[133/163] Building CXX object CMakeFiles/test_screenshot.dir/test_screenshot_autogen/mocs_compilation.cpp.o
+[134/163] Building CXX object CMakeFiles/test_ui.dir/tests/ui_tests.cpp.o
+[135/163] Building CXX object CMakeFiles/test_recorder.dir/test_recorder_autogen/mocs_compilation.cpp.o
+[136/163] Building CXX object CMakeFiles/test_screenshot.dir/tests/screenshot_tests.cpp.o
+[137/163] Building CXX object CMakeFiles/test_brief.dir/test_brief_autogen/mocs_compilation.cpp.o
+[138/163] Building CXX object CMakeFiles/test_recorder.dir/tests/recorder_tests.cpp.o
+[139/163] Building CXX object CMakeFiles/test_android.dir/test_android_autogen/mocs_compilation.cpp.o
+[140/163] Building CXX object CMakeFiles/test_brief.dir/tests/brief_tests.cpp.o
+[141/163] Building CXX object CMakeFiles/test_review.dir/test_review_autogen/mocs_compilation.cpp.o
+[142/163] Building CXX object CMakeFiles/test_android.dir/tests/android_tests.cpp.o
+[143/163] Building CXX object CMakeFiles/test_inputlog.dir/test_inputlog_autogen/mocs_compilation.cpp.o
+[144/163] Building CXX object CMakeFiles/test_inputlog.dir/tests/inputlog_tests.cpp.o
+[145/163] Building CXX object CMakeFiles/setup_launch_router_tests.dir/setup_launch_router_tests_autogen/mocs_compilation.cpp.o
+[146/163] Building CXX object CMakeFiles/test_review.dir/tests/review_tests.cpp.o
+[147/163] Building CXX object CMakeFiles/test_hotkeys.dir/test_hotkeys_autogen/mocs_compilation.cpp.o
+[148/163] Building CXX object CMakeFiles/setup_launch_router_tests.dir/tests/setup_launch_router_tests.cpp.o
+[149/163] Building CXX object CMakeFiles/test_portal_dbus.dir/test_portal_dbus_autogen/mocs_compilation.cpp.o
+[150/163] Building CXX object CMakeFiles/test_hotkeys.dir/tests/hotkeys_tests.cpp.o
+[151/163] Linking CXX executable test_ui
+[152/163] Linking CXX executable test_control
+[153/163] Linking CXX executable test_screenshot
+[154/163] Linking CXX executable test_recorder
+[155/163] Building CXX object CMakeFiles/test_portal_dbus.dir/tests/portal_dbus_tests.cpp.o
+[156/163] Linking CXX executable test_brief
+[157/163] Linking CXX executable test_android
+[158/163] Linking CXX executable test_review
+[159/163] Linking CXX executable setup_launch_router_tests
+[160/163] Linking CXX executable test_inputlog
+[161/163] Linking CXX executable test_hotkeys
+[162/163] Linking CXX executable test_portal_dbus
