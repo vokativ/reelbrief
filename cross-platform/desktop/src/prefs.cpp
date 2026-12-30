@@ -93,6 +93,24 @@ void Prefs::setSoundsEnabled(bool on) { setFlag("soundsEnabled", on, &Prefs::sou
 bool Prefs::askBeforeRecording() const { return flag("askBeforeRecording", false); }
 void Prefs::setAskBeforeRecording(bool on) { setFlag("askBeforeRecording", on, &Prefs::askBeforeRecordingChanged); }
 
+bool Prefs::hidePillWhileRecording() const { return flag("hidePillWhileRecording", false); }
+void Prefs::setHidePillWhileRecording(bool on) { setFlag("hidePillWhileRecording", on, &Prefs::hidePillWhileRecordingChanged); }
+
+QString Prefs::shortcutsMode() const { return text("shortcutsMode"); }
+void Prefs::setShortcutsMode(const QString &mode) { setText("shortcutsMode", mode, &Prefs::shortcutsModeChanged); }
+
+QString Prefs::verifiedShortcutsSig() const { return text("verifiedShortcutsSig"); }
+void Prefs::setVerifiedShortcutsSig(const QString &sig) { setText("verifiedShortcutsSig", sig, &Prefs::verifiedShortcutsSigChanged); }
+
+QString Prefs::verifiedShortcutSource() const { return text("verifiedShortcutSource"); }
+void Prefs::setVerifiedShortcutSource(const QString &source) { setText("verifiedShortcutSource", source, &Prefs::shortcutsVerifiedChanged); }
+
+bool Prefs::recordShortcutVerified() const { return flag("recordShortcutVerified", false); }
+void Prefs::setRecordShortcutVerified(bool on) { setFlag("recordShortcutVerified", on, &Prefs::shortcutsVerifiedChanged); }
+
+bool Prefs::flagShortcutVerified() const { return flag("flagShortcutVerified", false); }
+void Prefs::setFlagShortcutVerified(bool on) { setFlag("flagShortcutVerified", on, &Prefs::shortcutsVerifiedChanged); }
+
 bool Prefs::logClicks() const { return flag("logClicks", false); }
 void Prefs::setLogClicks(bool on) { setFlag("logClicks", on, &Prefs::logClicksChanged); }
 

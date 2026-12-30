@@ -1,8 +1,8 @@
 # Windows & Linux Parity Checklist
 
 Goal: Windows and Linux do everything the macOS app does. This is the list of what's still different.
-This checklist describes source features, which the Arch 1.1.0 package also has. See the [recording backlog](RECORDING_BACKLOG.md) for release checks, research
-and GitHub issues as of 2026-12-29. Earlier design work is in [Linux and Windows feasibility](LINUX_WINDOWS_FEASIBILITY.md).
+This checklist describes source features through **v1.2.0**. See the [recording backlog](RECORDING_BACKLOG.md) for release checks, research
+and GitHub issues, and [Linux automated testing](LINUX_TESTING.md) for the 5-layer Linux test harness. Earlier design work is in [Linux and Windows feasibility](LINUX_WINDOWS_FEASIBILITY.md).
 
 **Where things stand:** the *brief engine* (notes, flags, before/after shots, FEEDBACK.md, "Check your notes" edits)
 is ported to Rust (`cross-platform/crates/reelbrief-core`). The Qt Quick app (`cross-platform/desktop`) is the front
@@ -34,11 +34,11 @@ that are already allowed fold to one line; explanations show only while somethin
 | 1.1 | Menu-bar app with popover (mode picker, Record button, latest brief, Copy AI Prompt) | Tray icon + panel in the same look: mode cards, screen or phone picker, project folder picker with recent folders, Record button, latest brief card, Copy AI Prompt | 🟢 |
 | 1.2 | Welcome & Setup window (permissions, speech status, optional click names, save folder) | Same window, opens on first run and from the tray: speech and video tools (read from `reelbrief-cli doctor --json`), microphone (Windows: link to its privacy page), save folders, shortcuts, optional phone tools, optional click names (Windows) | 🟢 |
 | 1.3 | Recording pill (HUD) with timer, **Flag** button + count, Stop | Same pill | 🟢 |
-| 1.4 | Global hotkeys: ⌘⇧9 start/stop, ⌘⇧8 flag (only while recording) | Windows: **Ctrl+Shift+9** start/stop, **Ctrl+Shift+8** flag (registered only while recording; if another app owns a key, Setup and the panel say so). Linux: the app cannot grab keys, so Setup tells people to bind `reelbrief-desktop --toggle` and `--flag` in their desktop's keyboard settings | 🟢 Windows · 🟡 Linux |
+| 1.4 | Global hotkeys: ⌘⇧9 start/stop, ⌘⇧8 flag (only while recording) | Windows: **Ctrl+Shift+9** / **Ctrl+Shift+8** via `RegisterHotKey`. Linux: XDG Desktop Portal `GlobalShortcuts` (`com.reelbrief.app`), dynamic trigger labels, safe **Test shortcuts** rehearsal, plus copyable Hyprland/CLI bind hints when the portal is absent or leaves triggers empty | 🟢 |
 | 1.5 | "Check Your Notes" review window (edit, remove, Bug/Idea/Question/Works well, Save & Copy) | Same window, saved through `reelbrief-cli review`. Opens after each brief (setting "Check notes after each recording", on by default) and again from the panel or tray. "Sort notes into types" with suggestions from fixed rules (macOS asks Apple's on-device model) | 🟢 |
 | 1.6 | Notifications ("Brief Ready") | Tray notification worded like the Mac's; clicking it opens the notes | 🟢 |
 | 1.7 | Three modes: Feedback / Feedback + Keep Video / **Video Only** | All three. Video Only moves the recording to the videos folder as `ReelBrief_<time>.mp4` | 🟢 |
-| 1.8 | **Subtitles with every kept video** (`.srt`, same name, next to the video; on by default, Settings → "Save subtitles with videos"). Video Only listens while recording so the file is ready at Stop | Feedback + Keep Video writes the `.srt` (setting "Save subtitles with videos", on by default). Video Only writes none yet | 🟡 |
+| 1.8 | **Subtitles with every kept video** (`.srt`, same name, next to the video; on by default, Settings → "Save subtitles with videos"). Video Only listens while recording so the file is ready at Stop | Brief + Video writes the `.srt` and reports any write failure via `subtitleError`. Video Only runs `reelbrief-cli subtitles` in the background after saving, with pause/resume around new recordings, strict `Microphone` track selection, and atomic non-replacing `.srt` writes | 🟢 |
 | 1.9 | Settings open in a side panel beside the menu-bar window; Mac close button = small round × at top **left** | Settings is its own window with the platform's close button (× at top **right**). Settings: ask which mode, sounds, check notes, sort into types, subtitles, language, sensitivity, folders, Advanced clicks (Windows) | 🟡 |
 | 1.10 | "Ask which mode to use" question before recording (Settings, off by default) | Same window; its answer starts the recording; "Don't ask again" turns the setting off | 🟢 |
 | 1.11 | Sound cues (start, stop, flag, Brief Ready, problem; Settings → "Play sounds") | Same sounds and switch | 🟢 |
@@ -49,11 +49,11 @@ that are already allowed fold to one line; explanations show only while somethin
 |---|---|---|---|
 | 2.1 | Built-in screen + mic + system audio recording (ScreenCaptureKit) | **Windows:** native recorder: Desktop Duplication + Media Foundation H.264, microphone and computer sound through WASAPI, then one ffmpeg run into an `.mp4`. Needs nothing installed (ffmpeg is in the package). **Linux:** gpu-screen-recorder + ffmpeg | 🟢 |
 | 2.1a | **Sound:** Microphone and Computer sound switches (both on), recorded as separate tracks; only the Microphone track is transcribed; kept videos keep both | Same on both: separate tracks titled `Microphone` / `Computer sound`, microphone first. A computer without a microphone gets a plain sentence, not a silent recording | 🟢 |
-| 2.2 | Recording pill hidden from the video | Windows excludes the pill. The Hyprland portal test showed a black patch, and direct KMS capture showed the pill. See [Linux capture tests](RECORDING_BACKLOG.md#linux-capture-scope-and-the-recording-pill). | 🟡 |
+| 2.2 | Recording pill hidden from the video | Windows excludes the pill. Linux shows honest per-desktop capture status in Settings ("Covered by a black box" on Hyprland portal, "Appears in the video" on GNOME/X11/KMS) and offers safe **Hide pill while recording** gated on a verified Stop shortcut or confirmed tray icon (auto-restoring mid-recording if lost). | 🟡 |
 | 2.3 | Click rings drawn into the video | Not done in the video. With click logging on, the brief's before/after pictures show a ring where you clicked (the engine draws it); the mouse pointer itself is in the Windows video | 🔴 |
 | 2.4 | "Only this app" capture | Windows: Settings and the panel list the apps with windows; the video shows only that app's visible windows and the rest is black (macOS captures just the app). Linux: not done (portal "window" source) | 🟡 Windows · 🔴 Linux |
 | 2.5 | Exact start time from the first written frame (keeps clicks and phone logs in sync) | Same on both: the first frame's wall-clock time goes to the engine as `--start-epoch` | 🟢 |
-| 2.6 | Phone & Simulator modes (Android via scrcpy, iOS Simulator) | **Android on Windows and Linux:** pick the phone in the panel; scrcpy records its screen, `adb logcat -v epoch,usec` is captured live while recording, and this computer's microphone is recorded to a WAV; the engine gets `--audio`, `--logs` and `--source-label`. adb and scrcpy are the user's own installs (Setup says how). iOS Simulator is macOS-only by nature | 🟢 Android · ➖ iOS |
+| 2.6 | Phone & Simulator modes (Android via scrcpy, iOS Simulator) | **Android on Windows and Linux:** USB and Wi-Fi (guided mDNS discovery, stdin-only pairing, connect/disconnect, mDNS serials with spaces, transport labels, missing-phone guard with no silent desktop fallback, kept-file failure notices). Verified live on Linux with wireless Pixel 7 (Android 17). iOS Simulator is macOS-only by nature | 🟢 Android · ➖ iOS |
 | 2.7 | Choice of screen when there are several | Windows: every monitor is in the panel's picker; a monitor that is gone gives a plain sentence at Record. A portrait (turned) monitor is stood upright; the turn direction is not yet checked on real hardware. Linux: the share picker of the desktop portal | 🟢 Windows · 🟡 Linux |
 
 ## 3. Events (flags, clicks, app switches)
@@ -74,7 +74,7 @@ that are already allowed fold to one line; explanations show only while somethin
 
 | # | Item | Difference | Status |
 |---|---|---|---|
-| 4.1 | Notes, voice flags, steps, shot planning, FEEDBACK.md, AI prompt, `.gitignore`, `latest` link | Same logic | 🟢 |
+| 4.1 | Notes, voice flags, steps, shot planning, FEEDBACK.md, AI prompt, `.gitignore`, `latest` link | Same logic, including v1.2.0 distinct flag splitting (`0.5s` window anchored to first tap), two-pass flags-first shot planning, silent/static Android tail flag preservation, and tighter Android/Pixel daemon log filtering | 🟢 |
 | 4.2 | Speech-to-text | macOS 26+: Apple built-in (no install). Win/Linux: `whisper-cli` + model (Windows: in the package, CPU; Vulkan only with a Vulkan whisper build, see `cross-platform/README.md`) → see [NATIVE_TOOLS_RESEARCH.md](NATIVE_TOOLS_RESEARCH.md) | 🟡 |
 | 4.3 | `--engine auto/apple/whisper`, language picker | Whisper only. The app's Settings has the language picker (`--language`); with the bundled English-only model it shows English only | 🟡 |
 | 4.4 | Reading video (audio, thumbnails, frames, mux) | macOS: AVFoundation (built in). Win/Linux: external `ffmpeg`/`ffprobe` | 🟡 |
@@ -103,8 +103,8 @@ that are already allowed fold to one line; explanations show only while somethin
 
 ## What is left
 
-1. Linux needs [shortcut setup](RECORDING_BACKLOG.md#linux-shortcuts) and [research on window selection and pill visibility](RECORDING_BACKLOG.md#linux-capture-scope-and-the-recording-pill).
-2. Windows and Linux need [Video subtitles](RECORDING_BACKLOG.md#subtitles-for-kept-videos) and click rings in video (2.3). [Android wireless and physical iPhone work](RECORDING_BACKLOG.md#phones-and-synchronized-logs) spans all three hosts.
+1. **Linux desktop:** clean overlays for Hyprland/Plasma and single-window Wayland capture (#15), plus physical keyboard verification of portal shortcuts on Plasma/GNOME/X11.
+2. **All hosts:** click rings in video (2.3), Windows/Linux packaging automation (`.deb`/`.rpm`/AppImage Qt tray build), and live physical iPhone capture on macOS.
 3. **Polish** (4.5–4.10): small differences in frame picking, labels and error handling between the Rust and Swift engines.
 4. **Not planned:** click logging on Linux (3.2–3.5), iOS Simulator off macOS.
 

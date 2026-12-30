@@ -42,6 +42,8 @@ Window {
         if (visible) {
             SetupCheck.refresh()
             doneButton.forceActiveFocus()
+        } else if (App.rehearsalState !== "idle") {
+            App.endShortcutTest()
         }
     }
 
@@ -458,7 +460,9 @@ Window {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Start and stop recording")
+                        text: App.recordShortcutStatus !== ""
+                              ? qsTr("Start and stop recording (%1)").arg(App.recordShortcutStatus)
+                              : qsTr("Start and stop recording")
                         textFormat: Text.PlainText
                         color: Theme.ink
                         font.family: Theme.bodyFamily
@@ -488,7 +492,9 @@ Window {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Flag a problem (while recording)")
+                        text: App.flagShortcutStatus !== ""
+                              ? qsTr("Flag a problem (while recording) (%1)").arg(App.flagShortcutStatus)
+                              : qsTr("Flag a problem (while recording)")
                         textFormat: Text.PlainText
                         color: Theme.ink
                         font.family: Theme.bodyFamily
@@ -508,24 +514,146 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.Medium
                 }
-                // Linux: the desktop decides which keys an app may hear, so the user binds two commands.
+                // Linux: guided desktop shortcut setup + safe rehearsal + fallback commands.
                 Column {
                     objectName: "linuxShortcuts"
                     visible: !win.onWindows
                     width: parent.width
-                    spacing: 6
+                    spacing: 8
                     Text {
                         width: parent.width
                         wrapMode: Text.WordWrap
-                        text: qsTr("Your desktop decides which keys an app may listen to. In your desktop's keyboard settings, add two shortcuts that run these commands:")
+                        text: qsTr("Your desktop controls shortcuts that work while another app is open. You can choose different keys or keep using the buttons.")
                         textFormat: Text.PlainText
                         color: Theme.ink
                         font.family: Theme.bodyFamily
                         font.pixelSize: 11
                     }
+                    Row {
+                        spacing: 8
+                        SettingsRow.ActionButton {
+                            objectName: "setupShortcutsButton"
+                            primary: true
+                            visible: App.portalShortcutsAvailable
+                            text: App.portalShortcutsState === "ready" && App.portalShortcutsVersion >= 2
+                                  ? qsTr("Change shortcuts") : qsTr("Set up shortcuts")
+                            onClicked: {
+                                if (App.portalShortcutsState === "ready" && App.portalShortcutsVersion >= 2)
+                                    App.configurePortalShortcuts()
+                                else
+                                    App.setupPortalShortcuts()
+                            }
+                        }
+                        SettingsRow.ActionButton {
+                            objectName: "testShortcutsButton"
+                            enabled: !App.locked
+                            text: App.rehearsalState === "idle" ? qsTr("Test shortcuts") : qsTr("End test")
+                            onClicked: {
+                                if (App.rehearsalState === "idle")
+                                    App.startShortcutTest()
+                                else
+                                    App.endShortcutTest()
+                            }
+                        }
+                        SettingsRow.ActionButton {
+                            objectName: "skipShortcutsButton"
+                            visible: App.portalShortcutsAvailable && App.portalShortcutsState !== "declined" && App.portalShortcutsState !== "manual"
+                            text: qsTr("Skip")
+                            onClicked: App.declinePortalShortcuts()
+                        }
+                    }
+                    Rectangle {
+                        objectName: "shortcutTestCard"
+                        visible: App.rehearsalState !== "idle"
+                        width: parent.width
+                        height: rehearsalCol.implicitHeight + 16
+                        radius: 8
+                        color: Theme.faint
+                        border.width: 1
+                        border.color: App.rehearsalDuplicateWarning !== "" ? Theme.orange : Theme.hairline
+                        Column {
+                            id: rehearsalCol
+                            x: 10
+                            y: 8
+                            width: parent.width - 20
+                            spacing: 6
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                text: App.rehearsalState === "timedOut"
+                                      ? qsTr("Test ended \u2014 press Done before starting a recording.")
+                                      : qsTr("Switch to another app and press Record, Flag, then Stop. Nothing is recorded.")
+                                color: Theme.ink
+                                font.family: Theme.bodyFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                            Row {
+                                spacing: 14
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: (App.rehearsalRecordSeen ? "\u2713 " : "\u25CB ") + qsTr("Record")
+                                    color: App.rehearsalRecordSeen ? Theme.green : Theme.secondary
+                                    font.family: Theme.bodyFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: (App.rehearsalFlagSeen ? "\u2713 " : "\u25CB ") + qsTr("Flag")
+                                    color: App.rehearsalFlagSeen ? Theme.green : Theme.secondary
+                                    font.family: Theme.bodyFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: (App.rehearsalStopSeen ? "\u2713 " : "\u25CB ") + qsTr("Stop")
+                                    color: App.rehearsalStopSeen ? Theme.green : Theme.secondary
+                                    font.family: Theme.bodyFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            Text {
+                                visible: App.rehearsalMessage !== ""
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                text: App.rehearsalMessage
+                                color: Theme.secondary
+                                font.family: Theme.bodyFamily
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                visible: App.rehearsalDuplicateWarning !== ""
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                text: App.rehearsalDuplicateWarning
+                                color: Theme.orange
+                                font.family: Theme.bodyFamily
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                            }
+                            Row {
+                                spacing: 8
+                                SettingsRow.ActionButton {
+                                    primary: App.rehearsalState === "passed"
+                                    text: qsTr("Done")
+                                    onClicked: App.endShortcutTest()
+                                }
+                                SettingsRow.ActionButton {
+                                    text: qsTr("Try again")
+                                    onClicked: App.startShortcutTest()
+                                }
+                            }
+                        }
+                    }
                     SettingsRow.HintBox {
                         width: parent.width
-                        text: "reelbrief-desktop --toggle\nreelbrief-desktop --flag"
+                        text: App.shortcutsBindingHint
                     }
                     Text {
                         width: parent.width
@@ -650,8 +778,8 @@ Window {
                     primary: true
                     text: win.allReady ? qsTr("Done \u2014 Ready to Record") : qsTr("I'll Finish Later")
                     onClicked: {
-                        Prefs.hasCompletedOnboarding = true
                         win.close()
+                        App.completeSetup()
                     }
                 }
             }

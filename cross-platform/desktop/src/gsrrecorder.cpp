@@ -51,7 +51,7 @@ GsrRecorder::GsrRecorder(QObject *parent) : Recorder(parent)
         if (error == QProcess::FailedToStart && (m_state == State::Starting || m_state == State::Stopping))
             fail(recorder::kNeedsGsr);
     });
-    connect(&m_gsr, &QProcess::finished, this, [this] { onGsrFinished(); });
+    connect(&m_gsr, &QProcess::finished, this, &GsrRecorder::onGsrFinished);
 
     m_ffmpeg.setStandardOutputFile(QProcess::nullDevice());
     connect(&m_ffmpeg, &QProcess::readyReadStandardError, this, [this] { appendCapped(m_ffmpegErr, m_ffmpeg.readAllStandardError()); });
@@ -179,10 +179,13 @@ void GsrRecorder::launch()
     capture.options = m_options;
     capture.output = m_mkv;
     switch (m_mode) {
-    case recorder::CaptureMode::Portal:
+    case recorder::CaptureMode::Portal: {
         QDir().mkpath(dataDir());
-        capture.tokenFile = dataDir() + u"/gsr_restore_token"_s;
+        // Separate token file for Whole screen; discard the legacy shared token once since it may hold a window.
+        QFile::remove(dataDir() + u"/gsr_restore_token"_s);
+        capture.tokenFile = dataDir() + u"/gsr_screen_restore_token"_s;
         break;
+    }
     case recorder::CaptureMode::Monitor:
         capture.monitor = resolveMonitor(gsr);
         if (capture.monitor.isEmpty()) {
@@ -261,12 +264,18 @@ void GsrRecorder::stop()
     }
 }
 
-void GsrRecorder::onGsrFinished()
+void GsrRecorder::onGsrFinished(int code, QProcess::ExitStatus status)
 {
     m_poll.stop();
     m_escalate.stop();
     switch (m_state) {
     case State::Starting:
+        // gpu-screen-recorder exits 60 when the user cancels the Wayland portal picker.
+        if (m_mode == recorder::CaptureMode::Portal && status == QProcess::NormalExit && code == 60 && !keepsCapture()) {
+            removeTemporaries();
+            finish({});
+            return;
+        }
         if (m_mode == recorder::CaptureMode::Monitor && m_attempts < kMaxAttempts && !keepsCapture()) {
             m_state = State::Launching;
             QTimer::singleShot(1000, this, [this] {

@@ -45,8 +45,8 @@ Window {
         objectName: "capsule"
         x: win.pad
         y: win.pad
-        implicitWidth: Math.ceil(18 + content.implicitWidth + 10)
-        implicitHeight: Math.max(52, content.implicitHeight + 20)
+        implicitWidth: Math.ceil(18 + (App.processing ? processingContent.implicitWidth + 8 : content.implicitWidth) + 10)
+        implicitHeight: Math.max(52, (App.processing ? processingContent.implicitHeight : content.implicitHeight) + 20)
         width: implicitWidth
         height: implicitHeight
         radius: 24
@@ -56,7 +56,11 @@ Window {
         }
 
         Accessible.role: Accessible.StaticText
-        Accessible.name: qsTr("Recording %1, %2 flags").arg(App.elapsed).arg(App.flags)
+        Accessible.name: App.processing
+            ? (App.processingTotalSteps > 1
+                ? qsTr("Step %1 of %2: %3. %4").arg(App.processingStep).arg(App.processingTotalSteps).arg(App.processingTitle).arg(App.processingDetail)
+                : qsTr("%1. %2").arg(App.processingTitle).arg(App.processingDetail))
+            : qsTr("Recording %1, %2 flags").arg(App.elapsed).arg(App.flags)
 
         Rectangle {
             anchors { fill: parent; margins: 1 }
@@ -67,9 +71,106 @@ Window {
             }
         }
 
+        // 4-step segmented processing state after Stop (matches macOS ProcessingProgress HUD).
+        Row {
+            id: processingContent
+            objectName: "processingContent"
+            visible: App.processing
+            x: 18
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
+
+            Item {
+                id: progressDotBox
+                width: 14
+                height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                property bool pulse: true
+                Timer {
+                    interval: 700
+                    repeat: true
+                    running: win.visible && App.processing && !Desktop.reducedMotion
+                    onTriggered: progressDotBox.pulse = !progressDotBox.pulse
+                    onRunningChanged: if (!running) progressDotBox.pulse = true
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 12; height: 12; radius: 6
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Qt.alpha(Theme.flag, progressDotBox.pulse ? 0.95 : 0.45)
+                    Behavior on border.color { enabled: !Desktop.reducedMotion; ColorAnimation { duration: 600 } }
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 5; height: 5; radius: 2.5
+                    color: Theme.flag
+                }
+            }
+
+            Column {
+                spacing: 3
+                Row {
+                    spacing: 10
+                    LabelText {
+                        id: processingStepLabel
+                        objectName: "processingStepLabel"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: App.processingTotalSteps > 1
+                            ? qsTr("Step %1 of %2").arg(App.processingStep).arg(App.processingTotalSteps)
+                            : qsTr("Working")
+                        color: Theme.textOnGraphiteDim
+                        font.pixelSize: 9
+                        font.weight: Font.Bold
+                    }
+                    Row {
+                        visible: App.processingTotalSteps > 1
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 4
+                        Repeater {
+                            model: App.processingTotalSteps
+                            Rectangle {
+                                required property int index
+                                readonly property int stepNum: index + 1
+                                width: 18
+                                height: 4
+                                radius: 2
+                                color: stepNum <= App.processingStep ? Theme.flag : Qt.rgba(1, 1, 1, 0.18)
+                                opacity: stepNum === App.processingStep && !Desktop.reducedMotion
+                                    ? (progressDotBox.pulse ? 1.0 : 0.6) : 1.0
+                            }
+                        }
+                    }
+                }
+                Text {
+                    id: processingTitleText
+                    objectName: "processingTitle"
+                    width: Math.max(210, implicitWidth)
+                    text: App.processingTitle
+                    textFormat: Text.PlainText
+                    color: Theme.textOnGraphite
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    id: processingDetailText
+                    objectName: "processingDetail"
+                    visible: App.processingDetail !== ""
+                    width: Math.max(210, implicitWidth)
+                    text: App.processingDetail
+                    textFormat: Text.PlainText
+                    color: Theme.textOnGraphiteDim
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                }
+            }
+        }
+
         Row {
             id: content
             objectName: "content"
+            visible: !App.processing
             x: 18
             anchors.verticalCenter: parent.verticalCenter
             spacing: 14

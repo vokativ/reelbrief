@@ -15,7 +15,7 @@
 -- Found WrapVulkanHeaders: /usr/include
 -- Performing Test REELBRIEF_HAVE_ACTIVATE_ON_SHOW
 -- Performing Test REELBRIEF_HAVE_ACTIVATE_ON_SHOW - Success
--- reelbrief-desktop: Qt 6.11.2, D-Bus portal: ON, layer-shell: ON
--- Configuring done (3.1s)
+-- reelbrief-desktop: Qt 6.11.3, D-Bus portal: ON, layer-shell: ON
+-- Configuring done (3.7s)
 -- Generating done (0.1s)
 -- Build files have been written to: /tmp/build

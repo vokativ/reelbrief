@@ -1,13 +1,29 @@
 Test project /tmp/build
-    Start 1: ui
-1/4 Test #1: ui ...............................   Passed    0.85 sec
-    Start 2: control
-2/4 Test #2: control ..........................   Passed    1.06 sec
-    Start 3: screenshot
-3/4 Test #3: screenshot .......................   Passed    0.54 sec
-    Start 4: qmllint
-4/4 Test #4: qmllint ..........................   Passed    0.40 sec
+      Start  1: ui
+ 1/12 Test  #1: ui ...............................   Passed    6.81 sec
+      Start  2: control
+ 2/12 Test  #2: control ..........................   Passed   15.75 sec
+      Start  3: screenshot
+ 3/12 Test  #3: screenshot .......................   Passed    1.10 sec
+      Start  4: recorder
+ 4/12 Test  #4: recorder .........................   Passed    8.07 sec
+      Start  5: brief
+ 5/12 Test  #5: brief ............................   Passed    6.88 sec
+      Start  6: android
+ 6/12 Test  #6: android ..........................   Passed    0.02 sec
+      Start  7: review
+ 7/12 Test  #7: review ...........................   Passed    3.25 sec
+      Start  8: inputlog
+ 8/12 Test  #8: inputlog .........................   Passed    0.02 sec
+      Start  9: setup_launch_router_tests
+ 9/12 Test  #9: setup_launch_router_tests ........   Passed    0.01 sec
+      Start 10: hotkeys
+10/12 Test #10: hotkeys ..........................   Passed    0.02 sec
+      Start 11: portal_dbus
+11/12 Test #11: portal_dbus ......................   Passed    1.09 sec
+      Start 12: qmllint
+12/12 Test #12: qmllint ..........................   Passed    0.72 sec
 
-100% tests passed out of 4
+100% tests passed out of 12
 
-Total Test time (real) =   2.85 sec
+Total Test time (real) =  43.76 sec

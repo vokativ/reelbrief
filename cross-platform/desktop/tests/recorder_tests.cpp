@@ -2,6 +2,8 @@
 // the first-frame file, monitor picking, file naming. And the Linux recorder's lifecycle against a stand-in
 // gpu-screen-recorder script and the real ffmpeg. No screen is touched.
 #include "recorder.h"
+#include "screencastportal.h"
+#include "waylandwindowrecorder.h"
 
 #include <QDir>
 #include <QRegularExpression>
@@ -751,6 +753,118 @@ private slots:
         QVERIFY(result.ok);
         QVERIFY(result.microphone && !result.computerSound);
         QVERIFY(result.filePath.endsWith(u".mp4"));
+    }
+
+    void screenCastValidatesWindowSourceTypeStrictly()
+    {
+        QVERIFY(!validateWindowSelection({}).ok);
+        QVERIFY(!validateWindowSelection({{1, 2, {100, 100}, {}}, {2, 2, {100, 100}, {}}}).ok);
+        QVERIFY(!validateWindowSelection({{42, 0, {1280, 720}, {}}}).ok);
+        const auto mon = validateWindowSelection({{42, 1, {1920, 1080}, {}}});
+        QVERIFY(!mon.ok);
+        QVERIFY(mon.error.contains(u"screen, not a window"_s));
+        QVERIFY(!validateWindowSelection({{42, 4, {1280, 720}, {}}}).ok);
+        QVERIFY(!validateWindowSelection({{0, 2, {1280, 720}, {}}}).ok);
+        const auto ok = validateWindowSelection({{42, 2, {1280, 720}, u"win"_s}});
+        QVERIFY(ok.ok);
+        QCOMPARE(ok.nodeId, 42u);
+        QCOMPARE(ok.size, QSize(1280, 720));
+    }
+
+    void waylandEncoderSelectionAndPipelineArgs()
+    {
+        QVERIFY(!selectWaylandEncoder({u"pipewiresrc"_s, u"vp8enc"_s}).has_value());
+        const QStringList base{u"pipewiresrc"_s, u"videoconvert"_s, u"videorate"_s, u"videoscale"_s, u"matroskamux"_s};
+        QVERIFY(!selectWaylandEncoder(base).has_value());
+
+        QStringList withVp8 = base;
+        withVp8 << u"vp8enc"_s;
+        const auto vp8 = selectWaylandEncoder(withVp8);
+        QVERIFY(vp8.has_value());
+        QCOMPARE(vp8->element, u"vp8enc"_s);
+        QCOMPARE(vp8->fps, 15);
+        QVERIFY(vp8->needsVideoTranscode);
+
+        QStringList withX264 = withVp8;
+        withX264 << u"x264enc"_s << u"h264parse"_s;
+        const auto x264 = selectWaylandEncoder(withX264);
+        QVERIFY(x264.has_value());
+        QCOMPARE(x264->element, u"x264enc"_s);
+        QCOMPARE(x264->fps, 15);
+        QVERIFY(!x264->needsVideoTranscode);
+        QVERIFY(x264->encoderPipeline.contains(u"h264parse"_s));
+
+        QStringList withVa = withX264;
+        withVa << u"vah264enc"_s;
+        const auto va = selectWaylandEncoder(withVa);
+        QVERIFY(va.has_value());
+        QCOMPARE(va->element, u"vah264enc"_s);
+        QCOMPARE(va->fps, 30);
+        QVERIFY(!va->needsVideoTranscode);
+
+        const QStringList args = gstWindowPipelineArgs(
+            3, 42, QSize(1281, 721), *va, {true, true}, u"mic_dev"_s, u"sink.monitor"_s, u"/tmp/w.mkv"_s, u"opusenc"_s);
+        QVERIFY(args.contains(u"fd=3"_s));
+        QVERIFY(args.contains(u"path=42"_s));
+        QVERIFY(args.contains(u"keepalive-time=1000"_s));
+        QVERIFY(args.contains(u"video/x-raw,width=1280,height=720,framerate=30/1"_s));
+        QVERIFY(args.contains(u"device=mic_dev"_s));
+        QVERIFY(args.contains(u"device=sink.monitor"_s));
+        QVERIFY(args.contains(u"location=/tmp/w.mkv"_s));
+
+        const QStringList remuxCopy = waylandRemuxArguments(u"in.mkv"_s, u"out.mp4"_s, {true, true}, false);
+        QVERIFY(remuxCopy.contains(u"-n"_s));
+        QVERIFY(remuxCopy.contains(u"copy"_s));
+        QVERIFY(remuxCopy.contains(u"title=Microphone"_s));
+        QVERIFY(remuxCopy.contains(u"title=Computer sound"_s));
+        QVERIFY(remuxCopy.contains(u"+faststart"_s));
+
+        const QStringList remuxTrans = waylandRemuxArguments(u"in.mkv"_s, u"out.mp4"_s, {false, true}, true);
+        QVERIFY(remuxTrans.contains(u"libx264"_s));
+        QVERIFY(remuxTrans.contains(u"title=Computer sound"_s));
+        QVERIFY(!remuxTrans.contains(u"title=Microphone"_s));
+    }
+
+    void gsrExit60IsCleanCancelAndUsesSeparateScreenToken()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("Linux recorder");
+#endif
+        if (!setUpFakeGsr())
+            QSKIP("needs ffmpeg and sh");
+        QFile cancelScript(m_fake.path() + u"/bin/gpu-screen-recorder"_s);
+        QVERIFY(cancelScript.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        cancelScript.write("#!/bin/sh\necho \"$@\" > \"$FAKE_GSR_ARGS\"\nexit 60\n");
+        cancelScript.close();
+        QFile::setPermissions(cancelScript.fileName(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        qputenv("XDG_SESSION_TYPE", "wayland");
+        qputenv("WAYLAND_DISPLAY", "wayland-0");
+        qputenv("FAKE_GSR_ARGS", (m_fake.path() + u"/args60.txt"_s).toLocal8Bit());
+
+        // Legacy shared token must be removed once when starting Whole screen portal capture.
+        const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QVERIFY(QDir().mkpath(dataDir));
+        QFile legacy(dataDir + u"/gsr_restore_token"_s);
+        QVERIFY(legacy.open(QIODevice::WriteOnly));
+        legacy.write("old-window-token");
+        legacy.close();
+
+        std::unique_ptr<Recorder> rec(createRecorder(nullptr));
+        bool finishedCalled = false;
+        bool failedCalled = false;
+        RecordingResult res;
+        connect(rec.get(), &Recorder::finished, this, [&](const RecordingResult &r) { res = r; finishedCalled = true; });
+        connect(rec.get(), &Recorder::failed, this, [&](const QString &) { failedCalled = true; });
+        rec->start({true, false});
+        QTRY_VERIFY_WITH_TIMEOUT(finishedCalled || failedCalled, 10000);
+        QVERIFY(!failedCalled);
+        QVERIFY(!res.ok && res.error.isEmpty() && res.filePath.isEmpty());
+        QVERIFY(!QFileInfo::exists(dataDir + u"/gsr_restore_token"_s));
+        QFile argsFile(m_fake.path() + u"/args60.txt"_s);
+        QVERIFY(argsFile.open(QIODevice::ReadOnly));
+        const QByteArray args = argsFile.readAll();
+        QVERIFY(args.contains("gsr_screen_restore_token"));
+        QVERIFY(!args.contains("gsr_restore_token"));
     }
 };
 

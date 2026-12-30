@@ -24,25 +24,52 @@ Column {
             font.pixelSize: 11
             font.weight: Font.Bold
         }
-        Text {
-            id: refreshLabel
-            objectName: "refreshSources"
+        Row {
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-            text: App.scanning ? qsTr("Scanning…") : qsTr("Refresh")
-            color: App.scanning ? Theme.secondary : Theme.accent
-            font.family: Theme.bodyFamily
-            font.pixelSize: 11
-            font.underline: refreshArea.containsMouse && refreshArea.enabled
-            opacity: App.locked ? 0.35 : 1
-            Accessible.role: Accessible.Button
-            Accessible.name: refreshLabel.text
-            Accessible.onPressAction: if (refreshArea.enabled) App.refreshSources()
-            MouseArea {
-                id: refreshArea
-                anchors { fill: parent; margins: -4 }
-                enabled: !App.scanning && !App.locked
-                hoverEnabled: true
-                onClicked: App.refreshSources()
+            spacing: 10
+            Text {
+                id: connectLabel
+                objectName: "connectAndroid"
+                text: qsTr("Connect phone")
+                color: Theme.accent
+                font.family: Theme.bodyFamily
+                font.pixelSize: 11
+                font.underline: connectArea.containsMouse && connectArea.enabled
+                opacity: App.locked ? 0.35 : 1
+                activeFocusOnTab: !App.locked
+                Keys.onSpacePressed: if (connectArea.enabled) App.showConnectAndroid()
+                Keys.onReturnPressed: if (connectArea.enabled) App.showConnectAndroid()
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Connect Android phone")
+                Accessible.onPressAction: if (connectArea.enabled) App.showConnectAndroid()
+                MouseArea {
+                    id: connectArea
+                    anchors { fill: parent; margins: -4 }
+                    enabled: !App.locked
+                    hoverEnabled: true
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: App.showConnectAndroid()
+                }
+            }
+            Text {
+                id: refreshLabel
+                objectName: "refreshSources"
+                text: App.scanning ? qsTr("Scanning…") : qsTr("Refresh")
+                color: App.scanning ? Theme.secondary : Theme.accent
+                font.family: Theme.bodyFamily
+                font.pixelSize: 11
+                font.underline: refreshArea.containsMouse && refreshArea.enabled
+                opacity: App.locked ? 0.35 : 1
+                Accessible.role: Accessible.Button
+                Accessible.name: refreshLabel.text
+                Accessible.onPressAction: if (refreshArea.enabled) App.refreshSources()
+                MouseArea {
+                    id: refreshArea
+                    anchors { fill: parent; margins: -4 }
+                    enabled: !App.scanning && !App.locked
+                    hoverEnabled: true
+                    onClicked: App.refreshSources()
+                }
             }
         }
     }
@@ -111,18 +138,61 @@ Column {
                     border.width: 1.5
                     border.color: Theme.ink
                 }
+                Rectangle {
+                    visible: row.modelData.kind === "window"
+                    x: 1; y: 2; width: 14; height: 12; radius: 2
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: Theme.ink
+                    Rectangle {
+                        x: 0; y: 0; width: 14; height: 4; radius: 1
+                        color: Theme.ink
+                    }
+                }
             }
             Text {
                 id: title
-                anchors { left: glyph.right; leftMargin: 8; right: parent.right; rightMargin: 30 }
+                anchors {
+                    left: glyph.right
+                    leftMargin: 8
+                    right: disconnectBtn.visible ? disconnectBtn.left : parent.right
+                    rightMargin: disconnectBtn.visible ? 4 : 30
+                }
                 y: row.second !== "" ? 5 : Math.round((row.height - height) / 2)
                 text: row.modelData.title
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 color: Theme.ink
                 font.family: Theme.bodyFamily
-                font.pixelSize: 12
+                font.pixelSize: disconnectBtn.visible ? 11 : 12
                 font.weight: Font.Normal
+            }
+            Text {
+                id: disconnectBtn
+                objectName: "disconnect:" + row.modelData.id
+                visible: row.modelData.canDisconnect === true && !App.locked
+                anchors {
+                    right: parent.right
+                    rightMargin: row.chosen ? 24 : 6
+                    verticalCenter: parent.verticalCenter
+                }
+                text: qsTr("Disconnect")
+                textFormat: Text.PlainText
+                color: disconnectArea.containsMouse ? Theme.accent : Theme.secondary
+                font.family: Theme.bodyFamily
+                font.pixelSize: 9
+                font.underline: disconnectArea.containsMouse
+                z: 2
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Disconnect %1").arg(row.modelData.title)
+                Accessible.onPressAction: App.disconnectAndroidPhone(row.modelData.serial)
+                MouseArea {
+                    id: disconnectArea
+                    anchors { fill: parent; margins: -4 }
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: App.disconnectAndroidPhone(row.modelData.serial)
+                }
             }
             Shape {
                 visible: row.chosen
@@ -159,9 +229,82 @@ Column {
         }
     }
 
+    Rectangle {
+        id: missingBanner
+        objectName: "missingPhoneBanner"
+        visible: App.selectedSourceMissing
+        width: picker.width
+        height: missingCol.implicitHeight + 14
+        radius: 8
+        color: Qt.alpha(Theme.orange, 0.14)
+        border.width: 1
+        border.color: Qt.alpha(Theme.orange, 0.35)
+        Column {
+            id: missingCol
+            x: 10
+            y: 7
+            width: parent.width - 20
+            spacing: 4
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: App.selectedSourceProblem
+                color: Theme.ink
+                font.family: Theme.bodyFamily
+                font.pixelSize: 11
+                font.weight: Font.Medium
+            }
+            Row {
+                spacing: 14
+                Text {
+                    text: qsTr("Refresh")
+                    color: Theme.accent
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    font.underline: true
+                    activeFocusOnTab: true
+                    Keys.onSpacePressed: App.refreshSources()
+                    Keys.onReturnPressed: App.refreshSources()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Refresh phones")
+                    Accessible.onPressAction: App.refreshSources()
+                    MouseArea {
+                        anchors { fill: parent; margins: -4 }
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: App.refreshSources()
+                    }
+                }
+                Text {
+                    objectName: "switchToScreen"
+                    text: qsTr("Switch to Screen")
+                    color: Theme.accent
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    font.underline: true
+                    activeFocusOnTab: true
+                    Keys.onSpacePressed: App.switchToScreen()
+                    Keys.onReturnPressed: App.switchToScreen()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Switch to Screen")
+                    Accessible.onPressAction: App.switchToScreen()
+                    MouseArea {
+                        anchors { fill: parent; margins: -4 }
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: App.switchToScreen()
+                    }
+                }
+            }
+        }
+    }
+
     Text {
         objectName: "phoneHint"
-        visible: App.phoneHint !== ""
+        visible: App.phoneHint !== "" && !App.selectedSourceMissing
         width: picker.width
         topPadding: 2
         wrapMode: Text.WordWrap

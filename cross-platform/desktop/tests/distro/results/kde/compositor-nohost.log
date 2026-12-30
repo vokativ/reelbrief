@@ -3,3 +3,4 @@ Accepting client connections on sockets: QList("wl-rb")
 kwin_core: Failed to load cursor theme "default"
 kwin_core: Failed to load cursor theme "default"
 kwin_screencast: Failed to connect PipeWire context
+kwin_scene_opengl: Could not delete render time query because no context is current

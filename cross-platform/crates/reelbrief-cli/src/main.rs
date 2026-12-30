@@ -6,8 +6,8 @@ use reelbrief_core::models::RecordingEventLog;
 use reelbrief_core::review::{self, ReviewEdits, ReviewError};
 use reelbrief_core::whisper::{HardwareBackend, WhisperConfig};
 use reelbrief_core::{
-    preflight_review_receipt, process_session_with_receipt, review_prompt, write_review_receipt,
-    ProcessConfig, ProcessingStage,
+    generate_subtitles, preflight_review_receipt, process_session_with_receipt, review_prompt,
+    write_review_receipt, ProcessConfig, ProcessingStage, SubtitleConfig,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -70,6 +70,27 @@ enum Commands {
         /// Write a JSON receipt `{"version":1,"session":…,"report":…,"prompt":…}` to this path once the edits are saved; never on failure, and a file that is already there is never replaced (the review is refused before it starts).
         #[arg(long)]
         receipt: Option<PathBuf>,
+    },
+    /// Write a standalone `.srt` subtitle file next to a finished Video-mode recording (creates no brief or screenshots).
+    Subtitles {
+        /// Path to the saved video file (.mp4, .mov, .mkv).
+        video: PathBuf,
+
+        /// Optional separate microphone audio file (.wav, .m4a).
+        #[arg(long)]
+        audio: Option<PathBuf>,
+
+        /// Spoken language, e.g. `en`, `de-DE`, `sr-RS` (default: auto-detect; English-only models use `en`).
+        #[arg(long)]
+        language: Option<String>,
+
+        /// Path to a custom `whisper.cpp` GGML model (defaults to OS app data directory).
+        #[arg(long)]
+        model: Option<PathBuf>,
+
+        /// Path to `whisper-cli` binary (auto-detected from PATH if omitted).
+        #[arg(long)]
+        whisper_bin: Option<PathBuf>,
     },
 }
 
@@ -152,6 +173,10 @@ struct Cli {
     /// Label shown in FEEDBACK.md (for example: "Desktop" or "Android · Pixel 8").
     #[arg(long, visible_alias = "source", default_value = "Desktop")]
     source_label: String,
+
+    /// Emit structured progress JSON lines on stderr prefixed with `REELBRIEF_PROGRESS:`.
+    #[arg(long, default_value_t = false)]
+    progress_json: bool,
 }
 
 fn parse_job(value: &str) -> Result<String, String> {
@@ -241,6 +266,44 @@ fn run_review(
     ExitCode::SUCCESS
 }
 
+fn run_subtitles(
+    video: PathBuf,
+    audio: Option<PathBuf>,
+    language: Option<String>,
+    model: Option<PathBuf>,
+    whisper_bin: Option<PathBuf>,
+) -> ExitCode {
+    let mut whisper = WhisperConfig {
+        language: language.filter(|l| !l.trim().is_empty()),
+        ..WhisperConfig::default()
+    };
+    if let Some(model) = model {
+        whisper.model_path = model;
+    }
+    if let Some(bin) = whisper_bin {
+        whisper.binary_path = Some(bin);
+    }
+    let config = SubtitleConfig {
+        video_path: video,
+        separate_audio_path: audio,
+        whisper,
+    };
+    match generate_subtitles(&config) {
+        Ok(outcome) => {
+            println!("{}", outcome.to_json());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("reelbrief-cli error: {err}");
+            if matches!(err, reelbrief_core::CoreError::Usage(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
@@ -252,6 +315,13 @@ fn main() -> ExitCode {
             suggest,
             receipt,
         }) => return run_review(&session, notes.as_deref(), suggest, receipt.as_deref()),
+        Some(Commands::Subtitles {
+            video,
+            audio,
+            language,
+            model,
+            whisper_bin,
+        }) => return run_subtitles(video, audio, language, model, whisper_bin),
         None => {}
     }
 
@@ -302,20 +372,25 @@ fn main() -> ExitCode {
     config.whisper = whisper;
     config.event_log = event_log;
 
+    let progress_json = cli.progress_json;
     let progress = |stage: ProcessingStage| {
-        let message = match stage {
-            ProcessingStage::ReadingRecording => "Reading recording...".to_string(),
-            ProcessingStage::Transcribing => "Transcribing locally with whisper.cpp...".to_string(),
-            ProcessingStage::ScanningVideo => "Scanning video for screen changes...".to_string(),
-            ProcessingStage::AnalyzingFrames { current, total } => {
-                format!("Screenshots for note {current}/{total}...")
-            }
-            ProcessingStage::WritingReport => {
-                "Writing FEEDBACK.md, transcript.md, session.json...".to_string()
-            }
-            ProcessingStage::CleaningUp => "Finishing...".to_string(),
-        };
-        eprintln!("[reelbrief-cli] {message}");
+        if progress_json {
+            eprintln!("REELBRIEF_PROGRESS:{}", stage.to_progress_json());
+        } else {
+            let message = match stage {
+                ProcessingStage::ReadingRecording => "Reading recording...".to_string(),
+                ProcessingStage::Transcribing => "Transcribing locally with whisper.cpp...".to_string(),
+                ProcessingStage::ScanningVideo => "Scanning video for screen changes...".to_string(),
+                ProcessingStage::AnalyzingFrames { current, total } => {
+                    format!("Screenshots for note {current}/{total}...")
+                }
+                ProcessingStage::WritingReport => {
+                    "Writing FEEDBACK.md, transcript.md, session.json...".to_string()
+                }
+                ProcessingStage::CleaningUp => "Finishing...".to_string(),
+            };
+            eprintln!("[reelbrief-cli] {message}");
+        }
     };
 
     match process_session_with_receipt(&config, cli.receipt.as_deref(), progress) {
@@ -469,5 +544,43 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn parses_subtitles_subcommand_and_progress_json() {
+        let parsed = Cli::try_parse_from([
+            "reelbrief-cli",
+            "subtitles",
+            "video.mp4",
+            "--audio",
+            "mic.wav",
+            "--language",
+            "en",
+        ])
+        .unwrap();
+        let Some(Commands::Subtitles {
+            video,
+            audio,
+            language,
+            model,
+            whisper_bin,
+        }) = parsed.command
+        else {
+            panic!("expected subtitles subcommand");
+        };
+        assert_eq!(video, PathBuf::from("video.mp4"));
+        assert_eq!(audio, Some(PathBuf::from("mic.wav")));
+        assert_eq!(language.as_deref(), Some("en"));
+        assert!(model.is_none() && whisper_bin.is_none());
+
+        let prog = Cli::try_parse_from([
+            "reelbrief-cli",
+            "v.mp4",
+            "--project",
+            "/tmp/p",
+            "--progress-json",
+        ])
+        .unwrap();
+        assert!(prog.progress_json);
     }
 }

@@ -1,5 +1,7 @@
 #pragma once
 #include <atomic>
+#include <memory>
+#include <optional>
 #include <QByteArray>
 #include <QDateTime>
 #include <QJsonArray>
@@ -8,6 +10,7 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
 
 // What happens after a recording: the Rust engine (`reelbrief-cli`) turns the recording into the brief. It runs
@@ -40,6 +43,16 @@ struct Job {
     QString language;     // --language: spoken language; empty = detect
     QString sensitivity;  // --sensitivity: "low" | "medium" | "high"
     bool noSubtitles = false; // --no-subtitles: no .srt next to the kept video
+    bool progressJson = false; // --progress-json: emit REELBRIEF_PROGRESS:{...} lines on stderr
+};
+
+// A 4-step progress update parsed from `reelbrief-cli --progress-json`.
+struct Progress {
+    int step = 0;
+    int total = 4;
+    QString title;
+    QString detail;
+    bool operator==(const Progress &) const = default;
 };
 
 // What the CLI's receipt (version 2) says. Paths are absolute, with forward slashes.
@@ -50,10 +63,13 @@ struct Receipt {
     QString video;   // the copy kept inside the session (Brief + Video); empty = none
     QString prompt;  // the AI prompt: where the AI finds the notes and screenshots
     QString job;     // the job id the CLI was given
+    QString subtitleError; // optional non-fatal subtitle write failure reported by Brief + Video
 };
 
 // reelbrief-cli's arguments (without the program name).
 QStringList cliArguments(const Job &job);
+// Parses one stderr line emitted by `reelbrief-cli --progress-json` (`REELBRIEF_PROGRESS:{...}`).
+std::optional<Progress> parseProgressLine(const QByteArray &line);
 // The `events.json` the CLI reads (RecordingEventLog in reelbrief-core): the flags with their times, plus the
 // recorded clicks and app switches (`inputEvents`: inputlog::toJsonArray), all in time order (a flag comes before an
 // input event of the same time). The video size is left out when it is 0 (it only matters for click positions).
@@ -75,6 +91,9 @@ SessionStats sessionStats(const QString &sessionDir);
 QString videoFileName(const QDateTime &time);
 // `name` in `dir`; when that exists already `name_2.ext`, `name_3.ext`, ...
 QString uniqueFilePath(const QString &dir, const QString &name);
+// Like uniqueFilePath, but also checks that no matching `<stem>.srt` exists, so a new video never
+// inherits an older recording's subtitle file.
+QString uniqueVideoFilePath(const QString &dir, const QString &name);
 // A path as the CLI writes it, in the form the app uses: forward slashes, cleaned, and without the `\\?\` prefix
 // that Windows gives canonical paths.
 QString cliPath(const QString &path);
@@ -151,13 +170,17 @@ public:
 
 signals:
     void finished(bool ok);
+    void progressChanged(int step, int totalSteps, const QString &title, const QString &detail);
 
 private:
     void done(bool ok);
     void killGroup();
+    void consumeStderr();
 
     QProcess m_process;
     QTimer m_escalate;
+    std::unique_ptr<QTemporaryDir> m_workTmp;
+    QByteArray m_errBuf;
     qint64 m_group = 0; // process group of a cancelled CLI (Unix)
     bool m_cancelled = false;
 };

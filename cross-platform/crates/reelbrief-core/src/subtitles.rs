@@ -3,8 +3,10 @@
 
 use crate::models::TranscriptWord;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_LINE: usize = 42;
 const MAX_CUE_CHARS: usize = 74;
@@ -77,14 +79,89 @@ pub fn srt(words: &[TranscriptWord]) -> String {
     out
 }
 
-/// Writes `<video name>.srt` next to the video. `None` when nothing was said.
+/// Writes `text` to a temp file in `dest`'s folder, syncs it, and publishes it to `dest` without
+/// ever replacing an existing file (returning `ErrorKind::AlreadyExists` if one is already there).
+pub fn write_srt_no_replace(text: &str, dest: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", dest.display()),
+        ));
+    }
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "subtitles.srt".to_string());
+    let tmp = dest.with_file_name(format!(
+        ".{name}.{}-{nanos}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let published = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            match fs::hard_link(&tmp, dest) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(err),
+                Err(link_err) => rename_no_replace(&tmp, dest, link_err),
+            }
+        });
+    let _ = fs::remove_file(&tmp);
+    published
+}
+
+#[cfg(target_os = "linux")]
+fn rename_no_replace(tmp: &Path, dest: &Path, _fallback_err: io::Error) -> io::Result<()> {
+    use std::ffi::{c_char, c_int, c_uint, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1;
+    let old = CString::new(tmp.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid temporary subtitle path"))?;
+    let new = CString::new(dest.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid subtitle destination path"))?;
+    let rc = unsafe { renameat2(AT_FDCWD, old.as_ptr(), AT_FDCWD, new.as_ptr(), RENAME_NOREPLACE) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename_no_replace(_tmp: &Path, _dest: &Path, fallback_err: io::Error) -> io::Result<()> {
+    Err(fallback_err)
+}
+
+/// Writes `<video name>.srt` next to the video without replacing an existing file.
+/// `None` when nothing was said.
 pub fn write_next_to(words: &[TranscriptWord], video: &Path) -> io::Result<Option<PathBuf>> {
     let text = srt(words);
     if text.is_empty() {
         return Ok(None);
     }
     let path = video.with_extension("srt");
-    fs::write(&path, text)?;
+    write_srt_no_replace(&text, &path)?;
     Ok(Some(path))
 }
 
@@ -190,10 +267,25 @@ mod tests {
     #[test]
     fn writes_next_to_the_video() {
         let dir = std::env::temp_dir().join(format!("reelbrief-srt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let video = dir.join("ReelBrief_2026-12-07_16-12-05.mp4");
-        let path = write_next_to(&words("Hi there.", 0.0, 0.3), &video).unwrap().unwrap();
+        let path = write_next_to(&words("Hi there.", 0.0, 0.3), &video)
+            .unwrap()
+            .unwrap();
         assert_eq!(path.file_name().unwrap(), "ReelBrief_2026-12-07_16-12-05.srt");
+        // No staging temp file left behind
+        let files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, vec!["ReelBrief_2026-12-07_16-12-05.srt"]);
+
+        // Existing .srt is never overwritten
+        let err = write_next_to(&words("Replacement.", 0.0, 0.3), &video).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::read_to_string(&path).unwrap().contains("Hi there."));
+
         assert!(write_next_to(&[], &video).unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);
     }

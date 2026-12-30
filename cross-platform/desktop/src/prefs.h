@@ -24,6 +24,13 @@ class Prefs : public QObject {
     // Recording
     Q_PROPERTY(bool soundsEnabled READ soundsEnabled WRITE setSoundsEnabled NOTIFY soundsEnabledChanged)        // default true
     Q_PROPERTY(bool askBeforeRecording READ askBeforeRecording WRITE setAskBeforeRecording NOTIFY askBeforeRecordingChanged) // default false
+    Q_PROPERTY(bool hidePillWhileRecording READ hidePillWhileRecording WRITE setHidePillWhileRecording NOTIFY hidePillWhileRecordingChanged) // default false
+    // Linux shortcuts setup & rehearsal persistence
+    Q_PROPERTY(QString shortcutsMode READ shortcutsMode WRITE setShortcutsMode NOTIFY shortcutsModeChanged) // "" | "portal" | "manual" | "declined"
+    Q_PROPERTY(QString verifiedShortcutsSig READ verifiedShortcutsSig WRITE setVerifiedShortcutsSig NOTIFY verifiedShortcutsSigChanged)
+    Q_PROPERTY(QString verifiedShortcutSource READ verifiedShortcutSource WRITE setVerifiedShortcutSource NOTIFY shortcutsVerifiedChanged)
+    Q_PROPERTY(bool recordShortcutVerified READ recordShortcutVerified WRITE setRecordShortcutVerified NOTIFY shortcutsVerifiedChanged)
+    Q_PROPERTY(bool flagShortcutVerified READ flagShortcutVerified WRITE setFlagShortcutVerified NOTIFY shortcutsVerifiedChanged)
     // Advanced (Windows only; Linux has no click logging): clicks, app switches, names of clicked buttons.
     Q_PROPERTY(bool logClicks READ logClicks WRITE setLogClicks NOTIFY logClicksChanged)   // default false
     Q_PROPERTY(bool nameClicks READ nameClicks WRITE setNameClicks NOTIFY nameClicksChanged) // default false; only with logClicks
@@ -60,6 +67,18 @@ public:
     void setSoundsEnabled(bool on);
     bool askBeforeRecording() const;
     void setAskBeforeRecording(bool on);
+    bool hidePillWhileRecording() const;
+    void setHidePillWhileRecording(bool on);
+    QString shortcutsMode() const;
+    void setShortcutsMode(const QString &mode);
+    QString verifiedShortcutsSig() const;
+    void setVerifiedShortcutsSig(const QString &sig);
+    QString verifiedShortcutSource() const;
+    void setVerifiedShortcutSource(const QString &source);
+    bool recordShortcutVerified() const;
+    void setRecordShortcutVerified(bool on);
+    bool flagShortcutVerified() const;
+    void setFlagShortcutVerified(bool on);
     bool logClicks() const;
     void setLogClicks(bool on);
     bool nameClicks() const;
@@ -82,6 +101,10 @@ signals:
     void sortNotesIntoTypesChanged();
     void soundsEnabledChanged();
     void askBeforeRecordingChanged();
+    void hidePillWhileRecordingChanged();
+    void shortcutsModeChanged();
+    void verifiedShortcutsSigChanged();
+    void shortcutsVerifiedChanged();
     void logClicksChanged();
     void nameClicksChanged();
     void onlyAppChanged();

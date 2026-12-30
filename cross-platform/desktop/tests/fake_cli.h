@@ -92,6 +92,57 @@ inline int run(int argc, char **argv)
             out << a << '\n';
     }
     std::error_code ec;
+    if (!args.empty() && args[0] == "subtitles") {
+        // Standalone Video-mode subtitles fake handler.
+        if (const char *tmp = std::getenv("TMPDIR"))
+            std::ofstream(dir / "subtitles-tmpdir.txt", std::ios::trunc) << tmp << '\n';
+        for (int i = 0; i < 1000 && fs::exists(dir / "hold"); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::string outcome = "written";
+        if (std::ifstream in(dir / "subtitles-outcome"); in)
+            in >> outcome;
+#ifndef _WIN32
+        if (outcome == "hang") {
+            std::signal(SIGTERM, SIG_IGN);
+            std::ofstream(dir / "subtitles-cli.pid") << getpid() << std::endl;
+            if (fork() == 0) {
+                std::signal(SIGTERM, SIG_IGN);
+                std::ofstream(dir / "subtitles-child.pid") << getpid() << std::endl;
+                for (int i = 0; i < 600; ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                _exit(0);
+            }
+            for (int i = 0; i < 600; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return 0;
+        }
+#endif
+        if (outcome == "fail") {
+            std::cerr << "reelbrief-cli error: fake subtitle failure\n";
+            return 1;
+        }
+        const fs::path video = args.size() > 1 ? fs::path(args[1]) : fs::path();
+        fs::path srt = video;
+        srt.replace_extension(".srt");
+        if (outcome == "written") {
+            std::ofstream(srt, std::ios::binary | std::ios::trunc)
+                << "1\n00:00:00,000 --> 00:00:01,000\nFake subtitle line.\n\n";
+            std::cout << "{\"version\":1,\"outcome\":\"written\",\"path\":"
+                      << jsonString(srt.string()) << "}\n";
+        } else if (outcome == "noSpeech") {
+            std::cout << "{\"version\":1,\"outcome\":\"noSpeech\"}\n";
+        } else if (outcome == "noMicrophone") {
+            std::cout << "{\"version\":1,\"outcome\":\"noMicrophone\"}\n";
+        } else if (outcome == "toolsMissing") {
+            std::cout << "{\"version\":1,\"outcome\":\"toolsMissing\",\"tool\":\"whisper-cli\"}\n";
+        } else if (outcome == "alreadyExists") {
+            std::cout << "{\"version\":1,\"outcome\":\"alreadyExists\",\"path\":"
+                      << jsonString(srt.string()) << "}\n";
+        } else {
+            std::cout << "{\"version\":1,\"outcome\":\"bad\"}\n";
+        }
+        return 0;
+    }
     const std::string receiptPath = valueOf("--receipt");
     if (!receiptPath.empty() && fs::exists(receiptPath, ec))
         std::ofstream(dir / "receipt-existed") << "yes\n";

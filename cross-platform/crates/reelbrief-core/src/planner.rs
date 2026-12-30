@@ -52,21 +52,11 @@ pub fn plan(
         .collect();
     clicks.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     let mut used: HashSet<usize> = HashSet::new();
-    let mut plans = Vec::with_capacity(notes.len());
-    let mut previous_end = f64::NEG_INFINITY;
+    let mut plans: Vec<Vec<PlannedShot>> = vec![Vec::new(); notes.len()];
 
-    for note in notes {
-        let mut shots: Vec<PlannedShot> = Vec::new();
-        let flag_end = note
-            .flag_times_sec
-            .iter()
-            .copied()
-            .reduce(f64::max)
-            .unwrap_or(note.end_sec);
-        let window_start = (note.start_sec - LOOK_BACK_SEC).max(previous_end - 1.0);
-        let window_end = note.end_sec.max(flag_end) + 1.0;
-
-        // 1. Flags
+    // Pass 1: assign flags across ALL notes first so an earlier unflagged note's
+    // passive screen change can never steal a transition that a later note's flag points at.
+    for (note_idx, note) in notes.iter().enumerate() {
         let mut flags = note.flag_times_sec.clone();
         flags.sort_by(f64::total_cmp);
         for flag in flags {
@@ -88,7 +78,7 @@ pub fn plan(
             if let Some(idx) = best {
                 used.insert(idx);
                 let t = &transitions[idx];
-                shots.push(PlannedShot {
+                plans[note_idx].push(PlannedShot {
                     kind: if t.is_transient {
                         ShotKind::Transient
                     } else {
@@ -103,7 +93,7 @@ pub fn plan(
                     priority: 100.0,
                 });
             } else {
-                shots.push(PlannedShot {
+                plans[note_idx].push(PlannedShot {
                     kind: ShotKind::Still,
                     reason: ShotReason::Flag,
                     time_sec: clamp(flag, duration_sec),
@@ -115,8 +105,22 @@ pub fn plan(
                 });
             }
         }
+    }
 
-        // 2. Screen changes in the note's window
+    // Pass 2: fill remaining screen changes and fallback context stills per note.
+    let mut previous_end = f64::NEG_INFINITY;
+    for (note_idx, note) in notes.iter().enumerate() {
+        let mut shots = std::mem::take(&mut plans[note_idx]);
+        let flag_end = note
+            .flag_times_sec
+            .iter()
+            .copied()
+            .reduce(f64::max)
+            .unwrap_or(note.end_sec);
+        let window_start = (note.start_sec - LOOK_BACK_SEC).max(previous_end - 1.0);
+        let window_end = note.end_sec.max(flag_end) + 1.0;
+
+        // Screen changes in the note's window
         let mut ranked: Vec<(usize, f64, Option<SessionEvent>)> = transitions
             .iter()
             .enumerate()
@@ -163,7 +167,7 @@ pub fn plan(
             });
         }
 
-        // 3. Nothing visual happened: one picture of the screen while talking
+        // Nothing visual happened: one picture of the screen while talking
         if shots.is_empty() {
             let anchor = clamp(
                 note.start_sec + 1.5f64.min(((note.end_sec - note.start_sec) / 2.0).max(0.0)),
@@ -191,7 +195,7 @@ pub fn plan(
                 .unwrap_or(a.time_sec)
                 .total_cmp(&b.before_time_sec.unwrap_or(b.time_sec))
         });
-        plans.push(shots);
+        plans[note_idx] = shots;
         previous_end = window_end;
     }
 
@@ -377,5 +381,21 @@ mod tests {
         assert_eq!(session_budget(60.0), 40);
         assert_eq!(session_budget(600.0), 60);
         assert_eq!(session_budget(1800.0), 180);
+    }
+
+    #[test]
+    fn earlier_unflagged_note_cannot_steal_later_flags_transition() {
+        let transitions = vec![transition(9.0, 10.0, 0.3, false)];
+        let plans = plan(
+            &[note(8.0, 11.0, &[]), note(12.0, 15.0, &[12.5])],
+            &transitions,
+            &[],
+            60.0,
+        );
+        assert_eq!(plans[0][0].kind, ShotKind::Still);
+        assert_eq!(plans[0][0].reason, ShotReason::Context);
+        assert_eq!(plans[1][0].kind, ShotKind::Change);
+        assert_eq!(plans[1][0].reason, ShotReason::Flag);
+        assert_eq!(plans[1][0].time_sec, 10.0);
     }
 }

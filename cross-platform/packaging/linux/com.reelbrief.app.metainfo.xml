@@ -50,6 +50,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.2.0" date="2026-12-30">
+      <description>
+        <p>Linux v1.2.0 parity and stability release:</p>
+        <ul>
+          <li>XDG Desktop Portal global shortcuts with safe rehearsal testing and honest pill-visibility labeling plus safe hidden-pill mode</li>
+          <li>Guided Android Wi-Fi discovery, pairing (stdin-only), connect/disconnect controls, and missing-phone disconnect safety</li>
+          <li>Standalone Video-mode .srt subtitles with background queue, pause/resume during recordings, and atomic non-replacing writes</li>
+          <li>4-step segmented processing pill, multi-shot Check Your Notes viewer, and tray-less GNOME launch handling</li>
+          <li>Brief engine v1.2.0 parity: distinct flag splitting, flags-first shot planning, tighter Android/Pixel log filtering, and delayed-audio sync</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-29">
       <description>
         <p>The desktop app for Windows and Linux:</p>

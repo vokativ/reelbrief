@@ -84,6 +84,37 @@ private slots:
         const RunResult r = runBinary({u"--screenshot"_s}, isolatedEnvironment(u"unused"_s));
         QCOMPARE(r.exitCode, 1);
     }
+
+    void screenshotAllWritesExtendedStates()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QProcessEnvironment env = isolatedEnvironment(testSocketName(dir.path()));
+        env.remove(u"QT_QPA_PLATFORM"_s);
+        env.remove(u"DISPLAY"_s);
+        env.remove(u"WAYLAND_DISPLAY"_s);
+        const RunResult r = runBinary({u"--screenshot-all"_s, dir.path()}, env, 60000);
+        QCOMPARE(r.exitCode, 0);
+        const QStringList expected = kFiles + QStringList{
+            u"pill-processing-step2.png"_s,
+            u"pill-processing-step3.png"_s,
+            u"panel-multi-device-dark.png"_s,
+            u"panel-missing-phone-dark.png"_s,
+            u"setup-dark.png"_s,
+            u"settings-dark.png"_s,
+            u"android-connect-dark.png"_s,
+            u"review-multishot-dark.png"_s,
+        };
+        const QStringList printed = r.out.split(u'\n', Qt::SkipEmptyParts);
+        QCOMPARE(printed.size(), expected.size());
+        for (const QString &file : expected) {
+            const QString path = QDir(dir.path()).absoluteFilePath(file);
+            QVERIFY2(printed.contains(path), qPrintable(file + u" not printed:\n"_s + r.out));
+            const QImage img(path);
+            QVERIFY2(!img.isNull(), qPrintable(file));
+            QVERIFY2(img.width() > 100 && img.height() > 50, qPrintable(file));
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(ScreenshotTests)

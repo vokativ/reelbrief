@@ -1068,7 +1068,6 @@ private slots:
         QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok recording"_s);
         QCOMPARE(app.run({u"--toggle"_s}).out.trimmed(), u"ok stopped"_s);
         QTRY_COMPARE_WITH_TIMEOUT(app.status(), u"ok idle"_s, 10000);
-        QVERIFY(!app.cliRan()); // no notes in this mode
         QVERIFY(!QFileInfo::exists(app.recording()));
         const QStringList videos = QDir(app.videos).entryList({u"*.mp4"_s}, QDir::Files);
         QCOMPARE(videos.size(), 1);
@@ -1078,6 +1077,11 @@ private slots:
         QVERIFY(moved.open(QIODevice::ReadOnly));
         QCOMPARE(moved.readAll(), QByteArray("not really an mp4"));
         QCOMPARE(app.run({u"--last"_s}).out.trimmed(), u"ok "_s + moved.fileName());
+        // Video mode with subtitles enabled runs `reelbrief-cli subtitles` (no brief/feedback folder).
+        QTRY_VERIFY_WITH_TIMEOUT(app.cliRan(), 10000);
+        QCOMPARE(app.cliArgs().value(0), u"subtitles"_s);
+        QVERIFY(!QFileInfo::exists(QDir(app.docs).filePath(u"feedback"_s)));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(app.videos).filePath(QFileInfo(moved).completeBaseName() + u".srt"_s)), 10000);
     }
 
     void aTerminationSignalWhileRecordingSavesTheRecording()

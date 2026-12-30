@@ -3,6 +3,7 @@
 // microphone is touched. One opt-in test (livePhoneRecording) records a real phone: it only runs with
 // REELBRIEF_LIVE_PHONE=<adb serial> set.
 #include "androidrecorder.h"
+#include "androidwifi.h"
 #include "micrecorder.h"
 #include "tools.h"
 
@@ -444,6 +445,273 @@ private:
         const QStringList left = QDir(recordings).entryList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
         const QStringList expected{base + u".logcat.txt"_s, base + u".mic.wav"_s, base + u".mp4"_s};
         QCOMPARE(left, expected);
+    }
+
+    void parsesWirelessMdnsSerialWithSpacesAndTransportKinds()
+    {
+        const auto devices = parseAdbDevices(
+            "List of devices attached\n"
+            "R5CT1234ABC            device usb:1-1 product:shiba model:Pixel_8 device:shiba transport_id:1\n"
+            "adb-33061FDH2002BQ-jRU1a9 (2)._adb-tls-connect._tcp device product:panther model:Pixel_7 device:panther transport_id:6\n"
+            "192.168.1.42:41234     device product:cheetah model:Pixel_7_Pro device:cheetah transport_id:7\n"
+            "[fe80::1]:41235        device model:Pixel_9 transport_id:8\n"
+            "emulator-5588          device product:sdk model:sdk_gphone64 transport_id:9\n"
+            "01234567               no permissions (missing udev rules?) usb:2-1 transport_id:10\n"
+            "adb: error: device 'ABC' not found\n");
+        QCOMPARE(devices.size(), 6);
+        QCOMPARE(devices.at(0).transport, AndroidTransport::Usb);
+        QCOMPARE(devices.at(0).transportId, u"1"_s);
+        QCOMPARE(devices.at(0).pillLabel(), u"Pixel 8 \u00b7 USB"_s);
+
+        QCOMPARE(devices.at(1).serial, u"adb-33061FDH2002BQ-jRU1a9 (2)._adb-tls-connect._tcp"_s);
+        QCOMPARE(devices.at(1).model, u"Pixel 7"_s);
+        QCOMPARE(devices.at(1).transport, AndroidTransport::Wifi);
+        QCOMPARE(devices.at(1).transportId, u"6"_s);
+        QCOMPARE(devices.at(1).displayTitle(), u"Android \u00b7 Pixel 7 \u00b7 Wi-Fi"_s);
+
+        QCOMPARE(devices.at(2).serial, u"192.168.1.42:41234"_s);
+        QCOMPARE(devices.at(2).transport, AndroidTransport::Wifi);
+        QCOMPARE(devices.at(3).serial, u"[fe80::1]:41235"_s);
+        QCOMPARE(devices.at(3).transport, AndroidTransport::Wifi);
+        QCOMPARE(devices.at(4).transport, AndroidTransport::Emulator);
+        QCOMPARE(devices.at(5).state, u"no permissions"_s);
+        QCOMPARE(devices.at(5).transport, AndroidTransport::Usb);
+        QVERIFY(!devices.at(5).ready());
+    }
+
+    void parsesMdnsServicesAndIgnoresLegacyTcp()
+    {
+        const QByteArray raw =
+            "* daemon started successfully\r\n"
+            "List of discovered mdns services\r\n"
+            "adb-33061FDH2002BQ-jRU1a9 (2)\t_adb-tls-pairing._tcp.\t192.168.86.145:37123\r\n"
+            "adb-33061FDH2002BQ-jRU1a9\t_adb-tls-connect._tcp\t[fe80::abcd:1234]:41234 extra=1\r\n"
+            "adb-legacy\t_adb._tcp\t192.168.86.145:5555\r\n"
+            "adb-bad\t_adb-tls-connect._tcp\tnot-an-endpoint\r\n";
+        const auto services = parseMdnsServices(raw);
+        QCOMPARE(services.size(), 2);
+        QCOMPARE(services.at(0).instance, u"adb-33061FDH2002BQ-jRU1a9 (2)"_s);
+        QCOMPARE(services.at(0).serviceType, u"_adb-tls-pairing._tcp"_s);
+        QCOMPARE(services.at(0).endpoint, u"192.168.86.145:37123"_s);
+        QVERIFY(services.at(0).isPairing());
+        QCOMPARE(services.at(1).endpoint, u"[fe80::abcd:1234]:41234"_s);
+        QVERIFY(services.at(1).isConnect());
+    }
+
+    void validatesEndpointsAndPairingCodes()
+    {
+        QVERIFY(validateAndroidEndpoint(u"192.168.1.25:37123"_s).ok);
+        QVERIFY(validateAndroidEndpoint(u"[fe80::1]:41234"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u""_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"192.168.1.25:0"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"192.168.1.25:65536"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"192.168.1.25:abc"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"-s 192.168.1.25:37123"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"http://192.168.1.25:37123"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"192.168.1.25:37123\nextra"_s).ok);
+        QVERIFY(!validateAndroidEndpoint(u"999.1.1.1:37123"_s).ok);
+
+        const auto leadingZero = validatePairingCode(u" 004819 "_s);
+        QVERIFY(leadingZero.ok);
+        QCOMPARE(leadingZero.code, u"004819"_s);
+        QVERIFY(!validatePairingCode(u"12345"_s).ok);
+        QVERIFY(!validatePairingCode(u"1234567"_s).ok);
+        QVERIFY(!validatePairingCode(u"12a456"_s).ok);
+    }
+
+    void classifiesPairConnectAndDisconnectWithoutLeakingRawOutput()
+    {
+        const auto zeroExitFail = classifyPairResult(0, QProcess::NormalExit, false, "Failed: wrong code 987654\n");
+        QVERIFY(!zeroExitFail.ok);
+        QVERIFY(!zeroExitFail.message.contains(u"987654"));
+
+        const auto pairOk = classifyPairResult(0, QProcess::NormalExit, false, "Successfully paired to 192.168.1.2:37123 [guid=adb-x]\n");
+        QVERIFY(pairOk.ok);
+
+        const auto already = classifyConnectResult(0, QProcess::NormalExit, false, "already connected to 192.168.1.2:41234\n");
+        QVERIFY(already.ok);
+        QVERIFY(already.alreadyConnected);
+
+        const auto connectFail = classifyConnectResult(0, QProcess::NormalExit, false, "failed to connect to 192.168.1.2:41234\n");
+        QVERIFY(!connectFail.ok);
+
+        const auto discOk = classifyDisconnectResult(0, QProcess::NormalExit, false, "disconnected 192.168.1.2:41234\n");
+        QVERIFY(discOk.ok);
+
+        AndroidDevice usb{u"R5CT123"_s, u"Pixel 8"_s, u"device"_s, AndroidTransport::Usb};
+        QVERIFY(disconnectTargetForDevice(usb, {}).isEmpty());
+
+        // Modern adb matches the exact transport serial, including mDNS names.
+        AndroidDevice wifi{u"adb-abc._adb-tls-connect._tcp"_s, u"Pixel 7"_s, u"device"_s, AndroidTransport::Wifi};
+        const QList<AndroidMdnsService> unique{{u"adb-abc"_s, u"_adb-tls-connect._tcp"_s, u"192.168.1.2:41234"_s}};
+        QCOMPARE(disconnectTargetForDevice(wifi, unique), wifi.serial);
+
+        const QList<AndroidMdnsService> ambiguous{
+            {u"adb-abc"_s, u"_adb-tls-connect._tcp"_s, u"192.168.1.2:41234"_s},
+            {u"adb-abc"_s, u"_adb-tls-connect._tcp"_s, u"192.168.1.3:41235"_s},
+        };
+        QCOMPARE(disconnectTargetForDevice(wifi, ambiguous), wifi.serial);
+    }
+
+#ifndef Q_OS_WIN
+    void wifiManagerPairsViaStdinOnlyAndStripsAdbTrace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString logFile = dir.filePath(u"adb-call.log"_s);
+        const QString modeFile = dir.filePath(u"adb-mode"_s);
+        const QString script = dir.filePath(u"fake-adb"_s);
+        {
+            QFile f(script);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\n"
+                    "printf 'ARGS=%s\\n' \"$*\" > \"" + logFile.toUtf8() + "\"\n"
+                    "printf 'TRACE=%s\\n' \"$ADB_TRACE\" >> \"" + logFile.toUtf8() + "\"\n"
+                    "printf 'SRV=%s\\n' \"$ANDROID_ADB_SERVER_ADDRESS\" >> \"" + logFile.toUtf8() + "\"\n"
+                    "printf 'SOCK=%s\\n' \"$ADB_SERVER_SOCKET\" >> \"" + logFile.toUtf8() + "\"\n"
+                    "IFS= read -r CODE\n"
+                    "printf 'STDIN=%s\\n' \"$CODE\" >> \"" + logFile.toUtf8() + "\"\n"
+                    "MODE=$(cat \"" + modeFile.toUtf8() + "\" 2>/dev/null || echo ok)\n"
+                    "if [ \"$MODE\" = fail ]; then\n"
+                    "  echo \"Failed: bad code $CODE\"\n"
+                    "  exit 0\n"
+                    "fi\n"
+                    "echo \"Successfully paired to $2 [guid=adb-test]\"\n"
+                    "exit 0\n");
+            f.close();
+            QVERIFY(QFile::setPermissions(script, QFile::permissions(script) | QFileDevice::ExeOwner | QFileDevice::ExeUser));
+        }
+
+        const QByteArray oldTrace = qgetenv("ADB_TRACE");
+        const QByteArray oldSrv = qgetenv("ANDROID_ADB_SERVER_ADDRESS");
+        const QByteArray oldSock = qgetenv("ADB_SERVER_SOCKET");
+        qputenv("ADB_TRACE", "all");
+        qputenv("ANDROID_ADB_SERVER_ADDRESS", "10.0.0.9");
+        qputenv("ADB_SERVER_SOCKET", "tcp:10.0.0.9:5037");
+        struct RestoreEnv {
+            QByteArray trace, srv, sock;
+            ~RestoreEnv()
+            {
+                if (trace.isEmpty()) qunsetenv("ADB_TRACE"); else qputenv("ADB_TRACE", trace);
+                if (srv.isEmpty()) qunsetenv("ANDROID_ADB_SERVER_ADDRESS"); else qputenv("ANDROID_ADB_SERVER_ADDRESS", srv);
+                if (sock.isEmpty()) qunsetenv("ADB_SERVER_SOCKET"); else qputenv("ADB_SERVER_SOCKET", sock);
+            }
+        } restore{oldTrace, oldSrv, oldSock};
+
+        AndroidWifiManager wifi;
+        wifi.setAdbProgramOverride(script);
+        QSignalSpy finished(&wifi, &AndroidWifiManager::actionFinished);
+        wifi.pair(u"192.168.1.25:37123"_s, u"042719"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toString(), u"pair"_s);
+        QVERIFY(finished.at(0).at(1).toBool());
+        QVERIFY(!finished.at(0).at(2).toString().contains(u"042719"_s));
+
+        QFile log(logFile);
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(log.readAll());
+        QVERIFY2(text.contains(u"ARGS=pair 192.168.1.25:37123\n"_s), qPrintable(text));
+        QVERIFY2(!text.contains(u"042719\n"_s) || text.contains(u"STDIN=042719\n"_s), qPrintable(text));
+        QVERIFY2(text.contains(u"TRACE=\n"_s), qPrintable(text));
+        QVERIFY2(text.contains(u"SRV=\n"_s), qPrintable(text));
+        QVERIFY2(text.contains(u"SOCK=\n"_s), qPrintable(text));
+        QVERIFY2(text.contains(u"STDIN=042719\n"_s), qPrintable(text));
+
+        // Zero-exit failure must still be classified as failure and never leak the code.
+        QFile mf(modeFile);
+        QVERIFY(mf.open(QIODevice::WriteOnly));
+        mf.write("fail");
+        mf.close();
+        wifi.pair(u"192.168.1.25:37123"_s, u"042719"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 5000);
+        QVERIFY(!finished.at(1).at(1).toBool());
+        QVERIFY(!finished.at(1).at(2).toString().contains(u"042719"_s));
+    }
+
+    void scannerPreservesDevicesOnTimeoutOrError()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString modeFile = dir.filePath(u"mode"_s);
+        const QString script = dir.filePath(u"fake-adb-scan"_s);
+        {
+            QFile f(script);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\n"
+                    "MODE=$(cat \"" + modeFile.toUtf8() + "\" 2>/dev/null || echo ok)\n"
+                    "if [ \"$MODE\" = fail ]; then exit 1; fi\n"
+                    "echo 'List of devices attached'\n"
+                    "echo 'R5CT123 device usb:1-1 model:Pixel_8 transport_id:1'\n");
+            f.close();
+            QVERIFY(QFile::setPermissions(script, QFile::permissions(script) | QFileDevice::ExeOwner | QFileDevice::ExeUser));
+        }
+
+        AndroidDeviceScanner scanner;
+        scanner.setAdbProgramOverride(script);
+        QSignalSpy changed(&scanner, &AndroidDeviceScanner::devicesChanged);
+        QSignalSpy failed(&scanner, &AndroidDeviceScanner::scanFailed);
+
+        scanner.refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(changed.size(), 1, 5000);
+        QCOMPARE(scanner.devices().size(), 1);
+        QCOMPARE(scanner.devices().at(0).serial, u"R5CT123"_s);
+
+        QFile mf(modeFile);
+        QVERIFY(mf.open(QIODevice::WriteOnly));
+        mf.write("fail");
+        mf.close();
+        scanner.refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 5000);
+        QCOMPARE(changed.size(), 1); // preserved, NOT cleared!
+        QCOMPARE(scanner.devices().size(), 1);
+        QCOMPARE(scanner.devices().at(0).serial, u"R5CT123"_s);
+    }
+#endif
+
+    void toolDiscoveryHonorsAndroidHomeAndIgnoreSystemTools()
+    {
+        QTemporaryDir sdk, sdkRoot, pathDir;
+        QVERIFY(sdk.isValid() && sdkRoot.isValid() && pathDir.isValid());
+        fakeProgram(pathDir.path(), u"scrcpy"_s);
+        fakeProgram(pathDir.path(), u"adb"_s);
+
+        const QByteArray oldHome = qgetenv("ANDROID_HOME");
+        const QByteArray oldRoot = qgetenv("ANDROID_SDK_ROOT");
+        const QByteArray oldIgnore = qgetenv("REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS");
+        const QByteArray oldPath = qgetenv("PATH");
+        struct RestoreEnv {
+            QByteArray h, r, i, p;
+            ~RestoreEnv()
+            {
+                if (h.isEmpty()) qunsetenv("ANDROID_HOME"); else qputenv("ANDROID_HOME", h);
+                if (r.isEmpty()) qunsetenv("ANDROID_SDK_ROOT"); else qputenv("ANDROID_SDK_ROOT", r);
+                if (i.isEmpty()) qunsetenv("REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS"); else qputenv("REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS", i);
+                qputenv("PATH", p);
+            }
+        } restore{oldHome, oldRoot, oldIgnore, oldPath};
+
+        qputenv("ANDROID_HOME", sdk.path().toLocal8Bit());
+        qputenv("ANDROID_SDK_ROOT", sdkRoot.path().toLocal8Bit());
+        const QStringList dirs = tools::extraDirs();
+        QVERIFY(dirs.contains(QDir(sdk.path()).filePath(u"platform-tools"_s)));
+        QVERIFY(dirs.contains(QDir(sdkRoot.path()).filePath(u"platform-tools"_s)));
+
+        qputenv("PATH", pathDir.path().toLocal8Bit());
+        qputenv("REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS", "1");
+        QVERIFY(findScrcpy().isEmpty());
+        QVERIFY(findAdb().isEmpty());
+    }
+
+    void remuxFailureMessageNamesAllKeptFiles()
+    {
+        const QString msg = androidKeptFilesNotice(
+            u"The phone recording was made but could not be finished. The raw file is kept."_s,
+            u"/tmp/phone.mkv"_s,
+            u"/tmp/phone.mic.wav"_s,
+            u"/tmp/phone.logcat.txt"_s);
+        QVERIFY(msg.contains(QDir::toNativeSeparators(u"/tmp/phone.mkv"_s)));
+        QVERIFY(msg.contains(QDir::toNativeSeparators(u"/tmp/phone.mic.wav"_s)));
+        QVERIFY(msg.contains(QDir::toNativeSeparators(u"/tmp/phone.logcat.txt"_s)));
     }
 };
 

@@ -138,6 +138,8 @@ QQuickItem *findItem(QQuickItem *root, const QString &name)
 
 QString fixturePath()
 {
+    if (const QString dir = qEnvironmentVariable("REELBRIEF_FIXTURES_DIR"); !dir.isEmpty())
+        return QDir(dir).filePath(u"macos-session.json"_s);
     // tests/ -> desktop/ -> cross-platform/fixtures
     return QDir(QFileInfo(QStringLiteral(__FILE__)).absolutePath()).filePath(u"../../fixtures/macos-session.json"_s);
 }
@@ -1000,6 +1002,131 @@ private slots:
             QVERIFY(!QFileInfo(m_session + u"/FEEDBACK.md"_s).exists());
         }
     }
+
+    void multiShotReviewBadgesTraversalAndSwitcher()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString shotsDir = dir.filePath(u"screenshots"_s);
+        QVERIFY(QDir().mkpath(shotsDir));
+        const QString img1 = shotsDir + u"/01a.png"_s;
+        const QString img2 = shotsDir + u"/01b.png"_s;
+        const QString img3 = shotsDir + u"/01c.png"_s;
+        const QString img4 = shotsDir + u"/01d.png"_s;
+        QImage px(16, 10, QImage::Format_RGB32);
+        px.fill(Qt::darkGray);
+        for (const QString &p : {img1, img2, img3, img4})
+            QVERIFY(px.save(p));
+
+        const QJsonObject sessionObj{
+            {u"sessionId"_s, u"s-multi"_s},
+            {u"durationSec"_s, 30.0},
+            {u"notes"_s, QJsonArray{
+                QJsonObject{
+                    {u"index"_s, 1},
+                    {u"startSec"_s, 2.0},
+                    {u"text"_s, u"Multiple screenshots here."_s},
+                    {u"isFlagged"_s, true},
+                    {u"shots"_s, QJsonArray{
+                        QJsonObject{{u"imagePath"_s, u"screenshots/01a.png"_s}, {u"timeSec"_s, 2.0}, {u"reason"_s, u"flag"_s}, {u"kind"_s, u"still"_s}},
+                        QJsonObject{{u"imagePath"_s, u"screenshots/01b.png"_s}, {u"timeSec"_s, 5.0}, {u"reason"_s, u"screenChange"_s}, {u"kind"_s, u"change"_s}},
+                        QJsonObject{{u"imagePath"_s, u"screenshots/01c.png"_s}, {u"timeSec"_s, 7.0}, {u"reason"_s, u"screenChange"_s}, {u"kind"_s, u"transient"_s}},
+                        QJsonObject{{u"imagePath"_s, u"screenshots/01d.png"_s}, {u"timeSec"_s, 9.0}, {u"reason"_s, u"context"_s}, {u"kind"_s, u"still"_s}},
+                        QJsonObject{{u"imagePath"_s, u"../outside.png"_s}, {u"timeSec"_s, 10.0}, {u"reason"_s, u"context"_s}, {u"kind"_s, u"still"_s}},
+                    }}
+                }
+            }}
+        };
+        const QByteArray raw = QJsonDocument(sessionObj).toJson();
+        const auto parsed = review::parseSession(raw);
+        QVERIFY(parsed.has_value());
+        QCOMPARE(parsed->notes.size(), 1);
+        QCOMPARE(parsed->notes[0].shots.size(), 5);
+        QCOMPARE(parsed->notes[0].shots[0].badge, u"FLAGGED \u00b7 00:02"_s);
+        QCOMPARE(parsed->notes[0].shots[1].badge, u"AFTER \u00b7 00:05"_s);
+        QCOMPARE(parsed->notes[0].shots[2].badge, u"BRIEF \u00b7 00:07"_s);
+        QCOMPARE(parsed->notes[0].shots[3].badge, u"SCREEN \u00b7 00:09"_s);
+
+        QFile f(dir.filePath(u"session.json"_s));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(raw);
+        f.close();
+
+        // Model filters traversal shot out and refuses openShot outside sessionDir.
+        ReviewModel model;
+        model.setSessionDir(dir.path());
+        QCOMPARE(model.rowCount(), 1);
+        const QVariantList shots = model.data(model.index(0), ReviewModel::ShotsRole).toList();
+        QCOMPARE(shots.size(), 4);
+        QVERIFY(!model.openShot(QUrl::fromLocalFile(QDir::cleanPath(dir.filePath(u"../outside.png"_s)))));
+        QVERIFY(!model.openShot(QUrl(u"https://example.com/a.png"_s)));
+
+        // QML switcher cycles < 1 / 4 > forward and back.
+        Platform platform(false);
+        platform.forceReducedMotion(true);
+        Controller controller(&platform);
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl(u"qrc:/qt/qml/ReelBrief/ReviewWindow.qml"_s));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+        auto *win = qobject_cast<QQuickWindow *>(obj.get());
+        QVERIFY(win != nullptr);
+        win->setProperty("sessionDir", dir.path());
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QTRY_VERIFY(findItem(win->contentItem(), u"shotSwitcher"_s) != nullptr);
+        QQuickItem *switcher = findItem(win->contentItem(), u"shotSwitcher"_s);
+        QVERIFY(switcher->isVisible());
+        QQuickItem *counter = findItem(win->contentItem(), u"shotCounter"_s);
+        QQuickItem *badge = findItem(win->contentItem(), u"shotBadge"_s);
+        QQuickItem *next = findItem(win->contentItem(), u"nextShot"_s);
+        QQuickItem *prev = findItem(win->contentItem(), u"prevShot"_s);
+        QVERIFY(counter && badge && next && prev);
+        QCOMPARE(counter->property("text").toString(), u"1 / 4"_s);
+        QMetaObject::invokeMethod(next, "forceActiveFocus");
+        QTest::keyClick(win, Qt::Key_Space);
+        QTRY_COMPARE(counter->property("text").toString(), u"2 / 4"_s);
+        QMetaObject::invokeMethod(prev, "forceActiveFocus");
+        QTest::keyClick(win, Qt::Key_Space);
+        QTRY_COMPARE(counter->property("text").toString(), u"1 / 4"_s);
+        QTest::keyClick(win, Qt::Key_Space); // wraps cleanly to 4 / 4
+        QTRY_COMPARE(counter->property("text").toString(), u"4 / 4"_s);
+        win->close();
+    }
+
+#ifndef Q_OS_WIN
+    void symlinkShotEscapesAreRejected()
+    {
+        QTemporaryDir outer, session;
+        QVERIFY(outer.isValid() && session.isValid());
+        const QString secretPng = outer.filePath(u"secret.png"_s);
+        QImage img(16, 16, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QVERIFY(img.save(secretPng));
+        QVERIFY(QDir().mkpath(session.filePath(u"screenshots"_s)));
+        const QString linkShot = session.filePath(u"screenshots/escape.png"_s);
+        QVERIFY(QFile::link(secretPng, linkShot));
+        const QString linkDir = session.filePath(u"screenshots/extdir"_s);
+        QVERIFY(QFile::link(outer.path(), linkDir));
+
+        const QByteArray json = R"({"sessionId":"sym","durationSec":5,"notes":[{"index":1,"startSec":1,"text":"t","shots":[
+            {"imagePath":"screenshots/escape.png","timeSec":1,"reason":"flag","kind":"flag"},
+            {"imagePath":"screenshots/extdir/secret.png","timeSec":2,"reason":"change","kind":"change"}]}]})";
+        QFile sf(session.filePath(u"session.json"_s));
+        QVERIFY(sf.open(QIODevice::WriteOnly));
+        sf.write(json);
+        sf.close();
+
+        ReviewModel model;
+        model.setSessionDir(session.path());
+        QCOMPARE(model.rowCount(), 1);
+        const QModelIndex idx = model.index(0);
+        QVERIFY(model.data(idx, ReviewModel::ShotsRole).toList().isEmpty());
+        QVERIFY(!model.data(idx, ReviewModel::ThumbnailRole).toUrl().isValid());
+        QVERIFY(!model.openShot(QUrl::fromLocalFile(linkShot)));
+        QVERIFY(!model.openShot(QUrl::fromLocalFile(linkDir + u"/secret.png"_s)));
+    }
+#endif
 };
 
 int main(int argc, char *argv[])

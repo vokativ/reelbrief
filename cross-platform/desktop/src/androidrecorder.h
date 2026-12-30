@@ -5,6 +5,7 @@
 #include <QList>
 #include <QMetaType>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSize>
 #include <QTimer>
 
@@ -13,18 +14,37 @@
 // voice from this computer's microphone. The brief engine gets the three as --audio / --logs / --log-format
 // android / --start-epoch / --source-label (see RecordingResult).
 
+enum class AndroidTransport { Unknown, Usb, Wifi, Emulator };
+
 // One line of `adb devices -l`.
 struct AndroidDevice {
     QString serial;
     QString model;   // "Pixel 8"; empty when adb did not say
     QString state;   // "device" (usable), "unauthorized" (USB debugging not allowed yet), "offline", ...
+    AndroidTransport transport = AndroidTransport::Unknown;
+    QString transportId;
+
     // "Android · Pixel 8" (the serial when the model is unknown): the name in lists and the brief's source.
     QString label() const;
+    // "USB", "Wi-Fi", "Emulator", or "" when unknown.
+    QString transportLabel() const;
+    // "Pixel 8 · Wi-Fi" / "Pixel 8 · USB" / "Pixel 8" (when Unknown): concise label for the pill.
+    QString pillLabel() const;
+    // "Android · Pixel 8 · Wi-Fi" (plus optional local disambiguator suffix).
+    QString displayTitle(const QString &disambiguator = {}) const;
     // Whether recording can start: the phone is unlocked and trusts this computer.
     bool ready() const { return state == QLatin1String("device"); }
     bool operator==(const AndroidDevice &) const = default;
 };
 Q_DECLARE_METATYPE(AndroidDevice)
+
+// Plain sentence naming every kept file (video, optional microphone WAV, optional device log).
+QString androidKeptFilesNotice(const QString &baseSentence, const QString &videoPath,
+                               const QString &audioPath, const QString &logPath);
+
+// Shared child environment for every adb and scrcpy invocation: strips ADB_TRACE,
+// ANDROID_ADB_SERVER_ADDRESS, and ADB_SERVER_SOCKET so pairing codes and sessions stay local.
+QProcessEnvironment sanitizedAndroidEnv(const QString &adb = {}, const QString &scrcpy = {});
 
 // `adb devices -l` output -> devices, in adb's order. Header, blank and daemon lines ("* daemon started
 // successfully") and anything that is not "<serial> <state> ..." are skipped. Phones that are not ready are kept
@@ -77,15 +97,17 @@ public:
 
     // Start a scan. Ignored while one is running.
     void refresh();
+    void setAdbProgramOverride(const QString &path);
     bool scanning() const { return m_process.state() != QProcess::NotRunning; }
     // The adb of the last scan (the one to use for anything else too); looked up when there was no scan yet.
     QString adbProgram();
     const QList<AndroidDevice> &devices() const { return m_devices; }
 
 signals:
-    // After every scan whose answer differs from the previous one (and after the first). An empty list also means
-    // "adb is missing, hung or failed".
+    // After every scan whose answer differs from the previous one (and after the first).
     void devicesChanged(const QList<AndroidDevice> &devices);
+    // Transient adb failure or timeout: the previously known device list is preserved.
+    void scanFailed(const QString &sentence);
     void scanningChanged(bool scanning);
     // adb cannot be found/started: the plain sentence (androidToolsMissingReason). Sent once until adb is found again.
     void missingTool(const QString &sentence);
@@ -97,6 +119,7 @@ private:
     QProcess m_process;
     QTimer m_timeout;
     QString m_adb;
+    QString m_adbOverride;
     QList<AndroidDevice> m_devices;
     bool m_published = false;
     bool m_reportedMissing = false;

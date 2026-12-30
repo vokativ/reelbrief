@@ -143,6 +143,13 @@ pub fn parse_android_logcat(content: &str, recording_start_epoch: f64) -> Vec<De
         };
 
         let is_error = is_error_entry(&level, &tag, &message);
+        // Fast path: skip known noisy OS daemon lines early when they are not errors or crashes.
+        if !matches!(level.as_str(), "ERROR" | "FATAL")
+            && !is_error
+            && is_exact_noisy_tag(&tag)
+        {
+            continue;
+        }
         entries.push(DeviceLogEntry {
             timestamp_epoch,
             relative_sec: timestamp_epoch - recording_start_epoch,
@@ -325,12 +332,78 @@ fn normalize_ios_level(token: &str) -> String {
     }
 }
 
+/// True if `keyword` appears in `text` bounded by non-word characters (ASCII alphanumeric or `_`).
+fn contains_word(text: &str, keyword: &str) -> bool {
+    let bytes = text.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    text.match_indices(keyword).any(|(start, _)| {
+        let end = start + keyword.len();
+        let left_ok = start == 0 || !is_word(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        left_ok && right_ok
+    })
+}
+
+/// True if `exception` appears (including CamelCase `*Exception`) and is NOT immediately followed
+/// by `:` / `=` / `(` + optional spaces + `none`.
+fn has_non_benign_exception(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    lower.match_indices("exception").any(|(start, _)| {
+        let end = start + "exception".len();
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        if !right_ok {
+            return false;
+        }
+        let after = lower[end..].trim_start();
+        if let Some(rest) = after.strip_prefix([':', '=', '(']) {
+            let val = rest.trim_start();
+            if let Some(tail) = val.strip_prefix("none") {
+                if tail.is_empty() || !is_word(tail.as_bytes()[0]) {
+                    return false;
+                }
+            }
+        }
+        true
+    })
+}
+
+/// True if `error:` appears as a standalone label (not part of a word/namespace) and is NOT followed by `(null)`, `none`, or `0`.
+fn has_non_benign_error_label(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let is_prev_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b':';
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    lower.match_indices("error").any(|(start, _)| {
+        let left_ok = start == 0 || !is_prev_word(bytes[start - 1]);
+        if !left_ok {
+            return false;
+        }
+        let after = lower[start + "error".len()..].trim_start();
+        let Some(rest) = after.strip_prefix(':') else {
+            return false;
+        };
+        let val = rest.trim_start();
+        if val.starts_with("(null)") {
+            return false;
+        }
+        for benign in ["none", "0"] {
+            if let Some(tail) = val.strip_prefix(benign) {
+                if tail.is_empty() || !is_word(tail.as_bytes()[0]) {
+                    return false;
+                }
+            }
+        }
+        true
+    })
+}
+
 /// Keywords that mean something is really broken, at any log level.
 fn has_strong_error_text(lower: &str) -> bool {
     const STRONG_KEYWORDS: &[&str] = &[
         "fatal",
         "crash",
-        "anr ",
+        "crashed",
+        "anr",
         "sigsegv",
         "sigabrt",
         "segmentation fault",
@@ -340,8 +413,7 @@ fn has_strong_error_text(lower: &str) -> bool {
     ];
 
     // "Crashlytics" is an SDK name, not a crash.
-    let text = lower.replace("crashlytics", "");
-    STRONG_KEYWORDS.iter().any(|kw| text.contains(kw)) || has_http_error_status(&text)
+    STRONG_KEYWORDS.iter().any(|kw| contains_word(lower, kw)) || has_http_error_status(lower)
 }
 
 /// True for HTTP 4xx/5xx status codes like `HTTP 500`, `status=404`, `HTTP/1.1 503`, ` 500 `.
@@ -378,8 +450,12 @@ fn has_http_error_status(lower: &str) -> bool {
 
 /// Keywords that only matter when the line is at least a warning: an INFO/DEBUG line that merely
 /// mentions an exception or timeout (e.g. a handled `SettingNotFoundException`) is not an error.
+/// Benign `exception=none` / `error: (null)` / `error: 0` are ignored even on warnings.
 fn has_weak_error_text(lower: &str) -> bool {
-    lower.contains("exception") || lower.contains("timed out") || lower.contains("timeout")
+    has_non_benign_exception(lower)
+        || has_non_benign_error_label(lower)
+        || lower.contains("timed out")
+        || lower.contains("timeout")
 }
 
 fn is_error_entry(level: &str, tag: &str, message: &str) -> bool {
@@ -409,6 +485,59 @@ fn skipped_frames(message_lower: &str) -> Option<u32> {
 
 /// Frame-skip counts at or above this are a real jank problem, not spam.
 const SEVERE_SKIPPED_FRAMES: u32 = 30;
+
+/// Exact case-insensitive OS/framework daemon tags (Android/Pixel & iOS) so short names like
+/// `surface` never drop real app tags like `MySurfaceController`.
+const EXACT_NOISY_TAGS: &[&str] = &[
+    "surface",
+    "adbd",
+    "kernel",
+    "iokit",
+    "hwc-display",
+    "batterydefender",
+    "ecosession",
+    "ecoservice",
+    "ecoservicestatsprovider",
+    "exynosc2h264enccomponent",
+    "modechangeobserver",
+    "featureflagsimplexport",
+    "imelatencylogger",
+    "iwlannetworkstatustracker",
+    "nullbinder",
+    "pixel-thermal",
+    "wifihal",
+    "bthal.activity",
+    "mlconnectedscorer",
+    "fingerprintperf",
+    "displaycontroller",
+    "mdnsreplysender",
+    "activitymanager",
+    "audioflinger",
+    "inetdiagmessage",
+    "temperaturestatesource",
+    "impulsestatesource",
+    "gralloc4",
+    "bufferqueueproducer",
+    "openglrenderer",
+    "mediasafetynet",
+    "wifipolicy",
+    "biomefoundation",
+    "biomestorage",
+    "locationd",
+    "thermalmonitord",
+    "bluetoothd",
+    "backboardd",
+    "duetactivityscheduler",
+    "apppredictioninternal",
+    "remotetextinput",
+    "quartzcore",
+    "widgetrenderer_default",
+];
+
+fn is_exact_noisy_tag(tag: &str) -> bool {
+    let lower = tag.to_ascii_lowercase();
+    EXACT_NOISY_TAGS.contains(&lower.as_str())
+}
 
 fn is_noisy_entry(entry: &DeviceLogEntry) -> bool {
     // Lower-case substrings of OS/framework tags that flood logs.
@@ -458,7 +587,8 @@ fn is_noisy_entry(entry: &DeviceLogEntry) -> bool {
         }
     }
 
-    NOISY_TAGS.iter().any(|noisy| tag.contains(noisy))
+    EXACT_NOISY_TAGS.contains(&tag.as_str())
+        || NOISY_TAGS.iter().any(|noisy| tag.contains(noisy))
         || NOISY_MESSAGES.iter().any(|noisy| msg.contains(noisy))
 }
 
@@ -720,5 +850,60 @@ mod tests {
         assert_eq!(slice.len(), 2);
         assert_eq!(slice[0].message, "Spinner shown (repeated 30x)");
         assert_eq!(slice[1].message, "Button tapped");
+    }
+
+    #[test]
+    fn pixel_noisy_tags_filtered_while_app_tags_and_crashes_kept() {
+        let sample = "\
+1700000009.000000  100  100 I adbd    : adbd service requested 'sync:'
+1700000009.100000  100  100 I pixel-thermal: temp=35
+1700000009.200000  100  100 I BatteryDefender: status ok
+1700000009.300000  100  100 D hwc-display: refresh 60
+1700000009.400000  100  100 I ActivityManager: Start proc com.example
+1700000009.500000  100  100 D WifiHAL : scan done
+1700000009.600000  100  100 I Surface : buffer stats
+1700000009.700000  100  100 I MySurfaceController: rendered checkout
+1700000009.800000  100  100 F ActivityManager: FATAL crash in daemon
+";
+        let entries = parse_android_logcat(sample, 1_700_000_000.0);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].tag, "MySurfaceController");
+        assert_eq!(entries[1].tag, "ActivityManager");
+        assert_eq!(entries[1].level, "FATAL");
+        let slice = slice_logs_for_moment(&entries, 10.0, 25);
+        assert_eq!(slice.len(), 2);
+    }
+
+    #[test]
+    fn benign_exception_and_error_labels_are_not_flagged() {
+        assert!(!is_error_entry("INFO", "App", "exception=none"));
+        assert!(!is_error_entry("WARN", "App", "exception: none"));
+        assert!(!is_error_entry("WARN", "App", "exception(none)"));
+        assert!(!is_error_entry("WARN", "App", "error: (null)"));
+        assert!(!is_error_entry("WARN", "App", "error: none"));
+        assert!(!is_error_entry("WARN", "App", "error: 0"));
+        assert!(!is_error_entry("INFO", "App", "canread flag set"));
+        assert!(is_error_entry("WARN", "App", "NullPointerException in adapter"));
+        assert!(is_error_entry("WARN", "App", "error: connection refused"));
+        assert!(is_error_entry("INFO", "App", "HTTP 500 Internal Server Error"));
+        assert!(is_error_entry("ERROR", "App", "plain error"));
+    }
+
+    #[test]
+    fn parses_ten_thousand_logcat_lines_cleanly() {
+        let mut buf = String::with_capacity(10_000 * 64);
+        for i in 0..9990 {
+            buf.push_str(&format!(
+                "1700000009.{i:06}  123  456 I adbd    : heartbeat {i}\n"
+            ));
+        }
+        for i in 0..10 {
+            buf.push_str(&format!(
+                "1700000009.999{i:03}  123  456 I AppTag  : event {i}\n"
+            ));
+        }
+        let entries = parse_android_logcat(&buf, 1_700_000_000.0);
+        assert_eq!(entries.len(), 10);
+        assert!(entries.iter().all(|e| e.tag == "AppTag"));
     }
 }

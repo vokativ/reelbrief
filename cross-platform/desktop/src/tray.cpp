@@ -154,9 +154,12 @@ Tray::Tray(Controller *controller, QObject *parent) : QObject(parent), m_control
     m_menu.addAction(tr("About ReelBrief"), this, &Tray::showAbout);
     m_menu.addAction(tr("Quit"), m_controller, &Controller::quit);
     m_tray.setContextMenu(&m_menu);
+    connect(&m_menu, &QMenu::aboutToShow, this, [this] { m_controller->markTrayConfirmed(); });
     connect(&m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger)
+        if (reason == QSystemTrayIcon::Trigger) {
+            m_controller->markTrayConfirmed();
             m_controller->togglePanel();
+        }
     });
     connect(m_controller, &Controller::recordingChanged, this, &Tray::update);
     connect(m_controller, &Controller::phaseChanged, this, &Tray::update);

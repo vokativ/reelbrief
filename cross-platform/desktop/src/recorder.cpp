@@ -245,6 +245,7 @@ public:
         result.startEpochMs = m_startEpochMs;
         result.microphone = m_options.microphone;
         result.computerSound = m_options.computerSound;
+        result.error = qEnvironmentVariable("REELBRIEF_FAKE_RESULT_ERROR");
         emit finished(result);
     }
 

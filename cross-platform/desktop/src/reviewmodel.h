@@ -18,6 +18,12 @@ class QTimer;
 // session.json are always rewritten by the same code that made them.
 namespace review {
 
+struct Shot {
+    QString path;  // path inside the session folder (wider context view when present, else imagePath)
+    QString badge; // e.g. "FLAGGED · 00:12", "AFTER · 00:08", "BRIEF · 00:05", "SCREEN · 00:03"
+    bool operator==(const Shot &) const = default;
+};
+
 struct Note {
     int index = 0; // the note's number in session.json (what edits.json names it by)
     double startSec = 0;
@@ -30,6 +36,7 @@ struct Note {
     bool flagged = false;
     int shotCount = 0;
     QString thumbnail;  // the first picture's path inside the session folder (its wider view when it has one), empty = none
+    QList<Shot> shots;  // every picture of this note (for the < 1 / N > switcher)
     QString displayText() const { return hasEditedText ? editedText : text; }
     bool operator==(const Note &) const = default;
 };
@@ -107,6 +114,8 @@ public:
         ShotCountRole,                 // int
         FlaggedRole,                   // bool
         EditedRole,                    // bool: this note differs from what was loaded
+        ShotsRole,                     // QVariantList of {url: QUrl, badge: QString}
+        ShotBadgeRole,                 // string: badge of the first valid shot
     };
 
     explicit ReviewModel(QObject *parent = nullptr);
@@ -141,6 +150,8 @@ public:
     Q_INVOKABLE void save();
     // Reads the notes from disk again, dropping every unsaved change (the window is shown again for the same brief).
     Q_INVOKABLE void reload();
+    // Opens one screenshot from inside this session folder (rejects anything outside it).
+    Q_INVOKABLE bool openShot(const QUrl &url);
 
 signals:
     void sessionDirChanged();
@@ -168,6 +179,7 @@ private:
     review::Session m_loadedSession;      // as on disk when the window opened
     QList<review::Note> m_notes;          // as the user has them now
     QList<QUrl> m_thumbs;                 // per note: the picture's file, empty when it has none or the file is gone
+    QList<QVariantList> m_noteShots;      // per note: [{url, badge}] validated inside m_sessionDir
     QHash<int, QString> m_suggested;      // note number -> suggested type
     QProcess *m_save = nullptr;
     QProcess *m_suggest = nullptr;

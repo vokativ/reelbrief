@@ -32,7 +32,7 @@ private:
     void launch();
     void pollFirstFrame();
     std::optional<qint64> readFirstFrame() const;
-    void onGsrFinished();
+    void onGsrFinished(int code, QProcess::ExitStatus status);
     void afterStop();
     void remux();
     void finish(const RecordingResult &result);

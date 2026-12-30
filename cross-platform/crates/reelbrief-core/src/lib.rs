@@ -133,6 +133,44 @@ pub enum ProcessingStage {
     CleaningUp,
 }
 
+impl ProcessingStage {
+    /// Structured 4-step JSON object emitted when `reelbrief-cli --progress-json` is set.
+    pub fn to_progress_json(self) -> serde_json::Value {
+        let (step, title, detail) = match self {
+            Self::ReadingRecording | Self::Transcribing => (
+                1,
+                "Transcribing voice",
+                "Listening locally on this computer...".to_string(),
+            ),
+            Self::ScanningVideo => (
+                2,
+                "Scanning recording",
+                "Looking for screen changes...".to_string(),
+            ),
+            Self::AnalyzingFrames { current, total } => (
+                3,
+                "Capturing screenshots",
+                if total > 0 {
+                    format!("Note {current} of {total}")
+                } else {
+                    "Picking key moments...".to_string()
+                },
+            ),
+            Self::WritingReport | Self::CleaningUp => (
+                4,
+                "Writing your brief",
+                "Saving notes & AI prompt...".to_string(),
+            ),
+        };
+        serde_json::json!({
+            "step": step,
+            "total": 4,
+            "title": title,
+            "detail": detail,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProcessResult {
     pub session_dir: PathBuf,
@@ -145,9 +183,62 @@ pub struct ProcessResult {
     pub screenshots_dir: PathBuf,
     /// Where the recording was kept (only with `keep_video`).
     pub kept_video_path: Option<PathBuf>,
+    /// Where the `.srt` subtitle file was written (only with `keep_video` and `write_subtitles`).
+    pub subtitle_path: Option<PathBuf>,
+    /// Why the `.srt` subtitle file could not be written (non-fatal to the brief itself).
+    pub subtitle_error: Option<String>,
     pub metadata: SessionMetadata,
     pub whisper_backend: HardwareBackend,
     pub prompt: String,
+}
+
+/// Settings for standalone Video-mode subtitle generation (`reelbrief-cli subtitles`).
+#[derive(Debug, Clone)]
+pub struct SubtitleConfig {
+    pub video_path: PathBuf,
+    pub separate_audio_path: Option<PathBuf>,
+    pub whisper: WhisperConfig,
+}
+
+/// Outcome of [`generate_subtitles`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubtitleOutcome {
+    Written(PathBuf),
+    NoSpeech,
+    NoMicrophone,
+    ToolsMissing { tool: String },
+    AlreadyExists(PathBuf),
+}
+
+impl SubtitleOutcome {
+    /// JSON payload printed by `reelbrief-cli subtitles`.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Written(path) => serde_json::json!({
+                "version": 1,
+                "outcome": "written",
+                "path": path.to_string_lossy(),
+            }),
+            Self::NoSpeech => serde_json::json!({
+                "version": 1,
+                "outcome": "noSpeech",
+            }),
+            Self::NoMicrophone => serde_json::json!({
+                "version": 1,
+                "outcome": "noMicrophone",
+            }),
+            Self::ToolsMissing { tool } => serde_json::json!({
+                "version": 1,
+                "outcome": "toolsMissing",
+                "tool": tool,
+            }),
+            Self::AlreadyExists(path) => serde_json::json!({
+                "version": 1,
+                "outcome": "alreadyExists",
+                "path": path.to_string_lossy(),
+            }),
+        }
+    }
 }
 
 /// Run the full local ReelBrief post-processing pipeline on a recording.
@@ -261,6 +352,12 @@ pub fn write_receipt(
         object.insert(
             "job".to_string(),
             serde_json::Value::String(job.to_string()),
+        );
+    }
+    if let (Some(err), Some(object)) = (result.subtitle_error.as_deref(), body.as_object_mut()) {
+        object.insert(
+            "subtitleError".to_string(),
+            serde_json::Value::String(err.to_string()),
         );
     }
     publish_receipt_bytes(receipt, &serde_json::to_vec(&body)?)
@@ -413,15 +510,7 @@ pub fn process_session_with_progress(
     let screenshots_dir = session_dir.join("screenshots");
     fs::create_dir_all(&screenshots_dir)?;
 
-    let work_dir = env::temp_dir().join(format!("reelbrief-work-{}", unique_suffix()));
-    // Fails if it already exists; on Unix only the owner can enter it (it holds the transcript).
-    {
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&work_dir)?;
-    }
+    let work_dir = create_private_work_dir()?;
     let result = run_pipeline(
         config,
         &feedback_root,
@@ -431,6 +520,112 @@ pub fn process_session_with_progress(
     );
     let _ = fs::remove_dir_all(&work_dir);
     result
+}
+
+fn create_private_work_dir() -> std::io::Result<PathBuf> {
+    let work_dir = env::temp_dir().join(format!("reelbrief-work-{}", unique_suffix()));
+    // Fails if it already exists; on Unix only the owner can enter it (it holds the transcript).
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&work_dir)?;
+    Ok(work_dir)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    let meta = fs::metadata(path)?;
+    Ok(FileIdentity {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        dev: std::os::unix::fs::MetadataExt::dev(&meta),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
+/// Generate a standalone `.srt` next to a finished Video-mode recording without creating a brief,
+/// screenshots, or modifying/removing the video. Never downloads tools or models.
+pub fn generate_subtitles(config: &SubtitleConfig) -> Result<SubtitleOutcome, CoreError> {
+    if !config.video_path.is_file() {
+        return Err(CoreError::VideoNotFound(config.video_path.clone()));
+    }
+    let original_id = file_identity(&config.video_path)?;
+    let srt_path = config.video_path.with_extension("srt");
+    if fs::symlink_metadata(&srt_path).is_ok() {
+        return Ok(SubtitleOutcome::AlreadyExists(srt_path));
+    }
+
+    let (audio_source, voice_stream) = if let Some(audio) = config.separate_audio_path.as_deref() {
+        if !audio.is_file() {
+            return Err(CoreError::AudioNotFound(audio.to_path_buf()));
+        }
+        let streams = media::audio_streams(audio)?;
+        (audio, media::transcription_stream(&streams))
+    } else {
+        let streams = media::audio_streams(&config.video_path)?;
+        // Video-mode subtitles require an exact "Microphone" track; computer sound and unnamed
+        // tracks are never transcribed.
+        (
+            config.video_path.as_path(),
+            media::strict_microphone_stream(&streams),
+        )
+    };
+    let Some(voice_stream) = voice_stream else {
+        return Ok(SubtitleOutcome::NoMicrophone);
+    };
+
+    // Check tools without downloading anything.
+    let whisper_bin = match config.whisper.binary_path.as_deref() {
+        Some(explicit) => explicit.is_file().then(|| explicit.to_path_buf()),
+        None => deps::find_whisper_cli(),
+    };
+    if whisper_bin.is_none() {
+        return Ok(SubtitleOutcome::ToolsMissing {
+            tool: "whisper-cli".to_string(),
+        });
+    }
+    if !deps::is_valid_model_file(&config.whisper.model_path) {
+        return Ok(SubtitleOutcome::ToolsMissing {
+            tool: "voice model".to_string(),
+        });
+    }
+
+    let work_dir = create_private_work_dir()?;
+    let run = (|| -> Result<Vec<TranscriptWord>, CoreError> {
+        let wav_path = work_dir.join("audio_16k.wav");
+        media::extract_audio_wav(audio_source, &wav_path, voice_stream)?;
+        let (words, _) = whisper::transcribe_words(&wav_path, &config.whisper)?;
+        Ok(words)
+    })();
+    let _ = fs::remove_dir_all(&work_dir);
+    let words = run?;
+
+    let text = subtitles::srt(&words);
+    if text.is_empty() {
+        return Ok(SubtitleOutcome::NoSpeech);
+    }
+    if file_identity(&config.video_path).ok().as_ref() != Some(&original_id) {
+        return Err(CoreError::VideoNotFound(config.video_path.clone()));
+    }
+    match subtitles::write_srt_no_replace(&text, &srt_path) {
+        Ok(()) => Ok(SubtitleOutcome::Written(srt_path)),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(SubtitleOutcome::AlreadyExists(srt_path))
+        }
+        Err(err) => Err(CoreError::Io(err)),
+    }
 }
 
 fn run_pipeline(
@@ -508,6 +703,18 @@ fn run_pipeline(
 
     // 4. Flags (hotkey/button + spoken "flag this"), clicks, notes
     let (voice_flag_times, spoken_words) = segmenter::extract_voice_flags(&words);
+    // Android scrcpy stops writing frames when the screen is static at the end of a recording,
+    // so spoken words and flags can legitimately extend past `duration_sec`.
+    let audio_duration = config
+        .separate_audio_path
+        .as_deref()
+        .and_then(|p| media::duration(p).ok())
+        .unwrap_or(0.0);
+    let max_timeline_sec = duration_sec
+        .max(audio_duration)
+        .max(spoken_words.last().map_or(0.0, |w| w.end_sec))
+        + 2.0;
+    let is_android_log = config.device_log_platform == Some(DeviceLogPlatform::AndroidLogcat);
     let mut events: Vec<SessionEvent> = config
         .event_log
         .as_ref()
@@ -518,7 +725,13 @@ fn run_pipeline(
             .iter()
             .map(|&t| SessionEvent::flag(t, FlagSource::Voice)),
     );
-    events.retain(|e| e.time_sec >= 0.0 && e.time_sec <= duration_sec + 1.0);
+    events.retain(|e| {
+        if e.kind == SessionEventKind::Flag {
+            e.time_sec >= 0.0 && (is_android_log || e.time_sec <= max_timeline_sec)
+        } else {
+            e.time_sec >= 0.0 && e.time_sec <= duration_sec + 1.0
+        }
+    });
     events.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     let flag_times: Vec<f64> = events
         .iter()
@@ -667,11 +880,22 @@ fn run_pipeline(
 
     // 7. Keep the raw recording (moved or copied into the session folder)
     on_progress(ProcessingStage::CleaningUp);
+    let mut subtitle_path = None;
+    let mut subtitle_error = None;
     let kept_video_path = if config.keep_video {
         let kept = keep_recording(config, session_dir, voice_stream)?;
         if config.write_subtitles {
             // Subtitles next to the kept video, like macOS (players, YouTube, a starting point for the AI)
-            let _ = subtitles::write_next_to(&metadata.words, &kept);
+            match subtitles::write_next_to(&metadata.words, &kept) {
+                Ok(path) => subtitle_path = path,
+                Err(err) => {
+                    eprintln!(
+                        "[reelbrief] Could not save subtitles next to {}: {err}",
+                        kept.display()
+                    );
+                    subtitle_error = Some(err.to_string());
+                }
+            }
         }
         Some(kept)
     } else {
@@ -699,6 +923,8 @@ fn run_pipeline(
         latest_link,
         screenshots_dir,
         kept_video_path,
+        subtitle_path,
+        subtitle_error,
         metadata,
         whisper_backend: config.whisper.backend,
         prompt,
@@ -1518,9 +1744,15 @@ mod tests {
             "-map",
             "1:a",
         ];
-        let meta = title.map(|t| format!("title={t}"));
-        if let Some(meta) = &meta {
-            args.extend(["-metadata:s:a:0", meta]);
+        let title_meta = title.map(|t| format!("title={t}"));
+        let handler_meta = title.map(|t| format!("handler_name={t}"));
+        if let (Some(title_meta), Some(handler_meta)) = (&title_meta, &handler_meta) {
+            args.extend([
+                "-metadata:s:a:0",
+                title_meta,
+                "-metadata:s:a:0",
+                handler_meta,
+            ]);
         }
         args.extend(["-c:v", "mpeg4", "-c:a", "aac", path.to_str().unwrap()]);
         assert!(ffmpeg_ok(&args));
@@ -1691,6 +1923,241 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&fresh).unwrap()).unwrap();
         assert_eq!(json["version"], 1);
         assert!(json.get("job").is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    fn make_fake_whisper(dir: &Path, name: &str, json_body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join(name);
+        let body = format!(
+            "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-of\" ]; then out=\"$2\"; shift 2; else shift; fi\ndone\nprintf '%s' '{json_body}' > \"${{out}}.json\"\n"
+        );
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn make_fake_model(dir: &Path) -> PathBuf {
+        let model = dir.join("custom-model.bin");
+        let mut f = fs::File::create(&model).unwrap();
+        std::io::Write::write_all(&mut f, b"lmgg").unwrap();
+        f.set_len(2 * 1024 * 1024).unwrap();
+        model
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn generate_subtitles_checks_track_rules_tools_existing_and_writes_srt() {
+        let base = env::temp_dir().join(format!("reelbrief-subjob-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let model = make_fake_model(&base);
+        let whisper_json = r#"{"result":{"language":"en"},"transcription":[{"offsets":{"from":500,"to":900},"text":" Hello"},{"offsets":{"from":900,"to":1400},"text":" world."}]}"#;
+        let whisper_bin = make_fake_whisper(&base, "fake-whisper-cli", whisper_json);
+        let empty_bin = make_fake_whisper(
+            &base,
+            "fake-whisper-empty",
+            r#"{"result":{"language":"en"},"transcription":[]}"#,
+        );
+
+        let computer_only = base.join("computer.mp4");
+        audio_video(&computer_only, Some("Computer sound"));
+        let unnamed = base.join("unnamed.mp4");
+        audio_video(&unnamed, None);
+        let mic_video = base.join("mic.mp4");
+        audio_video(&mic_video, Some("Microphone"));
+
+        let base_cfg = |video: &Path, bin: Option<PathBuf>, model_path: PathBuf| SubtitleConfig {
+            video_path: video.to_path_buf(),
+            separate_audio_path: None,
+            whisper: WhisperConfig {
+                binary_path: bin,
+                model_path,
+                language: Some("en".into()),
+                prompt: None,
+                threads: None,
+                backend: HardwareBackend::Cpu,
+            },
+        };
+
+        // Computer sound only and unnamed track must yield NoMicrophone
+        assert_eq!(
+            generate_subtitles(&base_cfg(&computer_only, Some(whisper_bin.clone()), model.clone())).unwrap(),
+            SubtitleOutcome::NoMicrophone
+        );
+        assert_eq!(
+            generate_subtitles(&base_cfg(&unnamed, Some(whisper_bin.clone()), model.clone())).unwrap(),
+            SubtitleOutcome::NoMicrophone
+        );
+
+        // Missing whisper binary or damaged model -> ToolsMissing
+        assert_eq!(
+            generate_subtitles(&base_cfg(&mic_video, Some(base.join("missing-whisper")), model.clone())).unwrap(),
+            SubtitleOutcome::ToolsMissing {
+                tool: "whisper-cli".to_string()
+            }
+        );
+        let bad_model = base.join("bad.bin");
+        fs::write(&bad_model, b"<html>error</html>").unwrap();
+        assert_eq!(
+            generate_subtitles(&base_cfg(&mic_video, Some(whisper_bin.clone()), bad_model)).unwrap(),
+            SubtitleOutcome::ToolsMissing {
+                tool: "voice model".to_string()
+            }
+        );
+
+        // Empty transcript -> NoSpeech (no .srt written)
+        assert_eq!(
+            generate_subtitles(&base_cfg(&mic_video, Some(empty_bin), model.clone())).unwrap(),
+            SubtitleOutcome::NoSpeech
+        );
+        assert!(!mic_video.with_extension("srt").exists());
+
+        // Real transcript -> Written next to the video
+        let written = generate_subtitles(&base_cfg(&mic_video, Some(whisper_bin.clone()), model.clone())).unwrap();
+        let expected_srt = mic_video.with_extension("srt");
+        assert_eq!(written, SubtitleOutcome::Written(expected_srt.clone()));
+        let srt_text = fs::read_to_string(&expected_srt).unwrap();
+        assert!(srt_text.contains("Hello world."), "{srt_text}");
+
+        // Existing .srt -> AlreadyExists and untouched
+        assert_eq!(
+            generate_subtitles(&base_cfg(&mic_video, Some(whisper_bin), model)).unwrap(),
+            SubtitleOutcome::AlreadyExists(expected_srt.clone())
+        );
+        assert_eq!(fs::read_to_string(&expected_srt).unwrap(), srt_text);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn late_flags_past_static_video_tail_are_preserved() {
+        let base = env::temp_dir().join(format!("reelbrief-lateflag-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let video = base.join("short.mp4");
+        audio_video(&video, Some("Microphone")); // 2s video
+        let model = make_fake_model(&base);
+        // Spoken words extend to 5.0s; flag at 4.5s must survive even though video duration is 2.0s.
+        let whisper_json = r#"{"result":{"language":"en"},"transcription":[{"offsets":{"from":4000,"to":4500},"text":" Late"},{"offsets":{"from":4500,"to":5000},"text":" note."}]}"#;
+        let whisper_bin = make_fake_whisper(&base, "fake-whisper-cli", whisper_json);
+        let mut config = ProcessConfig::new(video, base.join("project"));
+        config.whisper.binary_path = Some(whisper_bin);
+        config.whisper.model_path = model;
+        config.whisper.backend = HardwareBackend::Cpu;
+        config.event_log = Some(RecordingEventLog {
+            events: vec![SessionEvent::flag(4.5, FlagSource::Hotkey)],
+            ..Default::default()
+        });
+        let result = process_session(&config).unwrap();
+        assert_eq!(result.metadata.flagged_count(), 1);
+        assert!(result.metadata.events.iter().any(|e| e.kind == SessionEventKind::Flag && (e.time_sec - 4.5).abs() < 1e-6));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn brief_with_video_records_subtitle_error_instead_of_ignoring_it() {
+        let base = env::temp_dir().join(format!("reelbrief-suberr-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let video = base.join("clip.mp4");
+        audio_video(&video, Some("Microphone"));
+        let model = make_fake_model(&base);
+        let whisper_json = r#"{"result":{"language":"en"},"transcription":[{"offsets":{"from":100,"to":600},"text":" Hello."}]}"#;
+        let whisper_bin = make_fake_whisper(&base, "fake-whisper-cli", whisper_json);
+
+        // First create a receipt test where we verify subtitle_error field is omitted when None
+        let mut config = ProcessConfig::new(video, base.join("project"));
+        config.keep_video = true;
+        config.keep_copy = true;
+        config.write_subtitles = true;
+        config.whisper.binary_path = Some(whisper_bin);
+        config.whisper.model_path = model;
+        config.whisper.backend = HardwareBackend::Cpu;
+        let result = process_session(&config).unwrap();
+        assert!(result.subtitle_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(result.subtitle_error.is_none());
+
+        // Calling write_receipt with a populated subtitle_error includes "subtitleError"
+        let mut failed_result = result.clone();
+        failed_result.subtitle_error = Some("permission denied".to_string());
+        let receipt = base.join("r.json");
+        write_receipt(&receipt, &config.video_path, None, &failed_result).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(json["subtitleError"], "permission denied");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn silent_android_static_tail_flag_is_preserved() {
+        let base = env::temp_dir().join(format!("reelbrief-androidtail-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let video = base.join("static.mp4");
+        audio_video(&video, Some("Microphone")); // 2s video
+        let model = make_fake_model(&base);
+        let empty_whisper = make_fake_whisper(&base, "fake-whisper-empty", r#"{"result":{"language":"en"},"transcription":[]}"#);
+        let mut config = ProcessConfig::new(video, base.join("project"));
+        config.whisper.binary_path = Some(empty_whisper);
+        config.whisper.model_path = model;
+        config.whisper.backend = HardwareBackend::Cpu;
+        config.device_log_platform = Some(DeviceLogPlatform::AndroidLogcat);
+        config.event_log = Some(RecordingEventLog {
+            events: vec![SessionEvent::flag(7.5, FlagSource::Hotkey)],
+            ..Default::default()
+        });
+        let result = process_session(&config).unwrap();
+        assert_eq!(result.metadata.flagged_count(), 1);
+        assert!(result
+            .metadata
+            .events
+            .iter()
+            .any(|e| e.kind == SessionEventKind::Flag && (e.time_sec - 7.5).abs() < 1e-6));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn generate_subtitles_refuses_replacement_video() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = env::temp_dir().join(format!("reelbrief-replacevid-{}", unique_suffix()));
+        fs::create_dir_all(&base).unwrap();
+        let video = base.join("clip.mp4");
+        audio_video(&video, Some("Microphone"));
+        let replacement = base.join("replacement.mp4");
+        audio_video(&replacement, Some("Microphone"));
+        let model = make_fake_model(&base);
+
+        // Fake whisper replaces video.mp4 with a different inode mid-transcription.
+        let script = base.join("replace-whisper.sh");
+        let body = format!(
+            "#!/bin/sh\n\
+             out=\"\"\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = \"-of\" ]; then out=\"$2\"; shift 2; else shift; fi\n\
+             done\n\
+             mv \"{}\" \"{}\"\n\
+             printf '%s' '{{\"result\":{{\"language\":\"en\"}},\"transcription\":[{{\"offsets\":{{\"from\":100,\"to\":600}},\"text\":\" Hello.\"}}]}}' > \"$out.json\"\n",
+            replacement.display(),
+            video.display()
+        );
+        fs::write(&script, body).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let cfg = SubtitleConfig {
+            video_path: video.clone(),
+            separate_audio_path: None,
+            whisper: WhisperConfig {
+                binary_path: Some(script),
+                model_path: model,
+                backend: HardwareBackend::Cpu,
+                ..Default::default()
+            },
+        };
+        let err = generate_subtitles(&cfg).unwrap_err();
+        assert!(matches!(err, CoreError::VideoNotFound(_)), "unexpected err: {err:?}");
+        assert!(!video.with_extension("srt").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

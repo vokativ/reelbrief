@@ -32,6 +32,16 @@ def esc(s):
     return str(s).replace("|", "\\|").replace("\n", " ")
 
 
+def tested_label(d, is_comp=False):
+    date = d.get("DATE", "")[:10] or "?"
+    if is_comp:
+        ver = "1.2.0" if date >= "2026-12-30" else "pre-1.2.0"
+    else:
+        raw = d.get("VERSION_OUTPUT", "").strip()
+        ver = raw.removeprefix("reelbrief-desktop ").strip() if raw else "?"
+    return f"{ver} ({date})"
+
+
 def shots(i):
     d = os.path.join(res, i, "shots")
     if not os.path.isdir(d):
@@ -47,8 +57,8 @@ out.append("Generated %s from `results/<id>/summary.env` by `report.py`; produce
            "What the checks prove and what they cannot: see `README.md`.\n" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 out.append("## Build matrix (offscreen: configure, build, ctest, `--screenshot`)\n")
-out.append("| distro (image) | Qt | LayerShellQt | QtDBus | build | tests | `--screenshot` | PNGs equal to docs/shots | issues |")
-out.append("|---|---|---|---|---|---|---|---|---|")
+out.append("| distro (image) | tested | Qt | LayerShellQt | QtDBus | build | tests | `--screenshot` | PNGs equal to docs/shots | issues |")
+out.append("|---|---|---|---|---|---|---|---|---|---|")
 for i in BUILD_ORDER:
     d = builds[i]
     if d is None:
@@ -62,8 +72,8 @@ for i in BUILD_ORDER:
         issues.append("missing libs: " + d["MISSING_LIBS"])
     if d.get("RUN_RC"):
         issues.append("container exited %s (124/137 = timeout)" % d["RUN_RC"])
-    out.append("| %s (%s) | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-        i, esc(d.get("OS", "?")), d.get("QT_VERSION", "?"), d.get("LAYER_SHELL", "?"), d.get("DBUS", "?"),
+    out.append("| %s (%s) | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+        i, esc(d.get("OS", "?")), tested_label(d, False), d.get("QT_VERSION", "?"), d.get("LAYER_SHELL", "?"), d.get("DBUS", "?"),
         d.get("BUILD", "?"), (d.get("TESTS", "-") + " (" + d.get("TEST_DETAIL", "").strip() + ")") if d.get("TEST_DETAIL") else d.get("TESTS", "-"),
         d.get("SHOTS", "-"), d.get("SHOTS_IDENTICAL_TO_DOCS", "-"), esc("; ".join(issues)) or "none"))
 out.append("")
@@ -72,8 +82,8 @@ out.append("## Desktops and compositors (headless, inside containers)\n")
 out.append("Each desktop runs twice: `nohost` = no StatusNotifier tray host in the session, `host` = a tray host (real where the "
            "container can run one, otherwise a mock watcher). Commands = `--status/--toggle/--flag/--panel/--copy/--toggle/--quit` replies, "
            "exit codes, the stderr contract, `--quit` exit 0 and exit 2 afterwards.\n")
-out.append("| desktop | compositor | image base | Qt | LayerShellQt | build | pill-surface (nohost / host) | expected | layer-shell global | commands (nohost / host) | screen grabs | issues |")
-out.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+out.append("| desktop | tested | compositor | image base | Qt | LayerShellQt | build | pill-surface (nohost / host) | expected | layer-shell global | commands (nohost / host) | screen grabs | issues |")
+out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for i in COMP_ORDER:
     d = comps[i]
     if d is None:
@@ -84,8 +94,8 @@ for i in COMP_ORDER:
         issues.insert(0, "build: " + d.get("BUILD_ERRORS", d.get("BUILD", "?")))
     if d.get("RUN_RC"):
         issues.append("container exited %s (124/137 = timeout)" % d["RUN_RC"])
-    out.append("| %s | %s | %s | %s | %s | %s | %s / %s | %s | %s | %s / %s | %s / %s | %s |" % (
-        esc(d.get("DESKTOP", i)), esc(d.get("COMPOSITOR", "?")), BASE[i], d.get("QT_VERSION", "?"), d.get("LAYER_SHELL", "?"),
+    out.append("| %s | %s | %s | %s | %s | %s | %s | %s / %s | %s | %s | %s / %s | %s / %s | %s |" % (
+        esc(d.get("DESKTOP", i)), tested_label(d, True), esc(d.get("COMPOSITOR", "?")), BASE[i], d.get("QT_VERSION", "?"), d.get("LAYER_SHELL", "?"),
         d.get("BUILD", "?"), d.get("nohost_SURFACE", "-"), d.get("host_SURFACE", "-"), expected,
         d.get("nohost_LAYER_SHELL_GLOBAL", "n/a (X11)"),
         d.get("nohost_COMMANDS", "-"), d.get("host_COMMANDS", "-"),

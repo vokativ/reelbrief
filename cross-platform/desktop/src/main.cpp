@@ -14,8 +14,10 @@
 #include <QFile>
 #include <QQuickWindow>
 #include <QSocketNotifier>
+#include <QSystemTrayIcon>
 #include <QThread>
 #include <QTextStream>
+#include <QTimer>
 
 #include <optional>
 
@@ -50,6 +52,7 @@ const char kUsage[] =
     "  --copy             copy the AI prompt to the clipboard\n"
     "  --quit             quit the running instance\n"
     "  --screenshot DIR   render the pill and panel offscreen into DIR/pill-*.png, DIR/panel-*.png\n"
+    "  --screenshot-all D render the 6 baseline images plus 8 extended UI state PNGs into D\n"
     "  --mic-probe [FILE] print what Windows says about this app's microphone access as one line of JSON (also into FILE)\n"
     "  --version, --help\n";
 
@@ -103,7 +106,7 @@ void forceOffscreenRendering()
         qputenv("REELBRIEF_FAKE_RECORDER", "1");
 }
 
-int runScreenshots(int argc, char *argv[], const QString &dir)
+int runScreenshots(int argc, char *argv[], const QString &dir, bool extended = false)
 {
     forceOffscreenRendering();
     QGuiApplication app(argc, argv);
@@ -115,7 +118,10 @@ int runScreenshots(int argc, char *argv[], const QString &dir)
     platform.forceBodyFamily(u"JetBrains Mono"_s);
     platform.forceReducedMotion(true);
     Controller controller(&platform);
-    for (const QString &path : renderScreenshots(controller, platform, dir))
+    const QStringList paths = extended
+        ? renderAllScreenshots(controller, platform, dir)
+        : renderScreenshots(controller, platform, dir);
+    for (const QString &path : paths)
         QTextStream(stdout) << path << '\n';
     return 0;
 }
@@ -158,7 +164,14 @@ int main(int argc, char *argv[])
             QTextStream(stderr) << "--screenshot needs a directory\n";
             return 1;
         }
-        return runScreenshots(argc, argv, args.at(i + 1));
+        return runScreenshots(argc, argv, args.at(i + 1), false);
+    }
+    if (const int i = int(args.indexOf(u"--screenshot-all"_s)); i >= 0) {
+        if (i + 1 >= args.size()) {
+            QTextStream(stderr) << "--screenshot-all needs a directory\n";
+            return 1;
+        }
+        return runScreenshots(argc, argv, args.at(i + 1), true);
     }
     // --mic-probe [FILE]: the oracles for the microphone access of this app (see the README). Needs no running instance;
     // FILE is for a program started inside the MSIX package, which has no console to print to.
@@ -232,8 +245,19 @@ int main(int argc, char *argv[])
     // user's real shortcut keys.
     const bool offscreen = QGuiApplication::platformName() == u"offscreen";
     std::optional<Tray> tray;
+    const bool trayAvailable = !offscreen && QSystemTrayIcon::isSystemTrayAvailable();
+    controller.setTrayAvailable(trayAvailable);
     if (!offscreen)
         tray.emplace(&controller);
+    // Keep tray availability current (e.g., late login tray or tray host crash mid-recording).
+    QTimer trayWatch;
+    if (!offscreen) {
+        trayWatch.setInterval(2000);
+        QObject::connect(&trayWatch, &QTimer::timeout, &controller, [&controller] {
+            controller.setTrayAvailable(QSystemTrayIcon::isSystemTrayAvailable());
+        });
+        trayWatch.start();
+    }
     // Ctrl+Shift+9 / Ctrl+Shift+8 (Windows; elsewhere GlobalHotkeys does nothing and the compositor binds --toggle / --flag).
     // Made after the controller, so it goes first.
     std::optional<GlobalHotkeys> hotkeys;
@@ -273,7 +297,7 @@ int main(int argc, char *argv[])
     // Launch shows the panel only. The setup opens by itself on the first launch alone, and only when the engine
     // check says something is missing (never on the offscreen platform, so tests and screenshots stay quiet).
     const bool plainLaunch = commandFromArgs(args).isEmpty();
-    if (plainLaunch && platform.panelFramed())
+    if (plainLaunch && (platform.panelFramed() || (!offscreen && !trayAvailable)))
         controller.showPanel();
     if (!offscreen)
         controller.setupIfEngineMissing();

@@ -1,3 +1,10 @@
+qt.multimedia.ffmpeg: Using Qt multimedia with FFmpeg version n9.1 GPL version 3 or later
+qt.multimedia.pipewire.registry: Failed to connect to pipewire instance "Host is down"
+PulseAudioService: pa_context_connect() failed
 QDBusTrayIcon encountered a D-Bus error: QDBusError("org.freedesktop.DBus.Error.ServiceUnknown", "The name org.kde.StatusNotifierWatcher was not provided by any .service files")
 qt.qpa.services: Failed to register with host portal QDBusError("org.freedesktop.DBus.Error.ServiceUnknown", "The name org.freedesktop.portal.Desktop was not provided by any .service files")
 pill-surface: layer-shell
+QSoundEffect: playback of this format is not supported on the selected audio device
+QSoundEffect: playback of this format is not supported on the selected audio device
+QSoundEffect: playback of this format is not supported on the selected audio device
+QSoundEffect: playback of this format is not supported on the selected audio device

@@ -15,15 +15,20 @@
 #include <QtQml/qqmlregistration.h>
 
 #include "androidrecorder.h"
+#include "androidwifi.h"
+#include "launchrouter.h"
+#include "portalshortcuts.h"
 #include "setupcheck.h"
 #include "briefrunner.h"
 #include "inputlog.h"
 #include "recorder.h"
+#include "subtitlerunner.h"
 
 #include <atomic>
 #include <memory>
 
 class GlobalHotkeys;
+class WaylandWindowRecorder;
 class Platform;
 class QQmlEngine;
 class QJSEngine;
@@ -63,6 +68,15 @@ class Controller : public QObject {
     // result ("... at 02:14; the rest has no voice."). "" when it did not.
     Q_PROPERTY(QString microphoneLostNote READ microphoneLostNote NOTIFY microphoneLostChanged)
     Q_PROPERTY(bool processing READ processing NOTIFY phaseChanged)
+    // 4-step segmented progress shown in the pill and panel while the brief is being built.
+    Q_PROPERTY(int processingStep READ processingStep NOTIFY processingProgressChanged)
+    Q_PROPERTY(int processingTotalSteps READ processingTotalSteps NOTIFY processingProgressChanged)
+    Q_PROPERTY(QString processingTitle READ processingTitle NOTIFY processingProgressChanged)
+    Q_PROPERTY(QString processingDetail READ processingDetail NOTIFY processingProgressChanged)
+    // Video-mode standalone `.srt` subtitle state shown in the Latest video card.
+    Q_PROPERTY(QString subtitleState READ subtitleState NOTIFY subtitleStateChanged)
+    Q_PROPERTY(QString subtitleMessage READ subtitleMessage NOTIFY subtitleStateChanged)
+    Q_PROPERTY(QString subtitleAction READ subtitleAction NOTIFY subtitleStateChanged)
     Q_PROPERTY(QString lastRecording READ lastRecording NOTIFY lastRecordingChanged)
     Q_PROPERTY(int seconds READ seconds NOTIFY elapsedChanged)
     Q_PROPERTY(QString elapsed READ elapsed NOTIFY elapsedChanged)
@@ -74,10 +88,32 @@ class Controller : public QObject {
     // (shows people the shortcut works); the FLAG button lights for every flag.
     Q_PROPERTY(bool keysLit READ keysLit NOTIFY keysLitChanged)
     Q_PROPERTY(bool flagPulse READ flagPulse NOTIFY flagPulseChanged)
-    Q_PROPERTY(QStringList flagKeys READ flagKeys CONSTANT)
-    Q_PROPERTY(QStringList recordKeys READ recordKeys CONSTANT)
-    Q_PROPERTY(QString flagShortcut READ flagShortcut CONSTANT)     // "Ctrl ⇧ 8"
-    Q_PROPERTY(QString recordShortcut READ recordShortcut CONSTANT) // "Ctrl ⇧ 9"
+    Q_PROPERTY(QStringList flagKeys READ flagKeys NOTIFY shortcutsChanged)
+    Q_PROPERTY(QStringList recordKeys READ recordKeys NOTIFY shortcutsChanged)
+    Q_PROPERTY(QString flagShortcut READ flagShortcut NOTIFY shortcutsChanged)     // "Ctrl ⇧ 8"
+    Q_PROPERTY(QString recordShortcut READ recordShortcut NOTIFY shortcutsChanged) // "Ctrl ⇧ 9"
+    // Linux XDG Portal GlobalShortcuts (#13)
+    Q_PROPERTY(bool portalShortcutsAvailable READ portalShortcutsAvailable NOTIFY shortcutsChanged)
+    Q_PROPERTY(int portalShortcutsVersion READ portalShortcutsVersion NOTIFY shortcutsChanged)
+    Q_PROPERTY(QString portalShortcutsState READ portalShortcutsState NOTIFY shortcutsChanged)
+    Q_PROPERTY(QString recordShortcutStatus READ recordShortcutStatus NOTIFY shortcutsChanged)
+    Q_PROPERTY(QString flagShortcutStatus READ flagShortcutStatus NOTIFY shortcutsChanged)
+    Q_PROPERTY(QString shortcutsBindingHint READ shortcutsBindingHint NOTIFY shortcutsChanged)
+    Q_PROPERTY(bool recordShortcutVerified READ recordShortcutVerified NOTIFY shortcutsChanged)
+    Q_PROPERTY(bool flagShortcutVerified READ flagShortcutVerified NOTIFY shortcutsChanged)
+    // Safe shortcut rehearsal (#13)
+    Q_PROPERTY(QString rehearsalState READ rehearsalState NOTIFY rehearsalChanged)
+    Q_PROPERTY(bool rehearsalRecordSeen READ rehearsalRecordSeen NOTIFY rehearsalChanged)
+    Q_PROPERTY(bool rehearsalFlagSeen READ rehearsalFlagSeen NOTIFY rehearsalChanged)
+    Q_PROPERTY(bool rehearsalStopSeen READ rehearsalStopSeen NOTIFY rehearsalChanged)
+    Q_PROPERTY(QString rehearsalMessage READ rehearsalMessage NOTIFY rehearsalChanged)
+    Q_PROPERTY(QString rehearsalDuplicateWarning READ rehearsalDuplicateWarning NOTIFY rehearsalChanged)
+    // Safe hidden pill while recording (#16)
+    Q_PROPERTY(bool canHidePill READ canHidePill NOTIFY hidePillChanged)
+    Q_PROPERTY(bool hidePillActive READ hidePillActive NOTIFY hidePillChanged)
+    Q_PROPERTY(QString hidePillBlocker READ hidePillBlocker NOTIFY hidePillChanged)
+    Q_PROPERTY(QString hidePillFlagWarning READ hidePillFlagWarning NOTIFY hidePillChanged)
+    Q_PROPERTY(bool trayConfirmed READ trayConfirmed NOTIFY hidePillChanged)
     // The pill's short label: "Desktop", the app picked in Prefs.onlyAppName, or the phone's model. Frozen while recording.
     Q_PROPERTY(QString sourceLabel READ sourceLabel NOTIFY sourceLabelChanged)
     // Where the notes go (setting `saveFolder`, default ~/Documents/ReelBrief) and where a Video-only recording goes
@@ -85,14 +121,24 @@ class Controller : public QObject {
     Q_PROPERTY(QString saveFolder READ saveFolder WRITE setSaveFolder NOTIFY saveFolderChanged)
     Q_PROPERTY(QString videosFolder READ videosFolder WRITE setVideosFolder NOTIFY videosFolderChanged)
     // "Screen or Device": one entry per thing that can be recorded, [{id, kind: "screen"|"phone", title, ready, hint}],
-    // screens first (the main screen first of them). `selectedSource` is the id of the chosen one (always one of them);
-    // it is remembered for the session, and falls back to the main screen when a phone goes away. Locked while recording.
+    // screens first (the main screen first of them). `selectedSource` preserves a missing/unready phone choice instead
+    // of silently falling back to the desktop screen. Locked while recording.
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
     Q_PROPERTY(QString selectedSource READ selectedSource NOTIFY sourcesChanged)
     Q_PROPERTY(bool phoneSelected READ phoneSelected NOTIFY sourcesChanged)
+    Q_PROPERTY(bool selectedSourceMissing READ selectedSourceMissing NOTIFY sourcesChanged)
+    Q_PROPERTY(QString selectedSourceProblem READ selectedSourceProblem NOTIFY sourcesChanged)
     // A plain sentence under the list when no phone is shown (none connected, or adb/scrcpy are missing).
     Q_PROPERTY(QString phoneHint READ phoneHint NOTIFY sourcesChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
+    // Guided Android Wi-Fi connection sheet state.
+    Q_PROPERTY(QVariantList androidPairingServices READ androidPairingServices NOTIFY androidWifiChanged)
+    Q_PROPERTY(QVariantList androidConnectServices READ androidConnectServices NOTIFY androidWifiChanged)
+    Q_PROPERTY(bool androidWifiBusy READ androidWifiBusy NOTIFY androidWifiChanged)
+    Q_PROPERTY(QString androidWifiStatus READ androidWifiStatus NOTIFY androidWifiChanged)
+    Q_PROPERTY(bool androidWifiError READ androidWifiError NOTIFY androidWifiChanged)
+    Q_PROPERTY(bool androidMdnsDiscovering READ androidMdnsDiscovering NOTIFY androidWifiChanged)
+    Q_PROPERTY(QString androidMdnsNote READ androidMdnsNote NOTIFY androidWifiChanged)
     // The shortcut keys could not be registered (another app owns one): a plain sentence, "" when fine or not applicable.
     Q_PROPERTY(QString hotkeyProblem READ hotkeyProblem NOTIFY hotkeyProblemChanged)
     // The session folder (<project>/feedback/<session>) of the last brief; "" if none.
@@ -116,6 +162,14 @@ public:
     bool locked() const { return m_phase == Phase::Starting || m_phase == Phase::Recording; }
     // The notes are being made from the recording that just ended.
     bool processing() const { return m_phase == Phase::Processing; }
+    int processingStep() const { return m_processingStep; }
+    int processingTotalSteps() const { return m_processingTotalSteps; }
+    QString processingTitle() const { return m_processingTitle; }
+    QString processingDetail() const { return m_processingDetail; }
+    QString subtitleState() const { return m_subtitleState; }
+    QString subtitleMessage() const { return m_subtitleMessage; }
+    QString subtitleAction() const { return m_subtitleAction; }
+    void setTrayAvailable(bool available);
     bool captureMic() const { return m_captureMic; }
     void setCaptureMic(bool on);
     bool captureSystemAudio() const { return m_captureSystemAudio; }
@@ -139,16 +193,44 @@ public:
     void setVideosFolder(const QString &folder);
     bool keysLit() const { return m_keysLit; }
     bool flagPulse() const { return m_flagPulse; }
-    QStringList flagKeys() const { return {QStringLiteral("Ctrl"), QStringLiteral("\u21E7"), QStringLiteral("8")}; }
-    QStringList recordKeys() const { return {QStringLiteral("Ctrl"), QStringLiteral("\u21E7"), QStringLiteral("9")}; }
+    QStringList flagKeys() const;
+    QStringList recordKeys() const;
     QString flagShortcut() const { return flagKeys().join(QLatin1Char(' ')); }
     QString recordShortcut() const { return recordKeys().join(QLatin1Char(' ')); }
+    bool portalShortcutsAvailable() const;
+    int portalShortcutsVersion() const;
+    QString portalShortcutsState() const;
+    QString recordShortcutStatus() const;
+    QString flagShortcutStatus() const;
+    QString shortcutsBindingHint() const;
+    bool recordShortcutVerified() const;
+    bool flagShortcutVerified() const;
+    QString rehearsalState() const;
+    bool rehearsalRecordSeen() const { return m_rehearsal.recordSeen; }
+    bool rehearsalFlagSeen() const { return m_rehearsal.flagSeen; }
+    bool rehearsalStopSeen() const { return m_rehearsal.stopSeen; }
+    QString rehearsalMessage() const { return m_rehearsal.lastEventText; }
+    QString rehearsalDuplicateWarning() const { return m_rehearsal.duplicateWarning; }
+    bool canHidePill() const;
+    bool hidePillActive() const;
+    QString hidePillBlocker() const;
+    QString hidePillFlagWarning() const;
+    bool trayConfirmed() const { return m_trayConfirmed; }
     QString sourceLabel() const;
     QVariantList sources() const;
     QString selectedSource() const;
     bool phoneSelected() const;
+    bool selectedSourceMissing() const;
+    QString selectedSourceProblem() const;
     QString phoneHint() const;
     bool scanning() const { return m_scanning; }
+    QVariantList androidPairingServices() const;
+    QVariantList androidConnectServices() const;
+    bool androidWifiBusy() const;
+    QString androidWifiStatus() const { return m_androidWifiStatus; }
+    bool androidWifiError() const { return m_androidWifiError; }
+    bool androidMdnsDiscovering() const;
+    QString androidMdnsNote() const { return m_androidMdnsNote; }
     QString hotkeyProblem() const;
     QString lastSession() const { return m_lastSession; }
     QString latestKind() const;
@@ -174,6 +256,8 @@ public:
     // Freeze the state to given values and show/hide the pill accordingly: screenshots and tests.
     // Stops the clock; the next toggle() starts a normal recording again.
     void preview(bool recording, int seconds, int flags, bool keysLit);
+    // Tests and screenshots: show the 4-step processing pill without running reelbrief-cli.
+    void previewProcessing(int step, int totalSteps, const QString &title, const QString &detail);
     // Tests and screenshots: show these phones in the source list without looking for any (see refreshSources).
     void previewSources(const QList<AndroidDevice> &phones);
 
@@ -222,10 +306,14 @@ public slots:
     // else the panel closes when one opens.
     void showSettings();
     void showSetup();
+    // Called by SetupWindow's Done button: marks onboarding complete and opens the main panel via launchrouter.
+    void completeSetup();
     // First launch only: runs the engine check in the background and opens Setup when the engine is not ready (a
     // required tool or the voice model is missing, or the engine was not found). When everything is there the
     // onboarding is marked done silently. The microphone never opens Setup (the panel shows it).
     void setupIfEngineMissing();
+    // Acts on the button shown next to the Video-mode subtitle status line (stop | retry | setup | folder).
+    void runSubtitleAction();
     void showReview(const QString &sessionDir);
     // The review window saved its edits: the notes (and the AI prompt) of the last brief are the reviewed ones.
     void briefReviewed(const QString &reportPath, const QString &prompt);
@@ -240,7 +328,22 @@ public slots:
     // "Screen or Device": choose what to record (ignored while recording or when the id is not in `sources`), and look
     // for phones again (never blocks; `scanning` is true meanwhile).
     void selectSource(const QString &id);
+    void switchToScreen();
     void refreshSources();
+    void showConnectAndroid();
+    void refreshAndroidWifiDiscovery();
+    void pairAndroidWifi(const QString &endpoint, const QString &code);
+    void connectAndroidWifi(const QString &endpoint);
+    void disconnectAndroidPhone(const QString &serial);
+    void cancelAndroidWifiAction();
+    void setupPortalShortcuts();
+    void configurePortalShortcuts();
+    void declinePortalShortcuts();
+    void startShortcutTest();
+    void endShortcutTest();
+    void simulateShortcutTimeoutForTests();
+    void markTrayConfirmed();
+    void invalidateShortcutVerification();
 
 signals:
     void recordingChanged();
@@ -261,9 +364,15 @@ signals:
     void sourcesChanged();
     void sourceLabelChanged();
     void scanningChanged();
+    void androidWifiChanged();
     void hotkeyProblemChanged();
+    void shortcutsChanged();
+    void rehearsalChanged();
+    void hidePillChanged();
     void microphoneWarningChanged();
     void microphoneLostChanged();
+    void processingProgressChanged();
+    void subtitleStateChanged();
     // Something the user should hear about outside the app ("Brief Ready"); the tray shows it as a message.
     void briefReady(const QString &title, const QString &body);
 
@@ -278,10 +387,11 @@ private:
 
     // One thing in the "Screen or Device" list.
     struct Source {
-        QString id;         // "screen:<QScreen::name>" ("screen:" for the system's own picker), "phone:<serial>"
+        QString id;         // "screen:<QScreen::name>" ("screen:" for Whole screen), "window:" (One window), "phone:<serial>"
         QString screenName; // screens only: what RecordingOptions::screen takes
         AndroidDevice device; // phones only
         bool phone = false;
+        bool window = false;
         bool ready = true;
         QString title;
         QString hint;
@@ -293,6 +403,7 @@ private:
     void stop();
     void setPhase(Phase phase);
     void setNotice(const QString &notice, bool problem = false, NoticeAction action = NoticeAction::None);
+    QString withResultNotice(const QString &message) const;
     // A failure the user must see: the panel comes back (when they started from it or were away while recording), with
     // the notice and its button; otherwise the tray says it.
     void reportProblem(const QString &message);
@@ -315,6 +426,14 @@ private:
     bool saveVideo(const RecordingResult &result);
     void moveVideo(const QString &recording, const QString &mic, const QString &log, const QString &noSoundReason);
     void onMuxFinished(int exitCode, QProcess::ExitStatus status);
+    void setProcessingProgress(int step, int totalSteps, const QString &title, const QString &detail);
+    void clearProcessingProgress();
+    void setSubtitleState(const QString &state, const QString &message, const QString &action = {});
+    void scheduleVideoSubtitles(const QString &videoPath, const QString &separateAudio);
+    void enqueueSubtitleJob(const subtitles::Job &job, bool front = false);
+    void startNextSubtitleJob();
+    void onSubtitlesFinished(const subtitles::Job &job, const subtitles::Result &result);
+    launchrouter::State currentLaunchState() const;
     void finishRecording();
     void tick();
     void addFlag(bool viaKeys);
@@ -342,6 +461,11 @@ private:
     void microphoneLost(setupcheck::MicAccess now);
     void announcePillSurface();
     void onHotkeyProblemChanged();
+    void handleShortcutAction(const QString &action, const QString &source);
+    QString currentShortcutsSignature() const;
+    void recoverPillIfUnsafe();
+    void notifyHidePillChanged();
+    void updateOneWindowPlatformFlag();
     void setFlagHotkey(bool on);
     void connectRecorder(Recorder *recorder);
     Recorder *recorderForSelection();
@@ -350,11 +474,16 @@ private:
     QString computeSourceLabel() const;
     void rebuildSources();
     void setScanning(bool scanning);
+    void ensureWifiManager();
+    QVariantList wifiServicesFor(bool pairing) const;
+    void setAndroidWifiStatus(const QString &status, bool isError);
+    void stopPostPairPoll();
     void startInputLog(qint64 startEpochMs);
     QJsonArray inputEventsJson(const RecordingResult &result) const;
 
     Platform *m_platform;
     Recorder *m_desktop;            // this computer's screen (createRecorder)
+    WaylandWindowRecorder *m_windowRecorder = nullptr; // Wayland "One window" capture (created when available)
     AndroidRecorder *m_phone = nullptr; // created when a phone is first recorded
     Recorder *m_recorder;           // the one recording right now (or the last one): the one Stop and release go to
     QSettings m_settings;
@@ -365,6 +494,7 @@ private:
     QPointer<QQuickWindow> m_setupWindow;
     QPointer<QQuickWindow> m_reviewWindow;
     QPointer<QQuickWindow> m_promptWindow;
+    QPointer<QQuickWindow> m_androidConnectWindow;
     QTimer m_ticker;
     QTimer m_pulseTimer;
     QTimer m_keysTimer;
@@ -410,14 +540,29 @@ private:
     QList<AndroidDevice> m_phones; // what the last scan found
     AndroidDeviceScanner *m_scanner = nullptr;
     QString m_sourceId;            // the chosen source; "" = the main screen
+    QString m_selectedPhoneLabel;
+    QString m_selectedPhonePillLabel;
+    QString m_promptSourceId;
     Source m_recordedSource;       // the source of the recording that is running (or ran last)
     QString m_recordedLabel;       // its pill label
     QString m_phoneMissing;        // adb/scrcpy are missing: the sentence for under the list
+    QString m_scanError;           // transient adb scan failure (preserves previous list)
     bool m_scanning = false;
+    AndroidWifiManager *m_wifi = nullptr;
+    QString m_androidWifiStatus;
+    bool m_androidWifiError = false;
+    QString m_androidMdnsNote;
+    QTimer m_postPairPoll;
+    int m_postPairTicks = 0;
+    QStringList m_wifiSerialsBeforePair;
 
     // Shortcuts and click log
     QPointer<GlobalHotkeys> m_hotkeys;
     QString m_shownHotkeyProblem;
+    ShortcutRehearsal m_rehearsal;
+    QTimer m_rehearsalTimer;
+    bool m_trayConfirmed = false;
+    bool m_pillHiddenThisTake = false;
     InputLog *m_inputLog = nullptr;
     QList<InputEvent> m_inputEvents; // of the recording that just ended
     QSize m_inputVideo;              // the video size those clicks were mapped to
@@ -431,6 +576,22 @@ private:
     QTimer m_muxLimit;
 
     BriefRunner *m_brief;
+    SubtitleRunner *m_subtitles = nullptr;
+    QList<subtitles::Job> m_subtitleQueue;
+    subtitles::Job m_lastSubtitleJob;
+    bool m_subtitlePausedForRecording = false;
+    QString m_subtitleState;
+    QString m_subtitleMessage;
+    QString m_subtitleAction;
+    int m_processingStep = 0;
+    int m_processingTotalSteps = 4;
+    QString m_processingTitle;
+    QString m_processingDetail;
+    bool m_trayAvailable = true;
+    bool m_engineMissing = false;
+    QDateTime m_recordedStartTime;
+    bool m_recordedSaveSubtitles = true;
+    QString m_recordedLanguage;
     // The brief being made: what it was made from, and what the project folder held before it began (a report
     // counts only when its session folder is new and written after that).
     struct BriefJob {
