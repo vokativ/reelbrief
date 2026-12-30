@@ -195,6 +195,9 @@ pub fn extract_audio_wav(
             .args(["-y", "-v", "error", "-i"])
             .arg(input)
             .args(["-map", &format!("0:a:{audio_stream}")])
+            // Preserve leading silence when an audio track starts after pts=0 so transcript/subtitle
+            // timestamps stay aligned with the video.
+            .args(["-af", "aresample=async=1:first_pts=0"])
             .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
             .arg(output_wav),
     )?;
@@ -1333,6 +1336,65 @@ mod tests {
         let err = mux(&with_font, &mic, 0, &refused).unwrap_err().to_string();
         assert!(err.contains("cannot hold"), "{err}");
         assert!(!refused.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_audio_wav_preserves_leading_silence_for_late_audio_track() {
+        let dir = std::env::temp_dir().join(format!("reelbrief-late-audio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("late.mkv");
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=3",
+            "-itsoffset",
+            "1.0",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-metadata:s:a:0",
+            "title=Microphone",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            video.to_str().unwrap(),
+        ]);
+        let wav = dir.join("out.wav");
+        extract_audio_wav(&video, &wav, 0).unwrap();
+        let samples = wav_samples(&std::fs::read(&wav).unwrap());
+        let silent_prefix_end = (0.85 * 16_000.0) as usize;
+        assert!(
+            samples.len() > 24_000,
+            "expected >= 1.5s of audio samples, got {}",
+            samples.len()
+        );
+        let max_prefix = samples[..silent_prefix_end]
+            .iter()
+            .map(|s| s.unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_prefix < 200,
+            "leading silence was lost: max amplitude in first 0.85s = {max_prefix}"
+        );
+        let onset = samples
+            .iter()
+            .position(|s| s.unsigned_abs() > 1000)
+            .expect("tone should appear");
+        let onset_sec = onset as f64 / 16_000.0;
+        assert!(
+            (0.95..=1.05).contains(&onset_sec),
+            "tone onset expected ~1.0s (±50ms), got {onset_sec:.3}s"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

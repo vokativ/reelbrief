@@ -38,14 +38,15 @@ ensure_image() {
 # run_container <id> <script> <timeout>: source read-only, results writable, build dir inside the container.
 run_container() {
     # Unique per invocation: two checkouts (or two runs) must not remove each other's containers.
-    local id=$1 script=$2 limit=$3 name="$PREFIX-$1-$$" dev=()
+    local id=$1 script=$2 limit=$3 name="$PREFIX-$1-$$" dev=() fixtures=()
     # KWin and mutter need a DRM render node even when headless. Only the compositor containers get it; the build
     # matrix and the offscreen tests never touch a GPU.
     if [ "$script" = compositor.sh ] && [ -e /dev/dri/renderD128 ]; then dev=(--device /dev/dri/renderD128); fi
+    if [ -d "$SRC/../fixtures" ]; then fixtures=(-v "$SRC/../fixtures:/fixtures:ro"); fi
     rm -rf "${RES:?}/$id"; mkdir -p "$RES/$id"
     docker rm -f "$name" > /dev/null 2>&1
     log "run $id ($script, limit ${limit}s)"
-    timeout -k 30 "$limit" docker run --rm --name "$name" --label "$PREFIX=1" --cpus 2 --memory 8g "${dev[@]}" \
+    timeout -k 30 "$limit" docker run --rm --name "$name" --label "$PREFIX=1" --cpus 2 --memory 8g "${dev[@]}" "${fixtures[@]}" \
         -v "$SRC:/src:ro" -v "$HERE/container:/container:ro" -v "$RES/$id:/out" \
         -e ID="$id" -e JOBS="$JOBS" -e LANG=C.UTF-8 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
         "$PREFIX/$id" bash -c '/container/$0; rc=$?; chown -R "$HOST_UID:$HOST_GID" /out; exit $rc' "$script" \

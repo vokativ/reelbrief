@@ -206,40 +206,162 @@ Window {
             required property url thumbnail
             required property int shotCount
             required property bool flagged
+            required property var shots
+            required property string shotBadge
+
+            property int shotIndex: 0
+            readonly property int safeShotIndex: shots.length > 0 ? Math.max(0, Math.min(shotIndex, shots.length - 1)) : 0
+            readonly property url currentShotUrl: shots.length > 0 ? shots[safeShotIndex].url : thumbnail
+            readonly property string currentShotBadge: shots.length > 0 ? shots[safeShotIndex].badge : shotBadge
+            onShotsChanged: shotIndex = 0
 
             width: list.width - win.margin
-            height: Math.max(112, details.height) + 24
+            height: Math.max(pictureColumn.implicitHeight, details.height) + 24
             radius: 10
             color: Theme.faint
             border.width: 1
             border.color: Theme.hairline
 
-            // What this brief's picture for the note looks like.
-            Rectangle {
-                id: picture
+            // What this brief's pictures for the note look like (with < 1 / N > switcher when there are multiple).
+            Column {
+                id: pictureColumn
                 x: 12
                 y: 12
                 width: 180
-                height: 112
-                radius: 6
-                clip: true
-                color: Qt.alpha(Theme.ink, 0.06)
-                border.width: 1
-                border.color: Theme.hairline
-                opacity: card.removed ? 0.45 : 1
-                Image {
-                    anchors.fill: parent
-                    source: card.thumbnail
-                    asynchronous: true
-                    fillMode: Image.PreserveAspectFit
-                    sourceSize.width: 360
-                    visible: status === Image.Ready
+                spacing: 6
+
+                Rectangle {
+                    id: picture
+                    width: 180
+                    height: 112
+                    radius: 6
+                    clip: true
+                    color: Qt.alpha(Theme.ink, 0.06)
+                    border.width: 1
+                    border.color: Theme.hairline
+                    opacity: card.removed ? 0.45 : 1
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Open screenshot for note %1").arg(card.noteNumber)
+                    Accessible.onPressAction: if (card.currentShotUrl.toString() !== "") reviewModel.openShot(card.currentShotUrl)
+                    Image {
+                        anchors.fill: parent
+                        source: card.currentShotUrl
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectFit
+                        sourceSize.width: 360
+                        visible: status === Image.Ready
+                    }
+                    Rectangle {
+                        objectName: "shotBadge"
+                        visible: card.currentShotBadge !== "" && card.currentShotUrl.toString() !== ""
+                        x: 6
+                        y: 6
+                        width: badgeText.implicitWidth + 10
+                        height: badgeText.implicitHeight + 4
+                        radius: 4
+                        color: Qt.rgba(0.08, 0.08, 0.09, 0.8)
+                        Text {
+                            id: badgeText
+                            anchors.centerIn: parent
+                            text: card.currentShotBadge
+                            textFormat: Text.PlainText
+                            color: "#FFFFFF"
+                            font.family: Theme.labelFamily
+                            font.pixelSize: 8
+                            font.weight: Font.Bold
+                        }
+                    }
+                    LabelText {
+                        anchors.centerIn: parent
+                        visible: card.currentShotUrl.toString() === ""
+                        text: qsTr("No picture")
+                        font.pixelSize: 9
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: card.currentShotUrl.toString() !== ""
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: reviewModel.openShot(card.currentShotUrl)
+                    }
                 }
-                LabelText {
-                    anchors.centerIn: parent
-                    visible: card.thumbnail.toString() === ""
-                    text: qsTr("No picture")
-                    font.pixelSize: 9
+
+                Item {
+                    id: shotSwitcher
+                    objectName: "shotSwitcher"
+                    visible: card.shots.length > 1
+                    width: 180
+                    height: visible ? 22 : 0
+
+                    Rectangle {
+                        id: prevShotBtn
+                        objectName: "prevShot"
+                        anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                        width: 28
+                        height: 22
+                        radius: 5
+                        color: prevArea.containsMouse ? Qt.alpha(Theme.ink, 0.14) : Theme.base
+                        border.width: 1
+                        border.color: Theme.hairline
+                        activeFocusOnTab: true
+                        Keys.onSpacePressed: card.shotIndex = (card.safeShotIndex - 1 + card.shots.length) % card.shots.length
+                        Keys.onReturnPressed: card.shotIndex = (card.safeShotIndex - 1 + card.shots.length) % card.shots.length
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Previous screenshot")
+                        Accessible.onPressAction: card.shotIndex = (card.safeShotIndex - 1 + card.shots.length) % card.shots.length
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\u2039"
+                            textFormat: Text.PlainText
+                            color: Theme.ink
+                            font.family: Theme.bodyFamily
+                            font.pixelSize: 14
+                        }
+                        MouseArea {
+                            id: prevArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: card.shotIndex = (card.safeShotIndex - 1 + card.shots.length) % card.shots.length
+                        }
+                    }
+                    LabelText {
+                        id: shotCounter
+                        objectName: "shotCounter"
+                        anchors.centerIn: parent
+                        text: qsTr("%1 / %2").arg(card.safeShotIndex + 1).arg(card.shots.length)
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                    }
+                    Rectangle {
+                        id: nextShotBtn
+                        objectName: "nextShot"
+                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                        width: 28
+                        height: 22
+                        radius: 5
+                        color: nextArea.containsMouse ? Qt.alpha(Theme.ink, 0.14) : Theme.base
+                        border.width: 1
+                        border.color: Theme.hairline
+                        activeFocusOnTab: true
+                        Keys.onSpacePressed: card.shotIndex = (card.safeShotIndex + 1) % card.shots.length
+                        Keys.onReturnPressed: card.shotIndex = (card.safeShotIndex + 1) % card.shots.length
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Next screenshot")
+                        Accessible.onPressAction: card.shotIndex = (card.safeShotIndex + 1) % card.shots.length
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\u203A"
+                            textFormat: Text.PlainText
+                            color: Theme.ink
+                            font.family: Theme.bodyFamily
+                            font.pixelSize: 14
+                        }
+                        MouseArea {
+                            id: nextArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: card.shotIndex = (card.safeShotIndex + 1) % card.shots.length
+                        }
+                    }
                 }
             }
 

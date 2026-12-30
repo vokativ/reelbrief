@@ -1,8 +1,10 @@
 #include "androidrecorder.h"
+#include "androidwifi.h"
 
 #include "tools.h"
 
 #include <QCollator>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDateTime>
 #include <QDir>
@@ -117,11 +119,106 @@ QString AndroidDevice::label() const
     return u"Android \u00b7 %1"_s.arg(model.isEmpty() ? serial : model);
 }
 
+QString AndroidDevice::transportLabel() const
+{
+    switch (transport) {
+    case AndroidTransport::Usb:      return u"USB"_s;
+    case AndroidTransport::Wifi:     return u"Wi-Fi"_s;
+    case AndroidTransport::Emulator: return u"Emulator"_s;
+    case AndroidTransport::Unknown:  return {};
+    }
+    return {};
+}
+
+QString AndroidDevice::pillLabel() const
+{
+    const QString base = !model.isEmpty() ? model
+                       : (transport == AndroidTransport::Wifi ? u"Android phone"_s : serial);
+    const QString t = transportLabel();
+    return t.isEmpty() ? base : u"%1 \u00b7 %2"_s.arg(base, t);
+}
+
+QString AndroidDevice::displayTitle(const QString &disambiguator) const
+{
+    const QString base = !model.isEmpty() ? model
+                       : (transport == AndroidTransport::Wifi ? u"Phone"_s : serial);
+    QString title = u"Android \u00b7 %1"_s.arg(base);
+    if (const QString t = transportLabel(); !t.isEmpty())
+        title += u" \u00b7 %1"_s.arg(t);
+    if (!disambiguator.isEmpty())
+        title += u" (%1)"_s.arg(disambiguator);
+    return title;
+}
+
+QString androidKeptFilesNotice(const QString &baseSentence, const QString &videoPath,
+                               const QString &audioPath, const QString &logPath)
+{
+    QStringList parts;
+    if (!baseSentence.isEmpty())
+        parts << baseSentence.trimmed();
+    if (!videoPath.isEmpty())
+        parts << u"The raw file is at %1."_s.arg(QDir::toNativeSeparators(videoPath));
+    const bool hasAudio = !audioPath.isEmpty();
+    const bool hasLog = !logPath.isEmpty();
+    if (hasAudio && hasLog) {
+        parts << u"The microphone recording is at %1 and the device log is at %2."_s.arg(
+            QDir::toNativeSeparators(audioPath), QDir::toNativeSeparators(logPath));
+    } else if (hasAudio) {
+        parts << u"The microphone recording is at %1."_s.arg(QDir::toNativeSeparators(audioPath));
+    } else if (hasLog) {
+        parts << u"The device log is at %1."_s.arg(QDir::toNativeSeparators(logPath));
+    }
+    return parts.join(u' ');
+}
+
+QProcessEnvironment sanitizedAndroidEnv(const QString &adb, const QString &scrcpy)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(u"ADB_TRACE"_s);
+    env.remove(u"ANDROID_ADB_SERVER_ADDRESS"_s);
+    env.remove(u"ADB_SERVER_SOCKET"_s);
+    if (!adb.isEmpty())
+        env.insert(u"ADB"_s, adb);
+    if (!scrcpy.isEmpty()) {
+        QStringList dirs;
+        if (const QString real = QFileInfo(scrcpy).canonicalFilePath(); !real.isEmpty())
+            dirs << QFileInfo(real).absolutePath();
+        dirs << QFileInfo(scrcpy).absolutePath();
+        for (const QString &dir : std::as_const(dirs)) {
+            const QString candidate = QDir(dir).filePath(u"scrcpy-server"_s);
+            if (QFileInfo::exists(candidate) && QFileInfo(candidate).isFile()) {
+                env.insert(u"SCRCPY_SERVER_PATH"_s, candidate);
+                break;
+            }
+        }
+    }
+    return env;
+}
+
+namespace {
+bool ignoreSystemAndroidTools()
+{
+    return qEnvironmentVariable("REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS") == u"1"_s;
+}
+
+bool isWirelessSerial(const QString &serial)
+{
+    const QString clean = serial.endsWith(u'.') ? serial.chopped(1) : serial;
+    if (clean.endsWith(u"._adb-tls-connect._tcp"_s)
+        || clean.endsWith(u"._adb-tls-pairing._tcp"_s)
+        || clean.endsWith(u"._adb._tcp"_s)) {
+        return true;
+    }
+    return validateAndroidEndpoint(serial).ok;
+}
+} // namespace
+
 QList<AndroidDevice> parseAdbDevices(const QByteArray &adbDevicesL)
 {
-    // What follows the serial. "no permissions" (a Linux udev problem) is two words.
-    static const QStringList kStates = {u"device"_s,     u"unauthorized"_s, u"offline"_s,   u"authorizing"_s, u"connecting"_s,
-                                        u"recovery"_s,   u"sideload"_s,     u"bootloader"_s, u"rescue"_s};
+    // State token separating the serial (which may contain spaces for mDNS clash suffixes like
+    // "adb-33061FDH2002BQ-jRU1a9 (2)._adb-tls-connect._tcp") from key:value metadata.
+    static const QRegularExpression kState(
+        u"\\s+(no\\s+permissions|device|unauthorized|offline|authorizing|connecting|recovery|sideload|bootloader|rescue)(?=\\s|$)"_s);
     static const QRegularExpression kSpaces(u"\\s+"_s);
 
     QList<AndroidDevice> devices;
@@ -129,23 +226,48 @@ QList<AndroidDevice> parseAdbDevices(const QByteArray &adbDevicesL)
         const QString line = raw.trimmed(); // also drops the \r of Windows
         if (line.isEmpty() || line.startsWith(u'*') || line.startsWith(u"List of devices"))
             continue;
-        const QStringList parts = line.split(kSpaces, Qt::SkipEmptyParts);
-        if (parts.size() < 2)
+        const QRegularExpressionMatch match = kState.match(line);
+        if (!match.hasMatch())
             continue;
-        AndroidDevice device;
-        device.serial = parts.at(0);
-        if (kStates.contains(parts.at(1)))
-            device.state = parts.at(1);
-        else if (parts.at(1) == u"no" && parts.size() > 2 && parts.at(2).startsWith(u"permissions"))
-            device.state = u"no permissions"_s;
-        else
-            continue; // not a device line ("adb server version (41) doesn't match this client ...")
-        for (int i = 2; i < parts.size(); ++i) {
-            if (parts.at(i).startsWith(u"model:")) {
-                device.model = parts.at(i).mid(6).replace(u'_', u' ');
-                break;
+        const QString serial = line.left(match.capturedStart(0)).trimmed();
+        if (serial.isEmpty())
+            continue;
+        const QString rawState = match.captured(1);
+        const QString state = rawState.startsWith(u"no") ? u"no permissions"_s : rawState;
+        const QString rest = line.mid(match.capturedEnd(1)).trimmed();
+        const QStringList meta = rest.split(kSpaces, Qt::SkipEmptyParts);
+        // Reject stray lines such as "adb: error: device 'ABC' not found" whose trailing tokens are not key:value.
+        if (state != u"no permissions"_s) {
+            bool allKeyValue = true;
+            for (const QString &tok : meta) {
+                if (!tok.contains(u':')) {
+                    allKeyValue = false;
+                    break;
+                }
             }
+            if (!allKeyValue)
+                continue;
         }
+        AndroidDevice device;
+        device.serial = serial;
+        device.state = state;
+        bool hasUsb = false;
+        for (const QString &tok : meta) {
+            if (tok.startsWith(u"model:"))
+                device.model = tok.mid(6).replace(u'_', u' ');
+            else if (tok.startsWith(u"transport_id:"))
+                device.transportId = tok.mid(13);
+            else if (tok.startsWith(u"usb:"))
+                hasUsb = true;
+        }
+        if (device.serial.startsWith(u"emulator-"_s))
+            device.transport = AndroidTransport::Emulator;
+        else if (hasUsb)
+            device.transport = AndroidTransport::Usb;
+        else if (isWirelessSerial(device.serial))
+            device.transport = AndroidTransport::Wifi;
+        else
+            device.transport = AndroidTransport::Unknown;
         devices.append(device);
     }
     return devices;
@@ -153,6 +275,10 @@ QList<AndroidDevice> parseAdbDevices(const QByteArray &adbDevicesL)
 
 QString findScrcpy()
 {
+    if (ignoreSystemAndroidTools()) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        return QStandardPaths::findExecutable(u"scrcpy"_s, tools::bundledDirs(appDir));
+    }
     QString hit = tools::find(u"scrcpy"_s);
 #ifdef Q_OS_WIN
     if (hit.isEmpty())
@@ -171,6 +297,10 @@ QString findAdb()
         dirs << QFileInfo(scrcpy).absolutePath();
         if (const QString beside = QStandardPaths::findExecutable(u"adb"_s, dirs); !beside.isEmpty())
             return beside;
+    }
+    if (ignoreSystemAndroidTools()) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        return QStandardPaths::findExecutable(u"adb"_s, tools::bundledDirs(appDir));
     }
     return tools::find(u"adb"_s);
 }
@@ -305,15 +435,19 @@ AndroidDeviceScanner::AndroidDeviceScanner(QObject *parent) : QObject(parent)
     });
     connect(&m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         m_timeout.stop();
-        const bool good = !m_timedOut && status == QProcess::NormalExit && code == 0;
-        publish(good ? parseAdbDevices(m_process.readAllStandardOutput()) : QList<AndroidDevice>());
+        if (!m_timedOut && status == QProcess::NormalExit && code == 0) {
+            publish(parseAdbDevices(m_process.readAllStandardOutput()));
+        } else {
+            // Preserve the last known list on transient adb failures/timeouts.
+            emit scanFailed(m_timedOut ? u"Checking for phones timed out. Try Refresh again."_s
+                                       : u"Couldn't check connected phones with adb."_s);
+        }
         emit scanningChanged(false);
     });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart)
             return; // a crash or a kill ends in finished()
         m_timeout.stop();
-        publish({});
         reportMissing();
         emit scanningChanged(false);
     });
@@ -327,8 +461,15 @@ AndroidDeviceScanner::~AndroidDeviceScanner()
     }
 }
 
+void AndroidDeviceScanner::setAdbProgramOverride(const QString &path)
+{
+    m_adbOverride = path;
+}
+
 QString AndroidDeviceScanner::adbProgram()
 {
+    if (!m_adbOverride.isEmpty())
+        return m_adbOverride;
     if (m_adb.isEmpty())
         m_adb = findAdb();
     return m_adb;
@@ -338,7 +479,7 @@ void AndroidDeviceScanner::refresh()
 {
     if (scanning())
         return;
-    m_adb = findAdb();
+    m_adb = m_adbOverride.isEmpty() ? findAdb() : m_adbOverride;
     if (m_adb.isEmpty()) {
         publish({});
         reportMissing();
@@ -347,6 +488,7 @@ void AndroidDeviceScanner::refresh()
     m_reportedMissing = false;
     m_timedOut = false;
     emit scanningChanged(true);
+    m_process.setProcessEnvironment(sanitizedAndroidEnv());
     m_process.start(m_adb, {u"devices"_s, u"-l"_s});
     m_timeout.start(5000);
 }
@@ -399,8 +541,10 @@ AndroidRecorder::AndroidRecorder(const AndroidDevice &device, QObject *parent) :
     connect(&m_ffmpeg, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart || m_state != State::Remuxing)
             return;
+        const QString keptWav = (m_microphone && m_mic.bytesWritten() > 0 && QFileInfo::exists(m_wav)) ? m_wav : QString();
+        const QString keptLog = QFileInfo(m_log).size() > 0 ? m_log : QString();
         RecordingResult result;
-        result.error = recorder::kNeedsFfmpeg;
+        result.error = androidKeptFilesNotice(recorder::kNeedsFfmpeg, m_mkv, keptWav, keptLog);
         result.filePath = m_mkv;
         finishWithSideFiles(result);
     });
@@ -481,6 +625,8 @@ QString AndroidRecorder::unavailableReason() const
         return androidToolsMissingReason();
     if (tools::find(u"ffmpeg"_s).isEmpty())
         return recorder::kNeedsFfmpeg;
+    if (m_device.serial.isEmpty())
+        return u"No phone is selected."_s;
     if (!m_device.ready())
         return u"Unlock the phone and allow USB debugging."_s;
     return {};
@@ -535,14 +681,14 @@ void AndroidRecorder::start(const RecordingOptions &options)
     }
 
     // The log is a bonus: a logcat that does not start leaves the recording without one, nothing more.
+    m_logcat.setProcessEnvironment(sanitizedAndroidEnv());
     m_logcat.setProgram(adb);
     m_logcat.setArguments(logcatArguments(m_device.serial));
     m_logcat.setStandardOutputFile(m_log);
     m_logcat.start();
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(u"ADB"_s, adb); // scrcpy uses the adb found here, the one that shares the server with the log
-    m_scrcpy.setProcessEnvironment(env);
+    // scrcpy uses the resolved adb (same server as logcat) and matching scrcpy-server when colocated.
+    m_scrcpy.setProcessEnvironment(sanitizedAndroidEnv(adb, scrcpy));
     m_scrcpy.setProgram(scrcpy);
     m_scrcpy.setArguments(scrcpyArguments(m_device.serial, m_mkv));
 
@@ -670,8 +816,10 @@ void AndroidRecorder::remux()
 {
     const QString ffmpeg = tools::find(u"ffmpeg"_s);
     if (ffmpeg.isEmpty()) {
+        const QString keptWav = (m_microphone && m_mic.bytesWritten() > 0 && QFileInfo::exists(m_wav)) ? m_wav : QString();
+        const QString keptLog = QFileInfo(m_log).size() > 0 ? m_log : QString();
         RecordingResult result;
-        result.error = recorder::kNeedsFfmpeg;
+        result.error = androidKeptFilesNotice(recorder::kNeedsFfmpeg, m_mkv, keptWav, keptLog);
         result.filePath = m_mkv;
         finishWithSideFiles(result);
         return;
@@ -694,9 +842,12 @@ void AndroidRecorder::onRemuxFinished(int code, QProcess::ExitStatus status)
     }
     qWarning().noquote() << "ffmpeg:" << QString::fromLocal8Bit(m_ffmpegErr).trimmed();
     QFile::remove(m_part);
+    const QString keptWav = (m_microphone && m_mic.bytesWritten() > 0 && QFileInfo::exists(m_wav)) ? m_wav : QString();
+    const QString keptLog = QFileInfo(m_log).size() > 0 ? m_log : QString();
     RecordingResult result;
-    result.error = u"The phone recording was made but could not be finished. The raw file is kept. It is at %1."_s.arg(
-        QDir::toNativeSeparators(m_mkv));
+    result.error = androidKeptFilesNotice(
+        u"The phone recording was made but could not be finished. The raw file is kept."_s,
+        m_mkv, keptWav, keptLog);
     result.filePath = m_mkv;
     finishWithSideFiles(result);
 }
@@ -767,6 +918,21 @@ void AndroidRecorder::fail(const QString &message)
     if (m_scrcpy.state() != QProcess::NotRunning) {
         m_scrcpy.kill();
         m_scrcpy.waitForFinished(1000); // so the files can be deleted (Windows refuses while they are open)
+    }
+    if (QFileInfo(m_mkv).size() > 0) {
+        QFile::remove(m_part);
+        QString keptWav;
+        if (m_microphone && m_mic.bytesWritten() > 0 && QFileInfo(m_wav).size() > 0)
+            keptWav = m_wav;
+        else
+            QFile::remove(m_wav);
+        QString keptLog;
+        if (QFileInfo(m_log).size() > 0)
+            keptLog = m_log;
+        else
+            QFile::remove(m_log);
+        emit failed(androidKeptFilesNotice(message, m_mkv, keptWav, keptLog));
+        return;
     }
     removeTemporaries();
     emit failed(message);

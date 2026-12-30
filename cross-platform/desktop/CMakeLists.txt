@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(reelbrief-desktop VERSION 1.1.0 LANGUAGES CXX)
+project(reelbrief-desktop VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,7 +74,8 @@ set(QML_FILES
   SetupWindow.qml
   SettingsWindow.qml
   ReviewWindow.qml
-  RecordingPromptWindow.qml)
+  RecordingPromptWindow.qml
+  AndroidConnectWindow.qml)
 set(QML_SOURCES)
 foreach(f IN LISTS QML_FILES)
   set(path "${CMAKE_CURRENT_SOURCE_DIR}/src/qml/${f}")
@@ -93,7 +94,9 @@ qt_add_qml_module(reelbrief-ui
   QML_FILES ${QML_SOURCES}
   SOURCES
     src/controller.h src/controller.cpp
+    src/launchrouter.h
     src/briefrunner.h src/briefrunner.cpp
+    src/subtitlerunner.h src/subtitlerunner.cpp
     src/platform.h src/platform.cpp
     src/control.h src/control.cpp
     src/fonts.h src/fonts.cpp
@@ -102,7 +105,11 @@ qt_add_qml_module(reelbrief-ui
     src/tools.h src/tools.cpp
     src/micrecorder.h src/micrecorder.cpp
     src/androidrecorder.h src/androidrecorder.cpp
+    src/androidwifi.h src/androidwifi.cpp
     src/hotkeys.h src/hotkeys.cpp
+    src/portalshortcuts.h src/portalshortcuts.cpp
+    src/screencastportal.h src/screencastportal.cpp
+    src/waylandwindowrecorder.h src/waylandwindowrecorder.cpp
     src/inputlog.h src/inputlog.cpp
     src/prefs.h src/prefs.cpp
     src/sounds.h src/sounds.cpp
@@ -255,6 +262,34 @@ if(REELBRIEF_BUILD_TESTS)
   target_link_libraries(test_inputlog PRIVATE reelbrief-ui Qt6::Test)
   add_test(NAME inputlog COMMAND test_inputlog)
   set_tests_properties(inputlog PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `setup_launch_router`: exhaustive truth table for Setup / tray / window launch transitions.
+  qt_add_executable(setup_launch_router_tests tests/setup_launch_router_tests.cpp)
+  target_include_directories(setup_launch_router_tests PRIVATE src)
+  target_link_libraries(setup_launch_router_tests PRIVATE Qt6::Test)
+  add_test(NAME setup_launch_router_tests COMMAND setup_launch_router_tests)
+  set_tests_properties(setup_launch_router_tests PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  # `hotkeys`: pure XDG Portal GlobalShortcuts state machine, trigger formatting, rehearsal, and pill capture honesty.
+  qt_add_executable(test_hotkeys tests/hotkeys_tests.cpp)
+  target_include_directories(test_hotkeys PRIVATE src)
+  target_link_libraries(test_hotkeys PRIVATE reelbrief-ui Qt6::Test)
+  add_test(NAME hotkeys COMMAND test_hotkeys)
+  set_tests_properties(hotkeys PROPERTIES ENVIRONMENT "${TEST_ENV}")
+
+  if(REELBRIEF_HAVE_DBUS)
+    # `portal_dbus`: real QtDBus wire tests against fake_portal on a private dbus-daemon.
+    qt_add_executable(fake_portal tests/fake_portal_main.cpp)
+    target_link_libraries(fake_portal PRIVATE Qt6::Core Qt6::DBus)
+    target_compile_options(fake_portal PRIVATE -Wall -Wextra)
+
+    qt_add_executable(test_portal_dbus tests/portal_dbus_tests.cpp)
+    target_include_directories(test_portal_dbus PRIVATE src)
+    target_link_libraries(test_portal_dbus PRIVATE reelbrief-ui Qt6::DBus Qt6::Test)
+    add_dependencies(test_portal_dbus fake_portal)
+    add_test(NAME portal_dbus COMMAND test_portal_dbus)
+    set_tests_properties(portal_dbus PROPERTIES ENVIRONMENT "${TEST_ENV};FAKE_PORTAL_BIN=$<TARGET_FILE:fake_portal>")
+  endif()
 
   if(WIN32)
     # `winrecorder`: the Windows recorder's pure parts and, on a real desktop, a short capture.

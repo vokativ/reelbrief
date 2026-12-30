@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "reelbrief-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "clap",
  "reelbrief-core",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "reelbrief-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "image",

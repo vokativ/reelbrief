@@ -25,6 +25,9 @@ class Platform : public QObject {
     // The panel is an ordinary window (title bar, taskbar button, stays open when it loses focus) instead of a
     // popup: Windows. Fixed for the life of the process (forcePanelFramed() before the panel is made).
     Q_PROPERTY(bool panelFramed READ panelFramed CONSTANT)
+    Q_PROPERTY(bool isHyprland READ isHyprland CONSTANT)
+    Q_PROPERTY(QString pillCaptureStatus READ pillCaptureStatus NOTIFY pillCaptureChanged)
+    Q_PROPERTY(QString pillCaptureDetail READ pillCaptureDetail NOTIFY pillCaptureChanged)
 public:
     // watchSettings=false: no D-Bus portal traffic (tests, screenshots).
     // No defaults on purpose: a default-constructible singleton would be instantiated by the QML engine
@@ -41,6 +44,11 @@ public:
     // "layer-shell" or "window": the surface kind the pill uses. Printed once on stderr as `pill-surface: ...`.
     QString pillSurface() const { return m_layerShell ? QStringLiteral("layer-shell") : QStringLiteral("window"); }
     bool panelFramed() const { return m_panelFramed; }
+    bool isHyprland() const { return m_hyprland; }
+    QString pillCaptureStatus() const;
+    QString pillCaptureDetail() const;
+    void setPillHiddenActive(bool active);
+    void setOneWindowSelected(bool active);
 
     // Pin the values (screenshots, tests). Later portal/system changes no longer override them.
     void forceDark(bool dark);
@@ -58,6 +66,7 @@ signals:
     void darkChanged();
     void reducedMotionChanged();
     void bodyFamilyChanged();
+    void pillCaptureChanged();
 
 private:
     void setDark(bool dark);
@@ -66,10 +75,15 @@ private:
 #ifdef REELBRIEF_HAVE_DBUS
 private slots:
     void onSettingChanged(const QString &ns, const QString &key, const QDBusVariant &value);
+    void onKWinOwnerChanged(const QString &service, const QString &oldOwner, const QString &newOwner);
 
 private:
     void readSetting(const QString &ns, const QString &key);
     void applySetting(const QString &ns, const QString &key, const QVariant &value);
+    void applyKWinExclusion(bool hide, bool waitOnUnload);
+    void loadKWinScript();
+    void unloadKWinScript(bool wait);
+    void setKWinExclusionActive(bool active);
 #endif
     static inline Platform *s_instance = nullptr;
     bool m_dark = true;
@@ -80,5 +94,11 @@ private:
     bool m_bodyForced = false;
     bool m_layerShell = false;
     bool m_hyprland = false;
+    bool m_kde = false;
     bool m_panelFramed = false;
+    bool m_pillHiddenActive = false;
+    bool m_oneWindowSelected = false;
+    bool m_kwinExclusionWanted = false;
+    bool m_kwinExclusionActive = false;
+    QString m_kwinScriptPath;
 };

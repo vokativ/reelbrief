@@ -104,6 +104,8 @@ Window {
         if (visible) {
             refreshApps()
             SetupCheck.refresh()
+        } else if (App.rehearsalState !== "idle") {
+            App.endShortcutTest()
         }
     }
 
@@ -174,6 +176,157 @@ Window {
                     label: qsTr("Play sounds")
                     checked: Prefs.soundsEnabled
                     onToggled: Prefs.soundsEnabled = !Prefs.soundsEnabled
+                }
+            }
+            SettingsRow {
+                objectName: "pillVisibilityRow"
+                width: content.width
+                title: qsTr("Recording pill in video")
+                description: Desktop.pillCaptureDetail
+                Text {
+                    text: Desktop.pillCaptureStatus
+                    textFormat: Text.PlainText
+                    color: Theme.ink
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+            }
+            SettingsRow {
+                objectName: "hidePillRow"
+                visible: Qt.platform.os !== "windows"
+                width: content.width
+                title: qsTr("Hide pill while recording")
+                description: App.canHidePill
+                             ? (App.hidePillFlagWarning !== "" ? App.hidePillFlagWarning
+                                : qsTr("Keeps the recording pill off screen. Launching ReelBrief again always opens the panel with a Stop button."))
+                             : App.hidePillBlocker
+                SettingsRow.ToggleSwitch {
+                    objectName: "hidePillSwitch"
+                    label: qsTr("Hide pill while recording")
+                    checked: Prefs.hidePillWhileRecording && App.canHidePill
+                    onToggled: if (App.canHidePill) Prefs.hidePillWhileRecording = !Prefs.hidePillWhileRecording
+                }
+            }
+            SettingsRow {
+                objectName: "shortcutsRow"
+                visible: Qt.platform.os !== "windows"
+                stacked: true
+                width: content.width
+                title: qsTr("Shortcuts")
+                description: qsTr("Record: %1%2 \u00B7 Flag: %3%4")
+                             .arg(App.recordShortcut)
+                             .arg(App.recordShortcutVerified ? qsTr(" (tested)") : "")
+                             .arg(App.flagShortcut)
+                             .arg(App.flagShortcutVerified ? qsTr(" (tested)") : "")
+                Row {
+                    spacing: 8
+                    SettingsRow.ActionButton {
+                        enabled: !App.locked
+                        text: App.rehearsalState === "idle" ? qsTr("Test shortcuts") : qsTr("End test")
+                        onClicked: {
+                            if (App.rehearsalState === "idle")
+                                App.startShortcutTest()
+                            else
+                                App.endShortcutTest()
+                        }
+                    }
+                    SettingsRow.ActionButton {
+                        visible: App.portalShortcutsAvailable
+                        text: App.portalShortcutsState === "ready" && App.portalShortcutsVersion >= 2
+                              ? qsTr("Change\u2026") : qsTr("Set up\u2026")
+                        onClicked: {
+                            if (App.portalShortcutsState === "ready" && App.portalShortcutsVersion >= 2)
+                                App.configurePortalShortcuts()
+                            else
+                                App.setupPortalShortcuts()
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                visible: Qt.platform.os !== "windows" && App.rehearsalState !== "idle"
+                width: content.width
+                height: settingsRehearsalCol.implicitHeight + 14
+                radius: 8
+                color: Theme.faint
+                border.width: 1
+                border.color: App.rehearsalDuplicateWarning !== "" ? Theme.orange : Theme.hairline
+                Column {
+                    id: settingsRehearsalCol
+                    x: 10
+                    y: 7
+                    width: parent.width - 20
+                    spacing: 6
+                    Text {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: App.rehearsalState === "timedOut"
+                              ? qsTr("Test ended \u2014 press Done before starting a recording.")
+                              : qsTr("Switch to another app and press Record, Flag, then Stop. Nothing is recorded.")
+                        color: Theme.ink
+                        font.family: Theme.bodyFamily
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    Row {
+                        spacing: 12
+                        Text {
+                            textFormat: Text.PlainText
+                            text: (App.rehearsalRecordSeen ? "\u2713 " : "\u25CB ") + qsTr("Record")
+                            color: App.rehearsalRecordSeen ? Theme.green : Theme.secondary
+                            font.family: Theme.bodyFamily
+                            font.pixelSize: 11
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: (App.rehearsalFlagSeen ? "\u2713 " : "\u25CB ") + qsTr("Flag")
+                            color: App.rehearsalFlagSeen ? Theme.green : Theme.secondary
+                            font.family: Theme.bodyFamily
+                            font.pixelSize: 11
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: (App.rehearsalStopSeen ? "\u2713 " : "\u25CB ") + qsTr("Stop")
+                            color: App.rehearsalStopSeen ? Theme.green : Theme.secondary
+                            font.family: Theme.bodyFamily
+                            font.pixelSize: 11
+                        }
+                    }
+                    Text {
+                        visible: App.rehearsalMessage !== ""
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: App.rehearsalMessage
+                        color: Theme.secondary
+                        font.family: Theme.bodyFamily
+                        font.pixelSize: 10
+                    }
+                    Text {
+                        visible: App.rehearsalDuplicateWarning !== ""
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: App.rehearsalDuplicateWarning
+                        color: Theme.orange
+                        font.family: Theme.bodyFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Medium
+                    }
+                    Row {
+                        spacing: 8
+                        SettingsRow.ActionButton {
+                            primary: App.rehearsalState === "passed"
+                            text: qsTr("Done")
+                            onClicked: App.endShortcutTest()
+                        }
+                        SettingsRow.ActionButton {
+                            text: qsTr("Try again")
+                            onClicked: App.startShortcutTest()
+                        }
+                    }
                 }
             }
 

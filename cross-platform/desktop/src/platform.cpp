@@ -1,11 +1,14 @@
 #include "platform.h"
+#include "portalshortcuts.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFont>
 #include <QGuiApplication>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QStyleHints>
 #include <QTextStream>
 #include <QWindow>
@@ -18,6 +21,7 @@
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #endif
 #ifdef Q_OS_WIN
@@ -48,6 +52,12 @@ constexpr auto kPortalPath = "/org/freedesktop/portal/desktop";
 constexpr auto kPortalSettings = "org.freedesktop.portal.Settings";
 constexpr auto kAppearance = "org.freedesktop.appearance";
 constexpr auto kGnomeInterface = "org.gnome.desktop.interface";
+constexpr auto kKWinService = "org.kde.KWin";
+constexpr auto kKWinPath = "/KWin";
+constexpr auto kKWinScriptingPath = "/Scripting";
+constexpr auto kKWinScriptingIface = "org.kde.kwin.Scripting";
+constexpr auto kKWinScriptIface = "org.kde.kwin.Script";
+constexpr auto kKWinScriptName = "reelbrief-exclude-pill";
 #endif
 
 #ifdef Q_OS_LINUX
@@ -87,11 +97,12 @@ Platform::Platform(bool watchSettings, QObject *parent) : QObject(parent)
     m_bodyFamily = QGuiApplication::font().family();
 
 #ifdef Q_OS_LINUX
+    const bool onWayland = QGuiApplication::platformName().startsWith(u"wayland");
     m_hyprland = desktopIs("Hyprland");
+    m_kde = onWayland && desktopIs("KDE");
 #ifdef REELBRIEF_HAVE_LAYER_SHELL
     // wlroots compositors and KDE speak wlr/plasma layer-shell; GNOME and X11 do not.
     // REELBRIEF_LAYER_SHELL=0|1 overrides the guess.
-    const bool onWayland = QGuiApplication::platformName().startsWith(u"wayland");
     m_layerShell = onWayland && (m_hyprland || desktopIs("KDE") || desktopIs("sway") || desktopIs("niri"));
     if (qEnvironmentVariableIsSet("REELBRIEF_LAYER_SHELL"))
         m_layerShell = onWayland && qEnvironmentVariable("REELBRIEF_LAYER_SHELL") == u"1";
@@ -130,6 +141,13 @@ Platform::Platform(bool watchSettings, QObject *parent) : QObject(parent)
         readSetting(kAppearance, u"reduced-motion"_s);        // newer portals
         readSetting(kGnomeInterface, u"enable-animations"_s); // exposed by the gtk backend
         readSetting(kGnomeInterface, u"font-name"_s);         // the desktop UI font ("Adwaita Sans 11")
+        if (m_kde) {
+            // Remove any script left behind by a crashed previous process.
+            unloadKWinScript(false);
+            auto *kwinWatcher = new QDBusServiceWatcher(
+                QLatin1String(kKWinService), bus, QDBusServiceWatcher::WatchForOwnerChange, this);
+            connect(kwinWatcher, &QDBusServiceWatcher::serviceOwnerChanged, this, &Platform::onKWinOwnerChanged);
+        }
     }
 #else
     Q_UNUSED(watchSettings)
@@ -138,6 +156,13 @@ Platform::Platform(bool watchSettings, QObject *parent) : QObject(parent)
 
 Platform::~Platform()
 {
+#if defined(Q_OS_LINUX) && defined(REELBRIEF_HAVE_DBUS)
+    if (m_kde && (m_kwinExclusionActive || !m_kwinScriptPath.isEmpty())) {
+        unloadKWinScript(true);
+        if (!m_kwinScriptPath.isEmpty())
+            QFile::remove(m_kwinScriptPath);
+    }
+#endif
     if (s_instance == this)
         s_instance = nullptr;
 }
@@ -190,6 +215,56 @@ void Platform::forceBodyFamily(const QString &family)
     setBodyFamily(family);
 }
 
+QString Platform::pillCaptureStatus() const
+{
+#ifdef Q_OS_LINUX
+    constexpr bool isLinux = true;
+#else
+    constexpr bool isLinux = false;
+#endif
+#ifdef Q_OS_WIN
+    constexpr bool isWin = true;
+#else
+    constexpr bool isWin = false;
+#endif
+    const bool kms = qEnvironmentVariable("REELBRIEF_CAPTURE") == u"monitor"_s;
+    return describePillCapture(isLinux, isWin, m_hyprland, kms, m_pillHiddenActive,
+                               m_kwinExclusionActive, m_oneWindowSelected).label;
+}
+
+QString Platform::pillCaptureDetail() const
+{
+#ifdef Q_OS_LINUX
+    constexpr bool isLinux = true;
+#else
+    constexpr bool isLinux = false;
+#endif
+#ifdef Q_OS_WIN
+    constexpr bool isWin = true;
+#else
+    constexpr bool isWin = false;
+#endif
+    const bool kms = qEnvironmentVariable("REELBRIEF_CAPTURE") == u"monitor"_s;
+    return describePillCapture(isLinux, isWin, m_hyprland, kms, m_pillHiddenActive,
+                               m_kwinExclusionActive, m_oneWindowSelected).detail;
+}
+
+void Platform::setPillHiddenActive(bool active)
+{
+    if (active == m_pillHiddenActive)
+        return;
+    m_pillHiddenActive = active;
+    emit pillCaptureChanged();
+}
+
+void Platform::setOneWindowSelected(bool active)
+{
+    if (active == m_oneWindowSelected)
+        return;
+    m_oneWindowSelected = active;
+    emit pillCaptureChanged();
+}
+
 #ifdef REELBRIEF_HAVE_DBUS
 void Platform::readSetting(const QString &ns, const QString &key)
 {
@@ -207,6 +282,133 @@ void Platform::readSetting(const QString &ns, const QString &key)
 void Platform::onSettingChanged(const QString &ns, const QString &key, const QDBusVariant &value)
 {
     applySetting(ns, key, value.variant());
+}
+
+void Platform::onKWinOwnerChanged(const QString &, const QString &oldOwner, const QString &newOwner)
+{
+    if (oldOwner == newOwner)
+        return;
+    setKWinExclusionActive(false);
+    if (!newOwner.isEmpty() && m_kwinExclusionWanted && !qEnvironmentVariableIsSet("REELBRIEF_NO_HIDE"))
+        applyKWinExclusion(true, false);
+}
+
+void Platform::setKWinExclusionActive(bool active)
+{
+    if (active == m_kwinExclusionActive)
+        return;
+    m_kwinExclusionActive = active;
+    emit pillCaptureChanged();
+}
+
+void Platform::unloadKWinScript(bool wait)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+    auto msg = QDBusMessage::createMethodCall(kKWinService, kKWinScriptingPath, kKWinScriptingIface, u"unloadScript"_s);
+    msg << QString::fromLatin1(kKWinScriptName);
+    if (wait) {
+        bus.call(msg, QDBus::Block, 1000);
+    } else {
+        auto *w = new QDBusPendingCallWatcher(bus.asyncCall(msg, 1500), this);
+        connect(w, &QDBusPendingCallWatcher::finished, w, &QObject::deleteLater);
+    }
+}
+
+void Platform::applyKWinExclusion(bool hide, bool waitOnUnload)
+{
+    m_kwinExclusionWanted = hide;
+    if (!hide) {
+        unloadKWinScript(waitOnUnload);
+        if (!m_kwinScriptPath.isEmpty()) {
+            QFile::remove(m_kwinScriptPath);
+            m_kwinScriptPath.clear();
+        }
+        setKWinExclusionActive(false);
+        return;
+    }
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        setKWinExclusionActive(false);
+        return;
+    }
+    auto info = QDBusMessage::createMethodCall(kKWinService, kKWinPath, kKWinService, u"supportInformation"_s);
+    auto *w = new QDBusPendingCallWatcher(bus.asyncCall(info, 2000), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *watcher) {
+        const QDBusPendingReply<QString> reply = *watcher;
+        watcher->deleteLater();
+        if (!m_kwinExclusionWanted || !reply.isValid() || !kwinSupportsCaptureExclusion(reply.value())) {
+            setKWinExclusionActive(false);
+            return;
+        }
+        // Unload any prior instance first, then load and run our script.
+        auto bus2 = QDBusConnection::sessionBus();
+        auto unload = QDBusMessage::createMethodCall(
+            kKWinService, kKWinScriptingPath, kKWinScriptingIface, u"unloadScript"_s);
+        unload << QString::fromLatin1(kKWinScriptName);
+        auto *uw = new QDBusPendingCallWatcher(bus2.asyncCall(unload, 1500), this);
+        connect(uw, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *uWatcher) {
+            uWatcher->deleteLater();
+            if (!m_kwinExclusionWanted)
+                return;
+            loadKWinScript();
+        });
+    });
+}
+
+void Platform::loadKWinScript()
+{
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (dataDir.isEmpty() || !QDir().mkpath(dataDir)) {
+        setKWinExclusionActive(false);
+        return;
+    }
+    const QString path = dataDir + u"/kwin-exclude-pill.js"_s;
+    const QString script = uR"((function () {
+    const myPid = %1;
+    function excludeIfPill(w) {
+        if (w && w.pid === myPid && w.layer === 9 && typeof w.excludeFromCapture === "boolean") {
+            w.excludeFromCapture = true;
+        }
+    }
+    for (const w of workspace.windowList()) {
+        excludeIfPill(w);
+    }
+    workspace.windowAdded.connect(excludeIfPill);
+})();
+)"_s.arg(QCoreApplication::applicationPid());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setKWinExclusionActive(false);
+        return;
+    }
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    file.write(script.toUtf8());
+    file.close();
+    m_kwinScriptPath = path;
+
+    auto bus = QDBusConnection::sessionBus();
+    auto load = QDBusMessage::createMethodCall(
+        kKWinService, kKWinScriptingPath, kKWinScriptingIface, u"loadScript"_s);
+    load << path << QString::fromLatin1(kKWinScriptName);
+    auto *lw = new QDBusPendingCallWatcher(bus.asyncCall(load, 2000), this);
+    connect(lw, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *watcher) {
+        const QDBusPendingReply<int> reply = *watcher;
+        watcher->deleteLater();
+        if (!m_kwinExclusionWanted || !reply.isValid() || reply.value() < 0) {
+            setKWinExclusionActive(false);
+            return;
+        }
+        const QString scriptPath = u"/Scripting/Script%1"_s.arg(reply.value());
+        auto run = QDBusMessage::createMethodCall(kKWinService, scriptPath, kKWinScriptIface, u"run"_s);
+        auto *rw = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(run, 2000), this);
+        connect(rw, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *rWatcher) {
+            const bool ok = !rWatcher->isError() && m_kwinExclusionWanted;
+            rWatcher->deleteLater();
+            setKWinExclusionActive(ok);
+        });
+    });
 }
 
 void Platform::applySetting(const QString &ns, const QString &key, const QVariant &value)
@@ -312,16 +514,22 @@ void Platform::configurePanel(QWindow *window)
 void Platform::hidePillFromCapture(bool hide)
 {
 #ifdef Q_OS_LINUX
-    // REELBRIEF_NO_HIDE=1 skips the rule: grim/wlr-screencopy honour it too, so screenshots of the
-    // live pill would otherwise be a black box.
-    if (!m_hyprland || qEnvironmentVariableIsSet("REELBRIEF_NO_HIDE"))
+    // REELBRIEF_NO_HIDE=1 skips the rule/script so compositor screenshot checks still see the live pill.
+    if (qEnvironmentVariableIsSet("REELBRIEF_NO_HIDE"))
         return;
-    // Runtime-only Hyprland rule: portal/PipeWire capture shows the pill as a black box.
-    // KMS capture ignores it. Undone on exit so nothing outlives the app.
-    const QString lua = hide
-        ? u"hl.layer_rule({ name = \"reelbrief-pill\", match = { namespace = \"reelbrief-pill\" }, no_screen_share = true })"_s
-        : u"hl.layer_rule({ name = \"reelbrief-pill\", enabled = false })"_s;
-    hyprctlEval(lua, !hide);
+    if (m_hyprland) {
+        // Runtime-only Hyprland rule: portal/PipeWire capture shows the pill as a black box.
+        // KMS capture ignores it. Undone on exit so nothing outlives the app.
+        const QString lua = hide
+            ? u"hl.layer_rule({ name = \"reelbrief-pill\", match = { namespace = \"reelbrief-pill\" }, no_screen_share = true })"_s
+            : u"hl.layer_rule({ name = \"reelbrief-pill\", enabled = false })"_s;
+        hyprctlEval(lua, !hide);
+        return;
+    }
+#ifdef REELBRIEF_HAVE_DBUS
+    if (m_kde)
+        applyKWinExclusion(hide, !hide);
+#endif
 #else
     Q_UNUSED(hide)
 #endif

@@ -9,6 +9,9 @@ pub const NEW_NOTE_GAP_SEC: f64 = 2.5;
 pub const SENTENCE_GAP_SEC: f64 = 1.2;
 /// Notes never grow longer than this.
 pub const MAX_NOTE_SEC: f64 = 45.0;
+/// Two flag presses closer than this are treated as an accidental double-tap on one note.
+/// Distinct flags at or beyond this spacing always become separate flagged notes.
+pub const DUPLICATE_FLAG_WINDOW_SEC: f64 = 0.5;
 
 /// Spoken commands that act like pressing the Flag shortcut. Matched as whole words, longest first.
 /// Deliberately explicit (no bare "bug" or "screenshot") so normal talk does not trigger them.
@@ -163,10 +166,23 @@ pub fn build_notes(sentences: &[SpokenSentence], flag_times: &[f64]) -> Vec<Feed
         let too_long = sentence.end_sec - first.start_sec > MAX_NOTE_SEC;
         let opens_topic = starts_new_topic(&sentence.text);
         // A flag right after a sentence closes that thought ("...does nothing. [flag]")
+        // (half a second of slack: people press the key as they start the next sentence)
         let flag_between = flags
             .iter()
-            .any(|&f| f >= last.end_sec - 0.3 && f <= sentence.start_sec);
-        if gap >= NEW_NOTE_GAP_SEC || too_long || opens_topic || flag_between {
+            .any(|&f| f >= last.end_sec - 0.3 && f <= sentence.start_sec + 0.5);
+        // Two distinct flags inside continuous speech always split into separate items in review.
+        let group_flag = flags
+            .iter()
+            .copied()
+            .find(|&f| f >= first.start_sec - 0.25 && f <= last.end_sec + 0.3);
+        let sentence_has_distinct_flag = group_flag.is_some_and(|first_flag| {
+            flags.iter().any(|&f| {
+                f >= first_flag + DUPLICATE_FLAG_WINDOW_SEC
+                    && f >= sentence.start_sec - 0.25
+                    && f <= sentence.end_sec + 0.25
+            })
+        });
+        if gap >= NEW_NOTE_GAP_SEC || too_long || opens_topic || flag_between || sentence_has_distinct_flag {
             groups.push(vec![sentence.clone()]);
         } else {
             current.push(sentence.clone());
@@ -190,9 +206,16 @@ pub fn build_notes(sentences: &[SpokenSentence], flag_times: &[f64]) -> Vec<Feed
         })
         .collect();
 
-    // Attach every flag to the note it belongs to (or create a silent note for it)
+    // Attach every flag to its own note; only accidental double-taps (< DUPLICATE_FLAG_WINDOW_SEC from the first tap) share one.
     for &flag in &flags {
-        if let Some(idx) = note_index_for_flag(flag, &notes) {
+        if let Some(dup_idx) = notes.iter().position(|n| {
+            n.is_flagged
+                && n.flag_times_sec
+                    .first()
+                    .is_some_and(|&first| (flag - first).abs() < DUPLICATE_FLAG_WINDOW_SEC)
+        }) {
+            notes[dup_idx].flag_times_sec.push(flag);
+        } else if let Some(idx) = note_index_for_flag_with(flag, &notes, false) {
             notes[idx].is_flagged = true;
             notes[idx].flag_times_sec.push(flag);
         } else {
@@ -203,7 +226,13 @@ pub fn build_notes(sentences: &[SpokenSentence], flag_times: &[f64]) -> Vec<Feed
         }
     }
 
-    notes.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    notes.sort_by(|a, b| {
+        a.start_sec.total_cmp(&b.start_sec).then_with(|| {
+            let fa = a.flag_times_sec.first().copied().unwrap_or(a.start_sec);
+            let fb = b.flag_times_sec.first().copied().unwrap_or(b.start_sec);
+            fa.total_cmp(&fb)
+        })
+    });
     for (i, note) in notes.iter_mut().enumerate() {
         note.index = i + 1;
     }
@@ -213,15 +242,24 @@ pub fn build_notes(sentences: &[SpokenSentence], flag_times: &[f64]) -> Vec<Feed
 /// Which note a flag belongs to: the note it falls inside, else the note that just ended (within 4s),
 /// else a note starting within 1.5s after it.
 pub fn note_index_for_flag(flag: f64, notes: &[FeedbackNote]) -> Option<usize> {
+    note_index_for_flag_with(flag, notes, true)
+}
+
+fn note_index_for_flag_with(
+    flag: f64,
+    notes: &[FeedbackNote],
+    allow_flagged: bool,
+) -> Option<usize> {
+    let eligible = |n: &FeedbackNote| allow_flagged || !n.is_flagged;
     if let Some(inside) = notes
         .iter()
-        .position(|n| flag >= n.start_sec - 0.25 && flag <= n.end_sec + 0.25)
+        .position(|n| eligible(n) && flag >= n.start_sec - 0.25 && flag <= n.end_sec + 0.25)
     {
         return Some(inside);
     }
     let mut before: Option<usize> = None;
     for (i, n) in notes.iter().enumerate() {
-        if n.end_sec <= flag && flag - n.end_sec <= 4.0 {
+        if eligible(n) && n.end_sec <= flag && flag - n.end_sec <= 4.0 {
             // `max` in Swift returns the last of equal maxima
             if before.is_none_or(|b| notes[b].end_sec <= n.end_sec) {
                 before = Some(i);
@@ -233,7 +271,7 @@ pub fn note_index_for_flag(flag: f64, notes: &[FeedbackNote]) -> Option<usize> {
     }
     notes
         .iter()
-        .position(|n| n.start_sec > flag && n.start_sec - flag <= 1.5)
+        .position(|n| eligible(n) && n.start_sec > flag && n.start_sec - flag <= 1.5)
 }
 
 /// Attaches clicks / app switches that happened since the previous note (max 20s back) as "steps",
@@ -580,5 +618,88 @@ mod tests {
         );
         assert_eq!(trailing_terminal_punctuation("done.”"), Some('.'));
         assert_eq!(trailing_terminal_punctuation("done,"), None);
+    }
+
+    #[test]
+    fn distinct_flags_in_continuous_speech_split_into_separate_notes() {
+        let s = |start: f64, end: f64, text: &str| SpokenSentence {
+            start_sec: start,
+            end_sec: end,
+            text: text.to_string(),
+        };
+        let notes = build_notes(
+            &[
+                s(0.0, 3.0, "First problem is the header padding."),
+                s(3.2, 6.0, "Second problem is the broken button."),
+            ],
+            &[1.0, 4.5],
+        );
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].is_flagged);
+        assert!(notes[1].is_flagged);
+        assert_eq!(notes[0].flag_times_sec, vec![1.0]);
+        assert_eq!(notes[1].flag_times_sec, vec![4.5]);
+        assert_eq!(notes[0].text, "First problem is the header padding.");
+        assert_eq!(notes[1].text, "Second problem is the broken button.");
+    }
+
+    #[test]
+    fn distinct_flags_during_one_sentence_produce_two_flagged_notes() {
+        let notes = build_notes(
+            &[SpokenSentence {
+                start_sec: 10.0,
+                end_sec: 15.0,
+                text: "Look at both of these glitches here.".into(),
+            }],
+            &[11.0, 14.0],
+        );
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].is_flagged && notes[1].is_flagged);
+        assert_eq!(notes[0].flag_times_sec, vec![11.0]);
+        assert_eq!(notes[1].flag_times_sec, vec![14.0]);
+        assert_eq!(notes[0].text, "Look at both of these glitches here.");
+        assert_eq!(notes[1].text, "");
+    }
+
+    #[test]
+    fn double_tap_flags_stay_on_one_note() {
+        let notes = build_notes(
+            &[SpokenSentence {
+                start_sec: 10.0,
+                end_sec: 14.0,
+                text: "The dropdown clips the bottom item.".into(),
+            }],
+            &[11.0, 11.3],
+        );
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].is_flagged);
+        assert_eq!(notes[0].flag_times_sec, vec![11.0, 11.3]);
+    }
+
+    #[test]
+    fn duplicate_flag_window_is_anchored_to_first_tap_and_exact_half_second_splits() {
+        let chain = build_notes(
+            &[SpokenSentence {
+                start_sec: 0.0,
+                end_sec: 3.0,
+                text: "Rapid taps across the window.".into(),
+            }],
+            &[0.0, 0.4, 0.8],
+        );
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].flag_times_sec, vec![0.0, 0.4]);
+        assert_eq!(chain[1].flag_times_sec, vec![0.8]);
+
+        let boundary = build_notes(
+            &[SpokenSentence {
+                start_sec: 0.0,
+                end_sec: 3.0,
+                text: "Exact half-second boundary.".into(),
+            }],
+            &[1.0, 1.5],
+        );
+        assert_eq!(boundary.len(), 2);
+        assert_eq!(boundary[0].flag_times_sec, vec![1.0]);
+        assert_eq!(boundary[1].flag_times_sec, vec![1.5]);
     }
 }

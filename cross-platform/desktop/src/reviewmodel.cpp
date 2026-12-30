@@ -4,6 +4,7 @@
 #include "prefs.h"
 
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -21,6 +22,22 @@ namespace {
 
 constexpr int kSaveTimeoutMs = 2 * 60 * 1000;
 constexpr int kSuggestTimeoutMs = 60 * 1000;
+
+QString resolveShotInsideSession(const QString &sessionDir, const QString &candidatePath)
+{
+    if (sessionDir.isEmpty() || candidatePath.isEmpty())
+        return {};
+    const QString canonRoot = QFileInfo(sessionDir).canonicalFilePath();
+    if (canonRoot.isEmpty())
+        return {};
+    const QString full = QDir::isAbsolutePath(candidatePath)
+        ? candidatePath
+        : QDir(canonRoot).filePath(candidatePath);
+    const QString canonTarget = QFileInfo(full).canonicalFilePath();
+    if (canonTarget.isEmpty() || !canonTarget.startsWith(canonRoot + u'/'))
+        return {};
+    return QFileInfo(canonTarget).isFile() ? canonTarget : QString();
+}
 
 bool validKind(const QString &kind)
 {
@@ -71,13 +88,29 @@ std::optional<Session> parseSession(const QByteArray &json, QString *error)
         note.flagged = o.value("isFlagged"_L1).toBool();
         const QJsonArray shots = o.value("shots"_L1).toArray();
         note.shotCount = int(shots.size());
-        if (!shots.isEmpty()) {
-            const QJsonObject shot = shots.first().toObject();
+        for (const QJsonValue &shotVal : shots) {
+            const QJsonObject shot = shotVal.toObject();
             // The wider view first, like the Mac app: it shows where on the screen it happened.
-            note.thumbnail = shot.value("contextImagePath"_L1).toString();
-            if (note.thumbnail.isEmpty())
-                note.thumbnail = shot.value("imagePath"_L1).toString();
+            QString path = shot.value("contextImagePath"_L1).toString();
+            if (path.isEmpty())
+                path = shot.value("imagePath"_L1).toString();
+            const QString time = formatTime(shot.value("timeSec"_L1).toDouble());
+            const QString reason = shot.value("reason"_L1).toString();
+            const QString kind = shot.value("kind"_L1).toString();
+            QString badge;
+            if (reason == "flag"_L1)
+                badge = u"FLAGGED \u00b7 %1"_s.arg(time);
+            else if (kind == "transient"_L1)
+                badge = u"BRIEF \u00b7 %1"_s.arg(time);
+            else if (kind == "change"_L1)
+                badge = u"AFTER \u00b7 %1"_s.arg(time);
+            else
+                badge = u"SCREEN \u00b7 %1"_s.arg(time);
+            if (!path.isEmpty())
+                note.shots.append(Shot{path, badge});
         }
+        if (!note.shots.isEmpty())
+            note.thumbnail = note.shots.first().path;
         session.notes.append(note);
     }
     return session;
@@ -249,7 +282,8 @@ QHash<int, QByteArray> ReviewModel::roleNames() const
     return {{NumberRole, "noteNumber"},   {TimeRole, "timeText"},     {TextRole, "text"},
             {KindRole, "kind"},           {KindSourceRole, "kindSource"}, {RemovedRole, "removed"},
             {SuggestedRole, "suggestedKind"}, {ThumbnailRole, "thumbnail"}, {ShotCountRole, "shotCount"},
-            {FlaggedRole, "flagged"},     {EditedRole, "edited"}};
+            {FlaggedRole, "flagged"},     {EditedRole, "edited"},
+            {ShotsRole, "shots"},         {ShotBadgeRole, "shotBadge"}};
 }
 
 QString ReviewModel::suggestedFor(const review::Note &note) const
@@ -277,6 +311,11 @@ QVariant ReviewModel::data(const QModelIndex &modelIndex, int role) const
     case ShotCountRole: return note.shotCount;
     case FlaggedRole: return note.flagged;
     case EditedRole: return row < m_loadedSession.notes.size() && differs(m_loadedSession.notes[row], note);
+    case ShotsRole: return m_noteShots.value(row);
+    case ShotBadgeRole: {
+        const QVariantList shots = m_noteShots.value(row);
+        return shots.isEmpty() ? QString() : shots.first().toMap().value(u"badge"_s).toString();
+    }
     default: return {};
     }
 }
@@ -347,6 +386,7 @@ void ReviewModel::load()
     beginResetModel();
     m_notes.clear();
     m_thumbs.clear();
+    m_noteShots.clear();
     m_suggested.clear();
     m_loadedSession = {};
     m_loaded = false;
@@ -363,16 +403,20 @@ void ReviewModel::load()
         m_loadedSession = *session;
         m_notes = session->notes;
         m_loaded = true;
-        const QString root = QDir::cleanPath(m_sessionDir);
+        const auto resolveInside = [&](const QString &relPath) -> QUrl {
+            const QString resolved = review::resolveShotInsideSession(m_sessionDir, relPath);
+            return resolved.isEmpty() ? QUrl() : QUrl::fromLocalFile(resolved);
+        };
         for (const review::Note &note : m_notes) {
-            QUrl url;
-            if (!note.thumbnail.isEmpty()) {
-                const QString path = QDir::cleanPath(root + u'/' + note.thumbnail);
-                // Only pictures inside the session folder, and only ones that are there.
-                if (path.startsWith(root + u'/') && QFileInfo(path).isFile())
-                    url = QUrl::fromLocalFile(path);
+            QVariantList validShots;
+            for (const review::Shot &shot : note.shots) {
+                const QUrl url = resolveInside(shot.path);
+                if (!url.isEmpty())
+                    validShots.append(QVariantMap{{u"url"_s, url}, {u"badge"_s, shot.badge}});
             }
-            m_thumbs.append(url);
+            m_thumbs.append(validShots.isEmpty() ? resolveInside(note.thumbnail)
+                                                 : validShots.first().toMap().value(u"url"_s).toUrl());
+            m_noteShots.append(validShots);
         }
     }
     m_error = problem;
@@ -381,6 +425,16 @@ void ReviewModel::load()
     emit summaryChanged();
     if (m_loaded && Prefs::instance()->sortNotesIntoTypes())
         requestSuggestions();
+}
+
+bool ReviewModel::openShot(const QUrl &url)
+{
+    if (!url.isLocalFile() || m_sessionDir.isEmpty())
+        return false;
+    const QString resolved = review::resolveShotInsideSession(m_sessionDir, url.toLocalFile());
+    if (resolved.isEmpty())
+        return false;
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(resolved));
 }
 
 void ReviewModel::touch(int row, const QList<int> &roles)

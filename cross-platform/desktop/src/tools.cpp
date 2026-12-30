@@ -14,6 +14,16 @@ QStringList bundledDirs(const QString &appDir)
 QStringList extraDirs()
 {
     QStringList dirs;
+    const auto addSdk = [&dirs](const char *var) {
+        const QString val = qEnvironmentVariable(var).trimmed();
+        if (val.isEmpty())
+            return;
+        const QString platformTools = QDir(val).filePath(QStringLiteral("platform-tools"));
+        if (!dirs.contains(platformTools))
+            dirs << platformTools;
+    };
+    addSdk("ANDROID_HOME");
+    addSdk("ANDROID_SDK_ROOT");
 #ifdef Q_OS_WIN
     const QString local = qEnvironmentVariable("LOCALAPPDATA");
     if (!local.isEmpty()) {

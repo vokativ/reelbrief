@@ -22,7 +22,7 @@ put VERSION_OUTPUT "$("$APP" --version 2>&1 | head -1)"
 # ctest: all four tests offscreen, exactly as bin/test does
 QT_QPA_PLATFORM=offscreen timeout 900 ctest --test-dir "$BUILD" --output-on-failure --no-tests=error > "$OUT/ctest.log" 2>&1
 rc=$?
-tests=$(sed -n -E 's/^ *[0-9]+\/[0-9]+ Test +#[0-9]+: ([a-z]+) \.+ +(Passed|\*\*\*[A-Za-z]+|\*\*\*[A-Za-z ]+).*/\1:\2/p' "$OUT/ctest.log" \
+tests=$(sed -n -E 's/^ *[0-9]+\/[0-9]+ Test +#[0-9]+: ([a-z0-9_]+) \.+ +(Passed|\*\*\*[A-Za-z]+|\*\*\*[A-Za-z ]+).*/\1:\2/p' "$OUT/ctest.log" \
     | sed 's/Passed/pass/; s/\*\*\*.*/FAIL/' | tr '\n' ' ')
 put TESTS "$([ $rc -eq 0 ] && echo pass || echo FAIL)"
 put TEST_DETAIL "$tests"

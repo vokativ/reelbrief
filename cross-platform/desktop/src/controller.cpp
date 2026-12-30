@@ -7,6 +7,7 @@
 #include "sounds.h"
 #include "setupcheck.h"
 #include "tools.h"
+#include "waylandwindowrecorder.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -16,6 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHash>
 #include <QJsonArray>
 #include <QJSValue>
 #include <QQmlComponent>
@@ -237,7 +239,18 @@ Controller::Controller(Platform *platform, QObject *parent)
         m_lastSession = QFileInfo(report).absolutePath();
     }
     connectRecorder(m_desktop);
+#if defined(Q_OS_LINUX) && defined(REELBRIEF_HAVE_DBUS)
+    if (!qEnvironmentVariableIsSet("REELBRIEF_FAKE_RECORDER") && QGuiApplication::platformName() != u"offscreen") {
+        m_windowRecorder = new WaylandWindowRecorder(this);
+        connectRecorder(m_windowRecorder);
+        connect(m_windowRecorder, &WaylandWindowRecorder::readinessChanged, this, &Controller::rebuildSources);
+        m_windowRecorder->probeAsync();
+    }
+#endif
     connect(m_brief, &BriefRunner::finished, this, &Controller::onBriefFinished);
+    connect(m_brief, &BriefRunner::progressChanged, this, &Controller::setProcessingProgress);
+    m_subtitles = new SubtitleRunner(this);
+    connect(m_subtitles, &SubtitleRunner::finished, this, &Controller::onSubtitlesFinished);
     m_ticker.setSingleShot(true);
     m_ticker.setTimerType(Qt::PreciseTimer);
     connect(&m_ticker, &QTimer::timeout, this, &Controller::tick);
@@ -265,11 +278,31 @@ Controller::Controller(Platform *platform, QObject *parent)
     m_muxLimit.setInterval(120000);
     connect(&m_muxLimit, &QTimer::timeout, this, [this] { m_mux.kill(); });
 
+    m_postPairPoll.setInterval(2000);
+    connect(&m_postPairPoll, &QTimer::timeout, this, [this] {
+        if (++m_postPairTicks > 5) {
+            stopPostPairPoll();
+            setAndroidWifiStatus(
+                u"Paired, but the phone didn't appear automatically. Open the Already paired tab to connect by address."_s,
+                false);
+            return;
+        }
+        refreshSources();
+    });
+
     // "Screen or Device": the screens now, the phones once the panel is opened.
     m_sources = buildSources();
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &Controller::rebuildSources);
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, &Controller::rebuildSources);
     connect(Prefs::instance(), &Prefs::onlyAppChanged, this, &Controller::sourceLabelChanged);
+    connect(Prefs::instance(), &Prefs::hidePillWhileRecordingChanged, this, &Controller::notifyHidePillChanged);
+    connect(Prefs::instance(), &Prefs::shortcutsVerifiedChanged, this, [this] {
+        emit shortcutsChanged();
+        notifyHidePillChanged();
+    });
+    m_rehearsalTimer.setSingleShot(true);
+    m_rehearsalTimer.setInterval(60000);
+    connect(&m_rehearsalTimer, &QTimer::timeout, this, &Controller::simulateShortcutTimeoutForTests);
 
     // Windows' answer about the microphone: told when it changes, asked now and then while recording, and when a
     // request ends.
@@ -299,6 +332,7 @@ Controller::~Controller()
     delete m_setupWindow.data();
     delete m_reviewWindow.data();
     delete m_promptWindow.data();
+    delete m_androidConnectWindow.data();
     delete m_engine;
     if (s_instance == this)
         s_instance = nullptr;
@@ -664,6 +698,10 @@ void Controller::setPhase(Phase phase)
 QString Controller::handleCommand(const QString &command)
 {
     if (command == u"toggle") {
+        if (!locked() && m_rehearsal.consumesTriggers()) {
+            handleShortcutAction(u"toggle"_s, u"command"_s);
+            return u"ok rehearsal toggle"_s;
+        }
         const Phase before = m_phase;
         toggle();
         switch (m_phase) {
@@ -681,6 +719,10 @@ QString Controller::handleCommand(const QString &command)
         }
     }
     if (command == u"flag") {
+        if (!locked() && m_rehearsal.consumesTriggers()) {
+            handleShortcutAction(u"flag"_s, u"command"_s);
+            return u"ok rehearsal flag"_s;
+        }
         if (!recording())
             return u"error: not recording"_s;
         if (m_recordedMode == kModeVideo)
@@ -710,8 +752,18 @@ QString Controller::handleCommand(const QString &command)
         return u"ok"_s;
     }
     if (command == u"launch") {
-        // A plain second launch: an ordinary window comes forward; the popup panel opens and closes as it always did.
-        QTimer::singleShot(0, this, [this] { panelIsWindow() ? showPanel() : togglePanel(); });
+        // A plain second launch never hides an open panel, and while recording always reveals the panel with Stop.
+        QTimer::singleShot(0, this, [this] {
+            if (locked()) {
+                showPanel();
+                return;
+            }
+            const auto action = launchrouter::decide(launchrouter::Event::SecondInstanceLaunch, currentLaunchState());
+            if (action == launchrouter::Action::ShowSetup)
+                showSetup();
+            else
+                showPanel();
+        });
         return u"ok"_s;
     }
     if (command == u"panel") {
@@ -774,7 +826,20 @@ void Controller::start(bool fromClick)
 {
     m_problemShowsPanel = panelShowing();
     setNotice({});
-    if (const QString reason = recorderForSelection()->unavailableReason(); !reason.isEmpty()) {
+    if (m_rehearsal.consumesTriggers()) {
+        reportProblem(u"Finish testing shortcuts before starting a recording."_s);
+        return;
+    }
+    if (selectedSourceMissing()) {
+        reportProblem(selectedSourceProblem());
+        return;
+    }
+    Recorder *recorder = recorderForSelection();
+    if (!recorder) {
+        reportProblem(selectedSourceProblem().isEmpty() ? u"No recording source is ready."_s : selectedSourceProblem());
+        return;
+    }
+    if (const QString reason = recorder->unavailableReason(); !reason.isEmpty()) {
         reportProblem(reason);
         return;
     }
@@ -782,6 +847,7 @@ void Controller::start(bool fromClick)
         return;
     if (Prefs::instance()->askBeforeRecording()) {
         // "Before you record": the answer comes back through onPromptConfirmed(); cancelling does nothing.
+        m_promptSourceId = selectedSource();
         if (!m_promptWindow) {
             m_promptWindow = createWindow(u"RecordingPromptWindow"_s);
             connect(m_promptWindow.data(), SIGNAL(confirmed(int,bool)), this, SLOT(onPromptConfirmed(int,bool)));
@@ -798,6 +864,13 @@ void Controller::onPromptConfirmed(int mode, bool dontAskAgain)
     setMode(mode);
     if (dontAskAgain)
         Prefs::instance()->setAskBeforeRecording(false);
+    const QString expected = std::exchange(m_promptSourceId, {});
+    if (expected.startsWith(u"phone:"_s) && (selectedSource() != expected || selectedSourceMissing())) {
+        reportProblem(selectedSourceProblem().isEmpty()
+                          ? u"Your selected phone disconnected before recording started. Reconnect it or choose Screen."_s
+                          : selectedSourceProblem());
+        return;
+    }
     beginRecording();
 }
 
@@ -806,7 +879,19 @@ void Controller::beginRecording()
     if (m_phase != Phase::Idle)
         return;
     setNotice({});
+    if (m_rehearsal.consumesTriggers()) {
+        reportProblem(u"Finish testing shortcuts before starting a recording."_s);
+        return;
+    }
+    if (selectedSourceMissing()) {
+        reportProblem(selectedSourceProblem());
+        return;
+    }
     Recorder *recorder = recorderForSelection();
+    if (!recorder) {
+        reportProblem(selectedSourceProblem().isEmpty() ? u"No recording source is ready."_s : selectedSourceProblem());
+        return;
+    }
     if (const QString reason = recorder->unavailableReason(); !reason.isEmpty()) {
         reportProblem(reason);
         return;
@@ -840,6 +925,18 @@ void Controller::beginRecording()
     m_startEpochMs = 0;
     m_startOffsetSec = 0;
     m_recordedMode = m_mode;
+    m_recordedStartTime = QDateTime::currentDateTime();
+    m_recordedSaveSubtitles = Prefs::instance()->saveSubtitles();
+    m_recordedLanguage = Prefs::instance()->speechLanguage();
+    // Pause any running Video-mode subtitle job while recording so Whisper never competes with capture.
+    if (m_subtitles && m_subtitles->running()) {
+        const subtitles::Job active = m_subtitles->currentJob();
+        if (!active.video.isEmpty())
+            enqueueSubtitleJob(active, true);
+        m_subtitlePausedForRecording = true;
+        m_subtitles->cancel();
+        setSubtitleState(u"paused"_s, u"Video saved. Subtitles will continue afterwards."_s);
+    }
     setPhase(Phase::Starting);
     emit elapsedChanged();
     emit flagsChanged();
@@ -863,6 +960,8 @@ void Controller::onStarted(qint64 startEpochMs)
     m_clock.start();
     // Flags count from the first frame; the clock starts a moment after it (the recorder noticed it late).
     m_startEpochMs = startEpochMs;
+    if (startEpochMs > 0)
+        m_recordedStartTime = QDateTime::fromMSecsSinceEpoch(startEpochMs);
     m_startOffsetSec = startEpochMs > 0 ? qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startEpochMs) / 1000.0 : 0.0;
     m_ticker.start(1000);
     m_problemShowsPanel = true; // away while it runs: a failure brings the panel back
@@ -878,8 +977,12 @@ void Controller::onStarted(qint64 startEpochMs)
     }
     // The state is already recording; building the QML window (slow on a cold start) happens after the
     // caller, e.g. the control socket, has had its answer.
+    const bool isOneWindow = (m_recordedSource.id == u"window:");
+    m_pillHiddenThisTake = isOneWindow ? false : hidePillActive();
+    m_platform->setPillHiddenActive(m_pillHiddenThisTake);
+    updateOneWindowPlatformFlag();
     QTimer::singleShot(0, this, [this] {
-        if (!recording())
+        if (!recording() || m_pillHiddenThisTake)
             return;
         pillWindow()->show();
         announcePillSurface();
@@ -911,8 +1014,11 @@ void Controller::endCapture()
 {
     m_ticker.stop();
     m_micPoll.stop();
+    m_pillHiddenThisTake = false;
     if (m_pill)
         m_pill->hide();
+    m_platform->setPillHiddenActive(hidePillActive());
+    updateOneWindowPlatformFlag();
     setFlagHotkey(false);
     if (m_inputLog && m_inputLog->running()) {
         m_inputLog->stop();
@@ -972,13 +1078,184 @@ QString Controller::latestName() const
     return QFileInfo(m_lastSession).fileName();
 }
 
+void Controller::setProcessingProgress(int step, int totalSteps, const QString &title, const QString &detail)
+{
+    if (step == m_processingStep && totalSteps == m_processingTotalSteps
+        && title == m_processingTitle && detail == m_processingDetail)
+        return;
+    m_processingStep = step;
+    m_processingTotalSteps = totalSteps;
+    m_processingTitle = title;
+    m_processingDetail = detail;
+    emit processingProgressChanged();
+}
+
+void Controller::clearProcessingProgress()
+{
+    if (m_processingStep == 0 && m_processingTitle.isEmpty() && m_processingDetail.isEmpty())
+        return;
+    m_processingStep = 0;
+    m_processingTotalSteps = 4;
+    m_processingTitle.clear();
+    m_processingDetail.clear();
+    emit processingProgressChanged();
+}
+
+void Controller::setSubtitleState(const QString &state, const QString &message, const QString &action)
+{
+    if (state == m_subtitleState && message == m_subtitleMessage && action == m_subtitleAction)
+        return;
+    m_subtitleState = state;
+    m_subtitleMessage = message;
+    m_subtitleAction = action;
+    emit subtitleStateChanged();
+}
+
+void Controller::enqueueSubtitleJob(const subtitles::Job &job, bool front)
+{
+    if (job.video.isEmpty())
+        return;
+    m_subtitleQueue.removeIf([&job](const subtitles::Job &existing) { return existing.video == job.video; });
+    if (front)
+        m_subtitleQueue.prepend(job);
+    else
+        m_subtitleQueue.append(job);
+}
+
+void Controller::startNextSubtitleJob()
+{
+    if (m_phase != Phase::Idle || m_quitWhenIdle || !m_subtitles || m_subtitles->running() || m_subtitleQueue.isEmpty())
+        return;
+    subtitles::Job next = m_subtitleQueue.takeFirst();
+    const QString cli = brief::findCli(QCoreApplication::applicationDirPath());
+    if (cli.isEmpty()) {
+        m_lastSubtitleJob = next;
+        if (next.video == m_lastVideo) {
+            setSubtitleState(u"toolsMissing"_s,
+                             u"Video saved. To get subtitles, add the speech tools in Setup."_s,
+                             u"setup"_s);
+        }
+        return;
+    }
+    next.cli = cli;
+    m_lastSubtitleJob = next;
+    m_subtitlePausedForRecording = false;
+    if (next.video == m_lastVideo)
+        setSubtitleState(u"working"_s, u"Video saved. Writing subtitles\u2026"_s, u"stop"_s);
+    m_subtitles->start(next);
+}
+
+void Controller::scheduleVideoSubtitles(const QString &videoPath, const QString &separateAudio)
+{
+    if (!m_recordedSaveSubtitles) {
+        setSubtitleState({}, {});
+        return;
+    }
+    if (!m_recordedMic) {
+        setSubtitleState(u"micOff"_s, u"The microphone was off, so there are no subtitles."_s);
+        return;
+    }
+    subtitles::Job job{QString(), videoPath, separateAudio, m_recordedLanguage};
+    m_lastSubtitleJob = job;
+    if (brief::findCli(QCoreApplication::applicationDirPath()).isEmpty()) {
+        setSubtitleState(u"toolsMissing"_s,
+                         u"Video saved. To get subtitles, add the speech tools in Setup."_s,
+                         u"setup"_s);
+        return;
+    }
+    enqueueSubtitleJob(job, true);
+    if (m_subtitles && m_subtitles->running()) {
+        // Previous cancelled job is still draining: show paused until onSubtitlesFinished pops the queue.
+        setSubtitleState(u"paused"_s, u"Video saved. Subtitles will continue afterwards."_s);
+        return;
+    }
+    setSubtitleState(u"paused"_s, u"Video saved. Subtitles will continue afterwards."_s);
+}
+
+void Controller::onSubtitlesFinished(const subtitles::Job &job, const subtitles::Result &result)
+{
+    if (m_phase == Phase::Idle && m_quitWhenIdle) {
+        QGuiApplication::quit();
+        return;
+    }
+    if (job.video == m_lastVideo) {
+        using subtitles::Outcome;
+        switch (result.outcome) {
+        case Outcome::Written:
+            setSubtitleState(u"done"_s, u"Subtitles saved next to your video."_s, u"folder"_s);
+            break;
+        case Outcome::NoSpeech:
+            setSubtitleState(u"noSpeech"_s, u"No speech was heard, so there are no subtitles."_s);
+            break;
+        case Outcome::NoMicrophone:
+            setSubtitleState(u"noMic"_s, u"No microphone sound was recorded, so there are no subtitles."_s);
+            break;
+        case Outcome::ToolsMissing:
+            setSubtitleState(u"toolsMissing"_s,
+                             u"Video saved. To get subtitles, add the speech tools in Setup."_s,
+                             u"setup"_s);
+            break;
+        case Outcome::AlreadyExists:
+            setSubtitleState(u"alreadyExists"_s,
+                             u"A subtitle file with this name already exists. It was not changed."_s,
+                             u"folder"_s);
+            break;
+        case Outcome::Cancelled:
+            if (m_subtitlePausedForRecording || !m_subtitleQueue.isEmpty())
+                setSubtitleState(u"paused"_s, u"Video saved. Subtitles will continue afterwards."_s);
+            else
+                setSubtitleState(u"stopped"_s, u"Subtitles stopped. Your video is saved."_s, u"retry"_s);
+            break;
+        case Outcome::Failed: {
+            QString msg = u"Your video is saved, but the subtitles couldn't be written."_s;
+            if (!result.error.isEmpty())
+                msg += u" "_s + result.error;
+            setSubtitleState(u"failed"_s, msg, u"retry"_s);
+            sounds::play(sounds::Cue::Problem);
+            break;
+        }
+        }
+    }
+    if (m_phase == Phase::Idle && !m_quitWhenIdle)
+        startNextSubtitleJob();
+}
+
+void Controller::runSubtitleAction()
+{
+    if (m_subtitleAction == u"stop") {
+        m_subtitlePausedForRecording = false;
+        m_subtitleQueue.removeIf([this](const subtitles::Job &j) { return j.video == m_lastSubtitleJob.video; });
+        if (m_subtitles)
+            m_subtitles->cancel();
+        return;
+    }
+    if (m_subtitleAction == u"setup") {
+        showSetup();
+        return;
+    }
+    if (m_subtitleAction == u"folder") {
+        showInFolder();
+        return;
+    }
+    if (m_subtitleAction == u"retry" && !m_lastSubtitleJob.video.isEmpty()) {
+        enqueueSubtitleJob(m_lastSubtitleJob, true);
+        startNextSubtitleJob();
+    }
+}
+
 void Controller::finishRecording()
 {
     m_recorder->releaseRecording(); // nothing here uses the recording's name any more
     setFlagHotkey(false);
+    if (m_pill)
+        m_pill->hide();
+    clearProcessingProgress();
     setPhase(Phase::Idle);
-    if (m_quitWhenIdle)
+    if (m_quitWhenIdle) {
         QGuiApplication::quit();
+        return;
+    }
+    startNextSubtitleJob();
 }
 
 void Controller::onFinished(const RecordingResult &result)
@@ -1020,6 +1297,17 @@ void Controller::onFinished(const RecordingResult &result)
     startBrief(result);
 }
 
+QString Controller::withResultNotice(const QString &message) const
+{
+    if (m_resultNotice.isEmpty())
+        return message;
+    if (message.isEmpty())
+        return m_resultNotice;
+    if (message.contains(m_resultNotice))
+        return message;
+    return m_resultNotice + u" "_s + message;
+}
+
 // Video mode: the recording moves to the videos folder under its Mac name. A phone's microphone recording is put
 // into the video first. Returns true while ffmpeg is doing that (finishRecording() follows by itself).
 bool Controller::saveVideo(const RecordingResult &result)
@@ -1029,8 +1317,8 @@ bool Controller::saveVideo(const RecordingResult &result)
     const QString mic = haveMic ? result.audioPath : QString();
     const QString folder = videosFolder();
     if (!QDir().mkpath(folder)) {
-        setNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2. %3"_s
-                      .arg(native(folder), native(recording), extraFilesSentence(mic, result.logPath)).trimmed(), true);
+        setNotice(withResultNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2. %3"_s
+                                       .arg(native(folder), native(recording), extraFilesSentence(mic, result.logPath)).trimmed()), true);
         return false;
     }
     if (haveMic) {
@@ -1039,7 +1327,8 @@ bool Controller::saveVideo(const RecordingResult &result)
             m_save.recording = recording;
             m_save.mic = mic;
             m_save.log = result.logPath;
-            m_save.target = brief::uniqueFilePath(folder, brief::videoFileName(QDateTime::currentDateTime()));
+            m_save.target = brief::uniqueVideoFilePath(
+                folder, brief::videoFileName(m_recordedStartTime.isValid() ? m_recordedStartTime : QDateTime::currentDateTime()));
             m_save.partial = m_save.target.chopped(4) + u".partial.mp4"_s; // the name ends in .mp4
             QFile::remove(m_save.partial);
             m_mux.start(ffmpeg, brief::phoneMuxArguments(recording, mic, m_save.partial));
@@ -1069,6 +1358,7 @@ void Controller::onMuxFinished(int exitCode, QProcess::ExitStatus status)
         m_lastVideo = save.target;
         setLastRecording(save.target);
         setLatest(false);
+        scheduleVideoSubtitles(save.target, QString());
     } else {
         QFile::remove(save.partial); // never leave a half-written file behind
         moveVideo(save.recording, save.mic, save.log, u"The microphone sound could not be added to the video."_s);
@@ -1082,14 +1372,15 @@ void Controller::moveVideo(const QString &recording, const QString &mic, const Q
 {
     const QString folder = videosFolder();
     if (!QDir().mkpath(folder)) {
-        setNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2. %3"_s
-                      .arg(native(folder), native(recording), extraFilesSentence(mic, log)).trimmed(), true);
+        setNotice(withResultNotice(u"ReelBrief couldn't create the folder %1. Your video is at %2. %3"_s
+                                       .arg(native(folder), native(recording), extraFilesSentence(mic, log)).trimmed()), true);
         return;
     }
-    const QString target = brief::uniqueFilePath(folder, brief::videoFileName(QDateTime::currentDateTime()));
+    const QString target = brief::uniqueVideoFilePath(
+        folder, brief::videoFileName(m_recordedStartTime.isValid() ? m_recordedStartTime : QDateTime::currentDateTime()));
     if (!QFile::rename(recording, target)) {
-        setNotice(u"ReelBrief couldn't move your video into %1. It is still at %2. %3"_s
-                      .arg(native(folder), native(recording), extraFilesSentence(mic, log)).trimmed(), true);
+        setNotice(withResultNotice(u"ReelBrief couldn't move your video into %1. It is still at %2. %3"_s
+                                       .arg(native(folder), native(recording), extraFilesSentence(mic, log)).trimmed()), true);
         return;
     }
     m_lastVideo = target;
@@ -1097,15 +1388,21 @@ void Controller::moveVideo(const QString &recording, const QString &mic, const Q
     setLatest(false);
     if (!log.isEmpty())
         QFile::remove(log);
-    if (mic.isEmpty())
+    if (mic.isEmpty()) {
+        scheduleVideoSubtitles(target, QString());
         return;
+    }
     const QString beside = brief::uniqueFilePath(folder, QFileInfo(target).completeBaseName() + u"-microphone.wav"_s);
     QString sentence = noSoundReason + u" The video has no sound; "_s;
-    if (QFile::rename(mic, beside))
+    QString finalMic = mic;
+    if (QFile::rename(mic, beside)) {
+        finalMic = beside;
         sentence += u"the microphone recording is kept beside it as %1."_s.arg(QFileInfo(beside).fileName());
-    else
+    } else {
         sentence += u"the microphone recording could not be moved and is still at %1."_s.arg(native(mic));
-    setNotice(sentence.trimmed(), true);
+    }
+    setNotice(withResultNotice(sentence.trimmed()), true);
+    scheduleVideoSubtitles(target, finalMic);
 }
 
 QJsonArray Controller::inputEventsJson(const RecordingResult &result) const
@@ -1135,11 +1432,11 @@ void Controller::startBrief(const RecordingResult &result)
     const QString audio = !result.audioPath.isEmpty() && QFileInfo::exists(result.audioPath) ? result.audioPath : QString();
     const QString log = !result.logPath.isEmpty() && QFileInfo::exists(result.logPath) ? result.logPath : QString();
     const auto fail = [&](const QString &why) {
-        setNotice((why + u" Your video is at %1. %2"_s.arg(where, extraFilesSentence(audio, log))).trimmed(), true);
+        setNotice(withResultNotice((why + u" Your video is at %1. %2"_s.arg(where, extraFilesSentence(audio, log))).trimmed()), true);
         finishRecording();
     };
     if (!QFileInfo::exists(video)) {
-        setNotice(u"ReelBrief couldn't find the recording at %1, so no notes were made."_s.arg(where), true);
+        setNotice(withResultNotice(u"ReelBrief couldn't find the recording at %1, so no notes were made."_s.arg(where)), true);
         finishRecording();
         return;
     }
@@ -1175,6 +1472,7 @@ void Controller::startBrief(const RecordingResult &result)
     job.language = prefs->speechLanguage();
     job.sensitivity = prefs->sensitivity();
     job.noSubtitles = !prefs->saveSubtitles();
+    job.progressJson = true;
 
     // The CLI answers with a receipt in a folder of its own, fresh for this run. What it prints is not looked at.
     auto receiptDir = std::make_shared<QTemporaryDir>();
@@ -1195,7 +1493,14 @@ void Controller::startBrief(const RecordingResult &result)
     m_job.receiptFile = job.receiptFile;
     m_job.id = job.jobId = brief::newJobId(); // a fresh id for this run alone: the receipt and the session folder must carry it
     m_job.stop = std::make_shared<std::atomic_bool>(false);
+    setProcessingProgress(1, 4, u"Transcribing voice"_s, u"Preparing recording\u2026"_s);
     setPhase(Phase::Processing);
+    QTimer::singleShot(0, this, [this] {
+        if (!processing())
+            return;
+        pillWindow()->show();
+        announcePillSurface();
+    });
     m_brief->start(job);
 }
 
@@ -1206,10 +1511,10 @@ void Controller::keepRecording(const QString &what, bool problem)
     const QString extras = extraFilesSentence(job.audio, job.log);
     // reelbrief-cli never moves or deletes the recording, so it should be there; the notice says so only if it is.
     if (QFileInfo::exists(job.video)) {
-        setNotice((u"%1 Your video is at %2. %3"_s.arg(what, where, extras)).trimmed(), problem);
+        setNotice(withResultNotice((u"%1 Your video is at %2. %3"_s.arg(what, where, extras)).trimmed()), problem);
         setLastRecording(job.video);
     } else {
-        setNotice((u"%1 ReelBrief can't find your video at %2 any more. %3"_s.arg(what, where, extras)).trimmed(), problem);
+        setNotice(withResultNotice((u"%1 ReelBrief can't find your video at %2 any more. %3"_s.arg(what, where, extras)).trimmed()), problem);
     }
     finishRecording();
 }
@@ -1273,9 +1578,9 @@ void Controller::onVerified(const brief::Verdict &verdict)
     // identical (a phone's: combined) other file. On any doubt everything stays, and the notice names it.
     if (!verdict.complete) {
         const QString extras = extraFilesSentence(job.audio, job.log);
-        setNotice((QFileInfo::exists(job.video)
-                       ? u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1. %2"_s.arg(where, extras)
-                       : u"Your notes are ready, but ReelBrief couldn't find the video that should be kept with them."_s).trimmed(), true);
+        setNotice(withResultNotice((QFileInfo::exists(job.video)
+                                        ? u"Your notes are ready, but ReelBrief couldn't confirm that the video was kept with them. It is still at %1. %2"_s.arg(where, extras)
+                                        : u"Your notes are ready, but ReelBrief couldn't find the video that should be kept with them."_s).trimmed()), true);
         finishRecording();
         return;
     }
@@ -1287,6 +1592,8 @@ void Controller::onVerified(const brief::Verdict &verdict)
         QFile::remove(job.audio);
     if (!job.log.isEmpty())
         QFile::remove(job.log);
+    if (!verdict.receipt.subtitleError.isEmpty())
+        setNotice(withResultNotice(u"Your notes are ready, but subtitles couldn't be written."_s), true);
     finishRecording();
     if (m_quitWhenIdle)
         return;
@@ -1346,6 +1653,17 @@ void Controller::preview(bool recording, int seconds, int flags, bool keysLit)
     emit flagsChanged();
     emit keysLitChanged();
     emit flagPulseChanged();
+}
+
+void Controller::previewProcessing(int step, int totalSteps, const QString &title, const QString &detail)
+{
+    m_ticker.stop();
+    m_pulseTimer.stop();
+    m_keysTimer.stop();
+    setProcessingProgress(step, totalSteps, title, detail);
+    setPhase(Phase::Processing);
+    pillWindow()->show();
+    announcePillSurface();
 }
 
 void Controller::tick()
@@ -1453,6 +1771,12 @@ void Controller::togglePanel()
 
 void Controller::quit()
 {
+    if (m_hotkeys)
+        m_hotkeys->closeSession();
+    if (m_subtitles && m_subtitles->running()) {
+        m_subtitlePausedForRecording = false;
+        m_subtitles->cancel();
+    }
     if (m_phase == Phase::Idle) {
         QGuiApplication::quit();
         return;
@@ -1498,7 +1822,7 @@ QQuickWindow *Controller::showWindow(QPointer<QQuickWindow> &slot, const QString
 QList<QQuickWindow *> Controller::sideWindows() const
 {
     QList<QQuickWindow *> windows;
-    for (const QPointer<QQuickWindow> &window : {m_settingsWindow, m_setupWindow, m_reviewWindow, m_promptWindow})
+    for (const QPointer<QQuickWindow> &window : {m_settingsWindow, m_setupWindow, m_reviewWindow, m_promptWindow, m_androidConnectWindow})
         if (window)
             windows.append(window.data());
     return windows;
@@ -1612,6 +1936,28 @@ void Controller::showSetup()
     showWindow(m_setupWindow, u"SetupWindow"_s);
 }
 
+launchrouter::State Controller::currentLaunchState() const
+{
+    launchrouter::State s;
+    s.hasCompletedSetup = Prefs::instance()->hasCompletedOnboarding() || !m_engineMissing;
+    s.toolsReady = !m_engineMissing;
+    s.micAllowed = m_micAccess == setupcheck::MicAccess::Allowed;
+    s.trayAvailable = m_trayAvailable;
+    s.trayIconVisible = m_trayAvailable;
+    s.panelIsWindow = panelIsWindow();
+    return s;
+}
+
+void Controller::completeSetup()
+{
+    Prefs::instance()->setHasCompletedOnboarding(true);
+    if (m_setupWindow && m_setupWindow->isVisible())
+        m_setupWindow->close();
+    const auto action = launchrouter::decide(launchrouter::Event::SetupClosedCompleted, currentLaunchState());
+    if (action == launchrouter::Action::ShowPanelPopup || action == launchrouter::Action::ShowPanelWindow)
+        showPanel();
+}
+
 void Controller::setupIfEngineMissing()
 {
     Prefs *prefs = Prefs::instance();
@@ -1630,10 +1976,13 @@ void Controller::setupIfEngineMissing()
             return;
         QObject::disconnect(*conn);
         delete conn;
-        if (check->ready() && check->error().isEmpty())
+        if (check->ready() && check->error().isEmpty()) {
+            m_engineMissing = false;
             prefs->setHasCompletedOnboarding(true);
-        else
+        } else {
+            m_engineMissing = true;
             showSetup();
+        }
     });
     check->refresh();
 }
@@ -1751,10 +2100,246 @@ void Controller::attachHotkeys(GlobalHotkeys *hotkeys)
     m_hotkeys = hotkeys;
     if (!hotkeys)
         return;
-    connect(hotkeys, &GlobalHotkeys::toggleRequested, this, &Controller::toggle);
-    connect(hotkeys, &GlobalHotkeys::flagRequested, this, &Controller::flag);
+    connect(hotkeys, &GlobalHotkeys::toggleRequested, this, [this] { handleShortcutAction(u"toggle"_s, u"portal"_s); });
+    connect(hotkeys, &GlobalHotkeys::flagRequested, this, [this] { handleShortcutAction(u"flag"_s, u"portal"_s); });
     connect(hotkeys, &GlobalHotkeys::problemChanged, this, &Controller::onHotkeyProblemChanged);
+    connect(hotkeys, &GlobalHotkeys::shortcutsChanged, this, [this] {
+        // Only compare trigger signatures once the portal is in a settled Ready state (avoids wiping
+        // verification during CreateSession/Listing before triggers arrive).
+        if (m_hotkeys && m_hotkeys->portalState() == u"ready"_s) {
+            const QString savedSig = Prefs::instance()->verifiedShortcutsSig();
+            const QString nowSig = currentShortcutsSignature();
+            if (!savedSig.isEmpty() && savedSig != nowSig)
+                invalidateShortcutVerification();
+        }
+        emit shortcutsChanged();
+        notifyHidePillChanged();
+        recoverPillIfUnsafe();
+    });
+    connect(hotkeys, &GlobalHotkeys::assignmentInvalidated, this, &Controller::invalidateShortcutVerification);
+    hotkeys->initialize(Prefs::instance()->shortcutsMode());
     onHotkeyProblemChanged();
+}
+
+QStringList Controller::flagKeys() const
+{
+    const QStringList fallback{u"Ctrl"_s, u"\u21E7"_s, u"8"_s};
+    if (m_hotkeys && m_hotkeys->portalAvailable() && !m_hotkeys->flagTrigger().isEmpty())
+        return formatShortcutTrigger(m_hotkeys->flagTrigger(), fallback).keycaps;
+    return fallback;
+}
+
+QStringList Controller::recordKeys() const
+{
+    const QStringList fallback{u"Ctrl"_s, u"\u21E7"_s, u"9"_s};
+    if (m_hotkeys && m_hotkeys->portalAvailable() && !m_hotkeys->recordTrigger().isEmpty())
+        return formatShortcutTrigger(m_hotkeys->recordTrigger(), fallback).keycaps;
+    return fallback;
+}
+
+bool Controller::portalShortcutsAvailable() const { return m_hotkeys && m_hotkeys->portalAvailable(); }
+int Controller::portalShortcutsVersion() const { return m_hotkeys ? int(m_hotkeys->portalVersion()) : 0; }
+QString Controller::portalShortcutsState() const { return m_hotkeys ? m_hotkeys->portalState() : u"unavailable"_s; }
+QString Controller::recordShortcutStatus() const { return m_hotkeys ? m_hotkeys->recordStatus() : QString(); }
+QString Controller::flagShortcutStatus() const { return m_hotkeys ? m_hotkeys->flagStatus() : QString(); }
+
+QString Controller::shortcutsBindingHint() const
+{
+    const bool triggersUnknown = m_hotkeys && m_hotkeys->portalAvailable()
+        && (m_hotkeys->recordTrigger().isEmpty() || m_hotkeys->flagTrigger().isEmpty());
+    return shortcutBindingHint(m_platform->isHyprland(), portalShortcutsAvailable(), triggersUnknown);
+}
+
+bool Controller::recordShortcutVerified() const { return Prefs::instance()->recordShortcutVerified(); }
+bool Controller::flagShortcutVerified() const { return Prefs::instance()->flagShortcutVerified(); }
+
+QString Controller::rehearsalState() const
+{
+    switch (m_rehearsal.state) {
+    case RehearsalState::Idle:     return u"idle"_s;
+    case RehearsalState::Armed:    return u"armed"_s;
+    case RehearsalState::Passed:   return u"passed"_s;
+    case RehearsalState::TimedOut: return u"timedOut"_s;
+    }
+    return u"idle"_s;
+}
+
+bool Controller::canHidePill() const
+{
+    bool recordOk = recordShortcutVerified();
+    if (recordOk && Prefs::instance()->verifiedShortcutSource() == u"portal"_s) {
+        recordOk = m_hotkeys && m_hotkeys->portalAvailable()
+            && m_hotkeys->portalState() == u"ready"_s && m_hotkeys->recordBound();
+    }
+    return recordOk || (m_trayAvailable && m_trayConfirmed);
+}
+
+bool Controller::hidePillActive() const
+{
+    return Prefs::instance()->hidePillWhileRecording() && canHidePill();
+}
+
+QString Controller::hidePillBlocker() const
+{
+    if (canHidePill())
+        return {};
+    return u"Test your Record shortcut first (or click the tray icon to confirm it works), so you can always stop a recording."_s;
+}
+
+QString Controller::hidePillFlagWarning() const
+{
+    if (!canHidePill() || flagShortcutVerified())
+        return {};
+    return u"Your Flag shortcut isn't tested yet. Flags will need the tray menu or saying \u201Cflag this\u201D with speech tools ready. "
+           "Launching ReelBrief again always opens the panel with a Stop button."_s;
+}
+
+void Controller::setTrayAvailable(bool available)
+{
+    if (m_trayAvailable == available)
+        return;
+    m_trayAvailable = available;
+    if (!available)
+        m_trayConfirmed = false;
+    notifyHidePillChanged();
+    recoverPillIfUnsafe();
+}
+
+void Controller::markTrayConfirmed()
+{
+    if (!m_trayAvailable || m_trayConfirmed)
+        return;
+    m_trayConfirmed = true;
+    notifyHidePillChanged();
+}
+
+QString Controller::currentShortcutsSignature() const
+{
+    return u"%1|%2|%3"_s.arg(Prefs::instance()->shortcutsMode(),
+                             m_hotkeys ? m_hotkeys->recordTrigger() : QString(),
+                             m_hotkeys ? m_hotkeys->flagTrigger() : QString());
+}
+
+void Controller::notifyHidePillChanged()
+{
+    m_platform->setPillHiddenActive(hidePillActive());
+    emit hidePillChanged();
+    recoverPillIfUnsafe();
+}
+
+void Controller::updateOneWindowPlatformFlag()
+{
+    const Source *s = effectiveSource();
+    m_platform->setOneWindowSelected(s && s->window);
+}
+
+void Controller::recoverPillIfUnsafe()
+{
+    if (!recording() || !m_pillHiddenThisTake || hidePillActive())
+        return;
+    m_pillHiddenThisTake = false;
+    m_platform->setPillHiddenActive(false);
+    pillWindow()->show();
+    announcePillSurface();
+    setNotice(canHidePill()
+                  ? u"Hidden pill mode was turned off, so ReelBrief brought the recording pill back."_s
+                  : u"Your shortcut or tray changed, so ReelBrief brought the recording pill back."_s);
+}
+
+void Controller::setupPortalShortcuts()
+{
+    Prefs::instance()->setShortcutsMode(u"portal"_s);
+    if (m_hotkeys)
+        m_hotkeys->setupShortcuts();
+    emit shortcutsChanged();
+}
+
+void Controller::configurePortalShortcuts()
+{
+    if (m_hotkeys)
+        m_hotkeys->configureShortcuts();
+}
+
+void Controller::declinePortalShortcuts()
+{
+    Prefs::instance()->setShortcutsMode(u"declined"_s);
+    if (m_hotkeys)
+        m_hotkeys->disablePortalShortcuts(u"declined"_s);
+    invalidateShortcutVerification();
+    emit shortcutsChanged();
+}
+
+void Controller::startShortcutTest()
+{
+    if (m_phase != Phase::Idle || (m_promptWindow && m_promptWindow->isVisible()))
+        return;
+    m_rehearsal.arm();
+    m_rehearsalTimer.start();
+    emit rehearsalChanged();
+}
+
+void Controller::endShortcutTest()
+{
+    m_rehearsalTimer.stop();
+    if (m_rehearsal.recordVerified() || m_rehearsal.flagVerified()) {
+        Prefs::instance()->setVerifiedShortcutsSig(currentShortcutsSignature());
+        if (m_rehearsal.recordVerified()) {
+            Prefs::instance()->setVerifiedShortcutSource(
+                m_rehearsal.recordSources.contains(u"portal"_s) ? u"portal"_s : u"command"_s);
+            Prefs::instance()->setRecordShortcutVerified(true);
+        }
+        if (m_rehearsal.flagVerified())
+            Prefs::instance()->setFlagShortcutVerified(true);
+    }
+    m_rehearsal.end();
+    emit rehearsalChanged();
+    emit shortcutsChanged();
+    notifyHidePillChanged();
+}
+
+void Controller::simulateShortcutTimeoutForTests()
+{
+    if (m_rehearsal.state != RehearsalState::Armed)
+        return;
+    m_rehearsalTimer.stop();
+    m_rehearsal.timeout();
+    emit rehearsalChanged();
+}
+
+void Controller::invalidateShortcutVerification()
+{
+    Prefs::instance()->setRecordShortcutVerified(false);
+    Prefs::instance()->setFlagShortcutVerified(false);
+    Prefs::instance()->setVerifiedShortcutsSig({});
+    Prefs::instance()->setVerifiedShortcutSource({});
+    emit shortcutsChanged();
+    notifyHidePillChanged();
+    recoverPillIfUnsafe();
+}
+
+void Controller::handleShortcutAction(const QString &action, const QString &source)
+{
+    if (!locked() && m_rehearsal.consumesTriggers()) {
+        m_rehearsal.onAction(action, source);
+        if (m_rehearsal.recordVerified() || m_rehearsal.flagVerified()) {
+            Prefs::instance()->setVerifiedShortcutsSig(currentShortcutsSignature());
+            if (m_rehearsal.recordVerified()) {
+                Prefs::instance()->setVerifiedShortcutSource(
+                    m_rehearsal.recordSources.contains(u"portal"_s) ? u"portal"_s : u"command"_s);
+                Prefs::instance()->setRecordShortcutVerified(true);
+            }
+            if (m_rehearsal.flagVerified())
+                Prefs::instance()->setFlagShortcutVerified(true);
+        }
+        emit rehearsalChanged();
+        emit shortcutsChanged();
+        notifyHidePillChanged();
+        return;
+    }
+    if (action == u"toggle")
+        toggle();
+    else if (action == u"flag")
+        flag();
 }
 
 QString Controller::hotkeyProblem() const
@@ -1812,20 +2397,59 @@ QList<Controller::Source> Controller::buildSources() const
     }
 #endif
     if (list.isEmpty()) {
-        // The system picks (the Linux portal's share picker): one row, no screen name to hand over.
-        Source s;
-        s.id = u"screen:"_s;
-        s.title = u"Screen"_s;
-        list.append(s);
+        if (m_windowRecorder && m_windowRecorder->windowCaptureReady()) {
+            Source screen;
+            screen.id = u"screen:"_s;
+            screen.title = u"Whole screen"_s;
+            screen.detail = u"Other apps on that screen may appear"_s;
+            list.append(screen);
+
+            Source win;
+            win.id = u"window:"_s;
+            win.window = true;
+            win.title = u"One window"_s;
+            win.detail = u"Choose a window each time \u00B7 Pill left out"_s;
+            list.append(win);
+        } else {
+            // The system picks (the Linux portal's share picker): one row, no screen name to hand over.
+            Source s;
+            s.id = u"screen:"_s;
+            s.title = u"Screen"_s;
+            list.append(s);
+        }
+    }
+    QHash<QString, int> serialCount;
+    QHash<QString, int> titleCount;
+    for (const AndroidDevice &device : m_phones) {
+        ++serialCount[device.serial];
+        ++titleCount[device.displayTitle()];
     }
     for (const AndroidDevice &device : m_phones) {
         Source s;
         s.id = u"phone:"_s + device.serial;
         s.device = device;
         s.phone = true;
-        s.ready = device.ready();
-        s.title = device.label();
-        s.hint = s.ready ? QString() : u"Allow USB debugging on the phone"_s;
+        const bool duplicateSerial = serialCount.value(device.serial) > 1;
+        s.ready = device.ready() && !duplicateSerial;
+        const QString baseTitle = device.displayTitle();
+        const QString disamb = titleCount.value(baseTitle) > 1
+            ? (!device.transportId.isEmpty() ? u"#"_s + device.transportId : device.serial.right(4))
+            : QString();
+        s.title = device.displayTitle(disamb);
+        if (duplicateSerial) {
+            s.hint = u"Duplicate device name in adb \u2014 disconnect one connection or use USB."_s;
+        } else if (!device.ready()) {
+            if (device.state == u"unauthorized"_s)
+                s.hint = u"Allow USB debugging on the phone"_s;
+            else if (device.state == u"offline"_s)
+                s.hint = u"Phone is offline \u2014 reconnect and unlock it"_s;
+            else if (device.state == u"no permissions"_s)
+                s.hint = u"USB permission denied \u2014 check udev rules and plugdev group"_s;
+            else if (device.state == u"authorizing"_s || device.state == u"connecting"_s)
+                s.hint = u"Connecting to the phone\u2026"_s;
+            else
+                s.hint = u"Phone isn't ready (%1)"_s.arg(device.state);
+        }
         list.append(s);
     }
     return list;
@@ -1835,6 +2459,12 @@ const Controller::Source *Controller::effectiveSource() const
 {
     if (locked())
         return &m_recordedSource; // frozen: what is being recorded, whatever the list says now
+    if (m_sourceId.startsWith(u"phone:"_s)) {
+        for (const Source &s : m_sources)
+            if (s.id == m_sourceId && s.ready)
+                return &s;
+        return nullptr; // never silently fall back to the desktop screen
+    }
     for (const Source &s : m_sources)
         if (s.id == m_sourceId && s.ready)
             return &s;
@@ -1843,14 +2473,36 @@ const Controller::Source *Controller::effectiveSource() const
 
 QString Controller::selectedSource() const
 {
+    if (locked())
+        return m_recordedSource.id;
+    if (m_sourceId.startsWith(u"phone:"_s))
+        return m_sourceId;
     const Source *s = effectiveSource();
     return s ? s->id : QString();
 }
 
 bool Controller::phoneSelected() const
 {
-    const Source *s = effectiveSource();
-    return s && s->phone;
+    if (locked())
+        return m_recordedSource.phone;
+    return m_sourceId.startsWith(u"phone:"_s);
+}
+
+bool Controller::selectedSourceMissing() const
+{
+    return !locked() && m_sourceId.startsWith(u"phone:"_s) && effectiveSource() == nullptr;
+}
+
+QString Controller::selectedSourceProblem() const
+{
+    if (!selectedSourceMissing())
+        return {};
+    for (const Source &s : m_sources) {
+        if (s.id == m_sourceId && !s.ready)
+            return u"%1 isn't ready. %2"_s.arg(s.title, s.hint);
+    }
+    const QString name = m_selectedPhoneLabel.isEmpty() ? u"Your selected phone"_s : m_selectedPhoneLabel;
+    return u"%1 isn't connected. Reconnect it or switch to Screen."_s.arg(name);
 }
 
 QVariantList Controller::sources() const
@@ -1859,11 +2511,14 @@ QVariantList Controller::sources() const
     for (const Source &s : m_sources) {
         list.append(QVariantMap{
             {u"id"_s, s.id},
-            {u"kind"_s, s.phone ? u"phone"_s : u"screen"_s},
+            {u"kind"_s, s.phone ? u"phone"_s : (s.window ? u"window"_s : u"screen"_s)},
             {u"title"_s, s.title},
             {u"ready"_s, s.ready},
             {u"hint"_s, s.hint},
             {u"detail"_s, s.detail},
+            {u"transport"_s, s.phone ? s.device.transportLabel() : QString()},
+            {u"canDisconnect"_s, s.phone && s.device.transport == AndroidTransport::Wifi && s.ready},
+            {u"serial"_s, s.phone ? s.device.serial : QString()},
         });
     }
     return list;
@@ -1873,14 +2528,20 @@ QString Controller::phoneHint() const
 {
     if (!m_phones.isEmpty())
         return {};
-    return m_phoneMissing.isEmpty() ? u"Connect an Android phone with USB debugging on."_s : m_phoneMissing;
+    if (!m_phoneMissing.isEmpty())
+        return m_phoneMissing;
+    if (!m_scanError.isEmpty())
+        return m_scanError;
+    return u"Connect an Android phone with USB debugging on."_s;
 }
 
 QString Controller::computeSourceLabel() const
 {
     const Source *s = effectiveSource();
     if (s && s->phone)
-        return s->device.model.isEmpty() ? s->device.serial : s->device.model;
+        return s->device.pillLabel();
+    if (selectedSourceMissing())
+        return !m_selectedPhonePillLabel.isEmpty() ? m_selectedPhonePillLabel : u"Phone"_s;
     const Prefs *prefs = Prefs::instance();
     if (!prefs->onlyAppId().isEmpty() && !prefs->onlyAppName().isEmpty())
         return prefs->onlyAppName();
@@ -1896,13 +2557,24 @@ void Controller::rebuildSources()
 {
     m_sources = buildSources();
     if (!locked()) {
-        // A chosen phone that went away (or is not ready any more) means the main screen again, like the Mac.
-        bool found = m_sourceId.isEmpty();
-        for (const Source &s : std::as_const(m_sources))
-            found = found || (s.id == m_sourceId && s.ready);
-        if (!found)
-            m_sourceId.clear();
+        if (m_sourceId.startsWith(u"phone:"_s)) {
+            // Preserve the chosen phone ID even when missing/unready so we never silently film the desktop.
+            for (const Source &s : std::as_const(m_sources)) {
+                if (s.id == m_sourceId) {
+                    m_selectedPhoneLabel = s.title;
+                    m_selectedPhonePillLabel = s.device.pillLabel();
+                    break;
+                }
+            }
+        } else if (!m_sourceId.isEmpty()) {
+            bool found = false;
+            for (const Source &s : std::as_const(m_sources))
+                found = found || (s.id == m_sourceId && s.ready);
+            if (!found)
+                m_sourceId.clear();
+        }
     }
+    updateOneWindowPlatformFlag();
     emit sourcesChanged();
     emit sourceLabelChanged();
 }
@@ -1914,11 +2586,31 @@ void Controller::selectSource(const QString &id)
     for (const Source &s : std::as_const(m_sources)) {
         if (s.id == id && s.ready) {
             m_sourceId = id;
+            if (s.phone) {
+                m_selectedPhoneLabel = s.title;
+                m_selectedPhonePillLabel = s.device.pillLabel();
+            } else {
+                m_selectedPhoneLabel.clear();
+                m_selectedPhonePillLabel.clear();
+            }
+            updateOneWindowPlatformFlag();
             emit sourcesChanged();
             emit sourceLabelChanged();
             return;
         }
     }
+}
+
+void Controller::switchToScreen()
+{
+    if (locked())
+        return;
+    m_sourceId.clear();
+    m_selectedPhoneLabel.clear();
+    m_selectedPhonePillLabel.clear();
+    updateOneWindowPlatformFlag();
+    emit sourcesChanged();
+    emit sourceLabelChanged();
 }
 
 void Controller::setScanning(bool scanning)
@@ -1939,9 +2631,24 @@ void Controller::refreshSources()
         m_scanner = new AndroidDeviceScanner(this);
         connect(m_scanner, &AndroidDeviceScanner::devicesChanged, this, [this](const QList<AndroidDevice> &devices) {
             m_phones = devices;
+            m_scanError.clear();
             if (!devices.isEmpty() || !m_scanner->adbProgram().isEmpty())
                 m_phoneMissing.clear();
             rebuildSources();
+            if (m_postPairPoll.isActive()) {
+                for (const AndroidDevice &d : devices) {
+                    if (d.ready() && d.transport == AndroidTransport::Wifi
+                        && !m_wifiSerialsBeforePair.contains(d.serial)) {
+                        stopPostPairPoll();
+                        setAndroidWifiStatus(u"Connected: %1"_s.arg(d.displayTitle()), false);
+                        break;
+                    }
+                }
+            }
+        });
+        connect(m_scanner, &AndroidDeviceScanner::scanFailed, this, [this](const QString &sentence) {
+            m_scanError = sentence;
+            emit sourcesChanged();
         });
         connect(m_scanner, &AndroidDeviceScanner::scanningChanged, this, &Controller::setScanning);
         connect(m_scanner, &AndroidDeviceScanner::missingTool, this, [this](const QString &sentence) {
@@ -1952,6 +2659,144 @@ void Controller::refreshSources()
     m_scanner->refresh();
 }
 
+void Controller::ensureWifiManager()
+{
+    if (m_wifi)
+        return;
+    m_wifi = new AndroidWifiManager(this);
+    connect(m_wifi, &AndroidWifiManager::mdnsDiscoveringChanged, this, [this](bool) {
+        emit androidWifiChanged();
+    });
+    connect(m_wifi, &AndroidWifiManager::mdnsServicesChanged, this, [this](const QList<AndroidMdnsService> &) {
+        m_androidMdnsNote.clear();
+        emit androidWifiChanged();
+    });
+    connect(m_wifi, &AndroidWifiManager::mdnsUnavailable, this, [this](const QString &reason) {
+        m_androidMdnsNote = reason;
+        emit androidWifiChanged();
+    });
+    connect(m_wifi, &AndroidWifiManager::busyChanged, this, [this](bool) {
+        emit androidWifiChanged();
+    });
+    connect(m_wifi, &AndroidWifiManager::actionFinished, this, [this](const QString &action, bool ok, const QString &message) {
+        setAndroidWifiStatus(message, !ok);
+        if (ok && action == u"pair"_s) {
+            m_postPairTicks = 0;
+            m_postPairPoll.start();
+            refreshSources();
+        } else if (ok && action == u"connect"_s) {
+            refreshSources();
+        } else if (action == u"disconnect"_s) {
+            if (!ok)
+                setNotice(message, true);
+            refreshSources();
+        }
+    });
+}
+
+QVariantList Controller::wifiServicesFor(bool pairing) const
+{
+    QVariantList list;
+    if (!m_wifi)
+        return list;
+    for (const AndroidMdnsService &svc : m_wifi->services()) {
+        if (pairing ? svc.isPairing() : svc.isConnect()) {
+            list.append(QVariantMap{
+                {u"instance"_s, svc.instance},
+                {u"endpoint"_s, svc.endpoint},
+            });
+        }
+    }
+    return list;
+}
+
+QVariantList Controller::androidPairingServices() const { return wifiServicesFor(true); }
+QVariantList Controller::androidConnectServices() const { return wifiServicesFor(false); }
+bool Controller::androidWifiBusy() const { return m_wifi && m_wifi->busy(); }
+bool Controller::androidMdnsDiscovering() const { return m_wifi && m_wifi->discovering(); }
+
+void Controller::setAndroidWifiStatus(const QString &status, bool isError)
+{
+    m_androidWifiStatus = status;
+    m_androidWifiError = isError;
+    emit androidWifiChanged();
+}
+
+void Controller::stopPostPairPoll()
+{
+    m_postPairPoll.stop();
+    m_postPairTicks = 0;
+    m_wifiSerialsBeforePair.clear();
+}
+
+void Controller::showConnectAndroid()
+{
+    showWindow(m_androidConnectWindow, u"AndroidConnectWindow"_s);
+    refreshAndroidWifiDiscovery();
+}
+
+void Controller::refreshAndroidWifiDiscovery()
+{
+    if (qEnvironmentVariableIsSet("REELBRIEF_FAKE_RECORDER"))
+        return;
+    ensureWifiManager();
+    m_androidMdnsNote.clear();
+    emit androidWifiChanged();
+    m_wifi->discoverMdns();
+}
+
+void Controller::pairAndroidWifi(const QString &endpoint, const QString &code)
+{
+    ensureWifiManager();
+    m_wifiSerialsBeforePair.clear();
+    for (const AndroidDevice &d : std::as_const(m_phones)) {
+        if (d.ready() && d.transport == AndroidTransport::Wifi)
+            m_wifiSerialsBeforePair.append(d.serial);
+    }
+    setAndroidWifiStatus(u"Pairing with phone\u2026"_s, false);
+    m_wifi->pair(endpoint, code);
+}
+
+void Controller::connectAndroidWifi(const QString &endpoint)
+{
+    ensureWifiManager();
+    setAndroidWifiStatus(u"Connecting to phone\u2026"_s, false);
+    m_wifi->connectEndpoint(endpoint);
+}
+
+void Controller::disconnectAndroidPhone(const QString &serial)
+{
+    if (locked())
+        return;
+    AndroidDevice found;
+    bool matched = false;
+    for (const AndroidDevice &d : std::as_const(m_phones)) {
+        if (d.serial == serial) {
+            found = d;
+            matched = true;
+            break;
+        }
+    }
+    if (!matched || found.transport != AndroidTransport::Wifi)
+        return;
+    ensureWifiManager();
+    const QString target = disconnectTargetForDevice(found, m_wifi->services());
+    if (target.isEmpty()) {
+        setAndroidWifiStatus(u"Choose or enter the phone's Wi-Fi address to disconnect it."_s, false);
+        showConnectAndroid();
+        return;
+    }
+    m_wifi->disconnectTarget(target);
+}
+
+void Controller::cancelAndroidWifiAction()
+{
+    stopPostPairPoll();
+    if (m_wifi)
+        m_wifi->cancel();
+    setAndroidWifiStatus({}, false);
+}
+
 void Controller::previewSources(const QList<AndroidDevice> &phones)
 {
     m_phones = phones;
@@ -1959,16 +2804,22 @@ void Controller::previewSources(const QList<AndroidDevice> &phones)
 }
 
 // The recorder of the chosen source: this computer's screen, or the phone (made when first needed).
+// Returns nullptr when a phone is selected but missing/not ready (never falls back to the desktop screen).
 Recorder *Controller::recorderForSelection()
 {
-    const Source *source = effectiveSource();
-    if (!source || !source->phone)
-        return m_desktop;
-    if (!m_phone) {
-        m_phone = new AndroidRecorder(source->device, this);
-        connectRecorder(m_phone);
-    } else {
-        m_phone->setDevice(source->device);
+    if (m_sourceId.startsWith(u"phone:"_s)) {
+        const Source *source = effectiveSource();
+        if (!source || !source->phone || !source->ready)
+            return nullptr;
+        if (!m_phone) {
+            m_phone = new AndroidRecorder(source->device, this);
+            connectRecorder(m_phone);
+        } else {
+            m_phone->setDevice(source->device);
+        }
+        return m_phone;
     }
-    return m_phone;
+    if (m_sourceId == u"window:" && m_windowRecorder)
+        return m_windowRecorder;
+    return m_desktop;
 }

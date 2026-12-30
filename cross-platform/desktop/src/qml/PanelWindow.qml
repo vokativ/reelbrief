@@ -242,7 +242,9 @@ Window {
                             elide: Text.ElideRight
                             // Something went wrong with the last Record: say it here until the next try.
                             text: App.notice !== "" && !(App.noticeInWarning && micWarning.visible) ? App.notice
-                                  : App.processing ? qsTr("Creating your notes & screenshots…")
+                                  : App.processing ? (App.processingStep > 0
+                                      ? qsTr("Step %1 of %2: %3").arg(App.processingStep).arg(App.processingTotalSteps).arg(App.processingTitle)
+                                      : qsTr("Creating your notes & screenshots…"))
                                   : win.modes[App.mode].detail
                             color: Theme.ink
                             font.family: Theme.bodyFamily
@@ -648,6 +650,43 @@ Window {
                             width: App.latestKind === "brief" ? (latestColumn.width - 16) / 3 : latestColumn.width
                             text: qsTr("Show in Folder")
                             onClicked: App.showInFolder()
+                        }
+                    }
+                    // Standalone Video-mode `.srt` subtitle status row (#14).
+                    Item {
+                        id: subtitleRow
+                        objectName: "subtitleRow"
+                        visible: App.latestKind === "video" && App.subtitleMessage !== ""
+                        width: latestColumn.width
+                        height: visible ? Math.max(subtitleNote.implicitHeight, subtitleActionButton.visible ? subtitleActionButton.height : 0) : 0
+                        Text {
+                            id: subtitleNote
+                            objectName: "subtitleNote"
+                            anchors {
+                                left: parent.left
+                                right: subtitleActionButton.visible ? subtitleActionButton.left : parent.right
+                                rightMargin: subtitleActionButton.visible ? 8 : 0
+                                verticalCenter: parent.verticalCenter
+                            }
+                            text: App.subtitleMessage
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            color: App.subtitleState === "failed" ? Theme.red : Theme.secondary
+                            font.family: Theme.bodyFamily
+                            font.pixelSize: 11
+                        }
+                        SmallButton {
+                            id: subtitleActionButton
+                            objectName: "subtitleActionButton"
+                            visible: App.subtitleAction !== ""
+                            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            width: 88
+                            height: 24
+                            text: App.subtitleAction === "stop" ? qsTr("Stop")
+                                : App.subtitleAction === "retry" ? qsTr("Try again")
+                                : App.subtitleAction === "setup" ? qsTr("Open Setup")
+                                : qsTr("Show in Folder")
+                            onClicked: App.runSubtitleAction()
                         }
                     }
                 }

@@ -142,6 +142,12 @@ private slots:
         prefs->setSaveSubtitles(true);
         prefs->setSpeechLanguage({});
         prefs->setSensitivity(u"medium"_s);
+        prefs->setHidePillWhileRecording(false);
+        prefs->setShortcutsMode({});
+        prefs->setVerifiedShortcutsSig({});
+        prefs->setVerifiedShortcutSource({});
+        prefs->setRecordShortcutVerified(false);
+        prefs->setFlagShortcutVerified(false);
         MicrophoneGate::instance()->reset(); // no request, watch or count of an earlier test
         m_platform = std::make_unique<Platform>(false);
         m_platform->forceReducedMotion(true); // no running animation: renders are deterministic
@@ -554,7 +560,9 @@ private slots:
         QVERIFY(m_controller->processing());
         QVERIFY(!m_controller->locked());
         QCOMPARE(m_controller->handleCommand(u"status"_s), u"ok processing"_s);
-        QCOMPARE(note->property("text").toString(), u"Creating your notes & screenshots…"_s);
+        QCOMPARE(note->property("text").toString(), u"Step 1 of 4: Transcribing voice"_s);
+        QCOMPARE(m_controller->processingStep(), 1);
+        QCOMPARE(m_controller->processingTotalSteps(), 4);
         QCOMPARE(status->property("text").toString(), u"Working"_s);
         // A new recording has to wait; nothing is deleted yet.
         QVERIFY(m_controller->handleCommand(u"toggle"_s).startsWith(u"error: "));
@@ -820,10 +828,23 @@ private slots:
         m_controller->selectSource(u"phone:nobody"_s);
         QCOMPARE(m_controller->selectedSource(), u"phone:R5CT123"_s);
 
-        // The phone is unplugged: back to the main screen, like the Mac.
+        // The phone is unplugged: selection stays on the missing phone (NEVER silently falls back to Desktop).
         m_controller->previewSources({});
+        QCOMPARE(m_controller->selectedSource(), u"phone:R5CT123"_s);
+        QVERIFY(m_controller->phoneSelected());
+        QVERIFY(m_controller->selectedSourceMissing());
+        QVERIFY(m_controller->selectedSourceProblem().contains(u"isn't connected"));
+
+        // Recording must be blocked while the selected phone is missing.
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+        QVERIFY(m_controller->notice().contains(u"isn't connected"));
+
+        // Explicitly switching to Screen restores the desktop source.
+        m_controller->switchToScreen();
         QCOMPARE(m_controller->selectedSource(), mainScreen());
         QVERIFY(!m_controller->phoneSelected());
+        QVERIFY(!m_controller->selectedSourceMissing());
         QCOMPARE(m_controller->sourceLabel(), u"Desktop"_s);
     }
 
@@ -839,8 +860,12 @@ private slots:
         m_controller->previewSources({});
         QVERIFY(m_controller->phoneSelected());
         QCOMPARE(m_controller->sourceLabel(), u"Pixel 8"_s);
-        // ... and once it is over the main screen is chosen again.
+        // ... and once it is over the missing phone stays selected (blocked) until reconnected or explicitly switched.
         m_controller->preview(false, 0, 0, false);
+        QVERIFY(m_controller->phoneSelected());
+        QVERIFY(m_controller->selectedSourceMissing());
+        QCOMPARE(m_controller->selectedSource(), u"phone:R5CT123"_s);
+        m_controller->switchToScreen();
         QVERIFY(!m_controller->phoneSelected());
         QCOMPARE(m_controller->selectedSource(), mainScreen());
     }
@@ -1887,6 +1912,381 @@ private slots:
         QCOMPARE(Controller::formatElapsed(3600), u"1:00:00"_s);
         QCOMPARE(Controller::formatElapsed(10 * 3600), u"10:00:00"_s);
         QCOMPARE(Controller::formatElapsed(-5), u"00:00"_s);
+    }
+
+    void processingPillShowsFourStepsAndRestoresRecordingLayout()
+    {
+        m_controller->preview(true, 42, 0, false);
+        QQuickWindow *pill = m_controller->pillWindow();
+        QVERIFY(QTest::qWaitForWindowExposed(pill));
+        const QSize recordingSize = pill->size();
+
+        m_controller->previewProcessing(2, 4, u"Scanning recording"_s, u"Looking for screen changes\u2026"_s);
+        QQuickItem *proc = findItem(pill->contentItem(), u"processingContent"_s);
+        QQuickItem *rec = findItem(pill->contentItem(), u"content"_s);
+        QQuickItem *stepLabel = findItem(pill->contentItem(), u"processingStepLabel"_s);
+        QQuickItem *title = findItem(pill->contentItem(), u"processingTitle"_s);
+        QVERIFY(proc && rec && stepLabel && title);
+        QTRY_VERIFY(proc->isVisible() && !rec->isVisible());
+        QCOMPARE(stepLabel->property("text").toString(), u"Step 2 of 4"_s);
+        QCOMPARE(title->property("text").toString(), u"Scanning recording"_s);
+
+        m_controller->preview(true, 42, 0, false);
+        QTRY_VERIFY(!proc->isVisible() && rec->isVisible());
+        QTRY_COMPARE(pill->size(), recordingSize);
+        m_controller->preview(false, 0, 0, false);
+    }
+
+    void plainEnglishJargonCheck()
+    {
+        const QStringList forbidden = {
+            u"avfoundation"_s, u"pipewire"_s, u"x11grab"_s, u"coremediaio"_s,
+            u"yuv420p"_s, u"codec_name"_s, u"stderr"_s, u"sigterm"_s, u"xdg_runtime_dir"_s,
+        };
+        const auto scan = [&](QQuickWindow *win, const QString &label) {
+            if (!win)
+                return;
+            QList<QQuickItem *> stack{win->contentItem()};
+            while (!stack.isEmpty()) {
+                QQuickItem *item = stack.takeLast();
+                stack.append(item->childItems());
+                if (!item->isVisible())
+                    continue;
+                const QString text = item->property("text").toString().toLower();
+                if (text.isEmpty())
+                    continue;
+                for (const QString &word : forbidden)
+                    QVERIFY2(!text.contains(word), qPrintable(u"%1 leaked jargon '%2' in '%3'"_s.arg(label, word, text)));
+            }
+        };
+        m_controller->showPanel();
+        scan(m_controller->panelWindow(), u"Panel"_s);
+        m_controller->preview(true, 5, 1, false);
+        scan(m_controller->pillWindow(), u"Pill"_s);
+        m_controller->previewProcessing(3, 4, u"Capturing screenshots"_s, u"Note 1 of 2"_s);
+        scan(m_controller->pillWindow(), u"ProcessingPill"_s);
+        m_controller->preview(false, 0, 0, false);
+        m_controller->showSetup();
+        for (QQuickWindow *w : m_controller->findChildren<QQuickWindow *>())
+            if (w->title() == u"Welcome to ReelBrief")
+                scan(w, u"Setup"_s);
+        m_controller->showSettings();
+        for (QQuickWindow *w : m_controller->findChildren<QQuickWindow *>())
+            if (w->title() == u"ReelBrief Settings")
+                scan(w, u"Settings"_s);
+    }
+
+    void videoModeSubtitlesStatusAndPauseResume()
+    {
+        useFakeCli(0, /*hold*/ true);
+        QFile outcome(m_work->filePath(u"subtitles-outcome"_s));
+        QVERIFY(outcome.open(QIODevice::WriteOnly));
+        outcome.write("written");
+        outcome.close();
+        Prefs::instance()->setSaveSubtitles(true);
+        m_controller->setMode(2); // Video
+        QQuickWindow *panel = m_controller->panelWindow();
+        QQuickItem *subtitleRow = findItem(panel->contentItem(), u"subtitleRow"_s);
+        QQuickItem *subtitleNote = findItem(panel->contentItem(), u"subtitleNote"_s);
+        QQuickItem *subtitleBtn = findItem(panel->contentItem(), u"subtitleActionButton"_s);
+        QVERIFY(subtitleRow && subtitleNote && subtitleBtn);
+
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(m_controller->subtitleState(), u"working"_s, 10000);
+        QVERIFY(subtitleRow->isVisible());
+        QCOMPARE(subtitleNote->property("text").toString(), u"Video saved. Writing subtitles\u2026"_s);
+        QCOMPARE(subtitleBtn->property("text").toString(), u"Stop"_s);
+
+        // Starting a second recording pauses the running subtitle job; stopping resumes it.
+        m_controller->toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(m_controller->subtitleState(), u"paused"_s, 10000);
+        QCOMPARE(subtitleNote->property("text").toString(), u"Video saved. Subtitles will continue afterwards."_s);
+        setCliHold(false);
+        m_controller->setMode(2); // still Video
+        m_controller->toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(m_controller->subtitleState(), u"done"_s, 10000);
+        QCOMPARE(subtitleNote->property("text").toString(), u"Subtitles saved next to your video."_s);
+        QCOMPARE(subtitleBtn->property("text").toString(), u"Show in Folder"_s);
+
+        // With mic off, no CLI runs and message says so.
+        m_controller->setCaptureMic(false);
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(m_controller->subtitleState(), u"micOff"_s, 10000);
+        QCOMPARE(subtitleNote->property("text").toString(), u"The microphone was off, so there are no subtitles."_s);
+        QVERIFY(!subtitleBtn->isVisible());
+    }
+
+    void duplicateModelsAndTransportsAreDistinguishedAndDuplicateSerialsBlocked()
+    {
+        const AndroidDevice usb{u"R5CT123"_s, u"Pixel 7"_s, u"device"_s, AndroidTransport::Usb, u"1"_s};
+        const AndroidDevice wifi{u"adb-p7._adb-tls-connect._tcp"_s, u"Pixel 7"_s, u"device"_s, AndroidTransport::Wifi, u"6"_s};
+        m_controller->previewSources({usb, wifi});
+        const QVariantList list = m_controller->sources();
+        QCOMPARE(list.size(), 3);
+        QCOMPARE(list.at(1).toMap().value(u"title"_s).toString(), u"Android \u00b7 Pixel 7 \u00b7 USB"_s);
+        QCOMPARE(list.at(2).toMap().value(u"title"_s).toString(), u"Android \u00b7 Pixel 7 \u00b7 Wi-Fi"_s);
+        QVERIFY(!list.at(1).toMap().value(u"canDisconnect"_s).toBool());
+        QVERIFY(list.at(2).toMap().value(u"canDisconnect"_s).toBool());
+
+        // Duplicate serials cannot be addressed uniquely by scrcpy, so both are blocked.
+        const AndroidDevice dup1{u"SAME123"_s, u"Pixel 7"_s, u"device"_s, AndroidTransport::Wifi, u"2"_s};
+        const AndroidDevice dup2{u"SAME123"_s, u"Pixel 7"_s, u"device"_s, AndroidTransport::Wifi, u"3"_s};
+        m_controller->previewSources({dup1, dup2});
+        const QVariantList dups = m_controller->sources();
+        QVERIFY(!dups.at(1).toMap().value(u"ready"_s).toBool());
+        QVERIFY(!dups.at(2).toMap().value(u"ready"_s).toBool());
+        QVERIFY(dups.at(1).toMap().value(u"hint"_s).toString().contains(u"Duplicate"));
+    }
+
+    void missingPhoneDuringPromptBlocksRecording()
+    {
+        Prefs::instance()->setAskBeforeRecording(true);
+        m_controller->previewSources({pixel()});
+        m_controller->selectSource(u"phone:R5CT123"_s);
+        QCOMPARE(m_controller->selectedSource(), u"phone:R5CT123"_s);
+        // Simulate phone disappearing before confirming the recording prompt.
+        m_controller->previewSources({});
+        QVERIFY(m_controller->selectedSourceMissing());
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+        QVERIFY(m_controller->notice().contains(u"isn't connected"));
+
+        // Reconnect, open prompt, remove phone while prompt is open, confirm -> still blocked.
+        m_controller->previewSources({pixel()});
+        m_controller->selectSource(u"phone:R5CT123"_s);
+        QMetaObject::invokeMethod(m_controller.get(), "recordClicked");
+        QQuickWindow *prompt = nullptr;
+        for (QQuickWindow *w : m_controller->findChildren<QQuickWindow *>())
+            if (w->isVisible() && findItem(w->contentItem(), u"modes"_s))
+                prompt = w;
+        if (prompt) {
+            m_controller->previewSources({});
+            QMetaObject::invokeMethod(prompt, "confirm");
+            QVERIFY(!m_controller->recording());
+            QVERIFY(m_controller->notice().contains(u"isn't connected"));
+        } else {
+            // If phone tools are missing on this test host, start() rightly stopped before opening the prompt.
+            QVERIFY(!m_controller->recording());
+        }
+        Prefs::instance()->setAskBeforeRecording(false);
+    }
+
+    void disconnectNoticeSurvivesDownstreamFailure()
+    {
+        useFakeCli(1, /*hold*/ false);
+        qputenv("REELBRIEF_FAKE_RESULT_ERROR", "The phone was disconnected. The recording up to that point was kept.");
+        struct ClearEnv {
+            ~ClearEnv() { qunsetenv("REELBRIEF_FAKE_RESULT_ERROR"); }
+        } clear;
+        m_controller->setMode(0); // Brief
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_controller->processing() && !m_controller->recording(), 10000);
+        QVERIFY2(m_controller->notice().contains(u"The phone was disconnected"),
+                 qPrintable(m_controller->notice()));
+        QVERIFY2(m_controller->notice().contains(u"couldn't make your notes"),
+                 qPrintable(m_controller->notice()));
+    }
+
+    void thePanelBlocksRecordingWhenTheChosenPhoneDisappearsAndOffersSwitchToScreen()
+    {
+        m_controller->previewSources({pixel()});
+        m_controller->selectSource(u"phone:R5CT123"_s);
+        m_controller->previewSources({});
+        QQuickWindow *panel = m_controller->panelWindow();
+        render(panel);
+        QQuickItem *banner = findItem(panel->contentItem(), u"missingPhoneBanner"_s);
+        QQuickItem *switchBtn = findItem(panel->contentItem(), u"switchToScreen"_s);
+        QVERIFY(banner && switchBtn);
+        QVERIFY(banner->isVisible());
+        QTest::mouseClick(panel, Qt::LeftButton, {}, centerOf(switchBtn));
+        render(panel);
+        QVERIFY(!m_controller->selectedSourceMissing());
+        QVERIFY(!banner->isVisible());
+        QCOMPARE(m_controller->selectedSource(), mainScreen());
+    }
+
+    void theAndroidConnectWindowOpensRendersAndClearsPairingCodeOnClose()
+    {
+        m_controller->showConnectAndroid();
+        QQuickWindow *sheet = nullptr;
+        for (QQuickWindow *w : m_controller->findChildren<QQuickWindow *>())
+            if (w->title() == u"Connect Android phone"_s)
+                sheet = w;
+        QVERIFY(sheet);
+        for (const bool dark : {false, true}) {
+            m_platform->forceDark(dark);
+            const QImage image = render(sheet);
+            QVERIFY(!image.isNull());
+        }
+        QQuickItem *code = findItem(sheet->contentItem(), u"pairCodeInput"_s);
+        QVERIFY(code);
+        code->setProperty("text", u"042719"_s);
+        QCOMPARE(code->property("text").toString(), u"042719"_s);
+        sheet->close();
+        QTRY_COMPARE(code->property("text").toString(), QString());
+    }
+
+    void shortcutRehearsalNeverStartsRecordingAndVerifiesShortcuts()
+    {
+        m_controller->setTrayAvailable(false);
+        QVERIFY(!m_controller->canHidePill());
+        m_controller->startShortcutTest();
+        QCOMPARE(m_controller->rehearsalState(), u"armed"_s);
+
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok rehearsal toggle"_s);
+        QVERIFY(!m_controller->recording());
+        QVERIFY(m_controller->rehearsalRecordSeen());
+
+        QCOMPARE(m_controller->handleCommand(u"flag"_s), u"ok rehearsal flag"_s);
+        QCOMPARE(m_controller->flags(), 0);
+        QVERIFY(m_controller->rehearsalFlagSeen());
+
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok rehearsal toggle"_s);
+        QVERIFY(!m_controller->recording());
+        QVERIFY(m_controller->rehearsalStopSeen());
+        QCOMPARE(m_controller->rehearsalState(), u"passed"_s);
+        QVERIFY(m_controller->recordShortcutVerified());
+        QVERIFY(m_controller->flagShortcutVerified());
+        QVERIFY(m_controller->canHidePill());
+
+        m_controller->endShortcutTest();
+        QCOMPARE(m_controller->rehearsalState(), u"idle"_s);
+    }
+
+    void shortcutRehearsalTimeoutBlocksLateTriggerUntilAcknowledged()
+    {
+        m_controller->startShortcutTest();
+        m_controller->simulateShortcutTimeoutForTests();
+        QCOMPARE(m_controller->rehearsalState(), u"timedOut"_s);
+        QCOMPARE(m_controller->handleCommand(u"toggle"_s), u"ok rehearsal toggle"_s);
+        QVERIFY(!m_controller->recording());
+        m_controller->endShortcutTest();
+        QCOMPARE(m_controller->rehearsalState(), u"idle"_s);
+
+        // Normal recording works again after acknowledging the ended test.
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+    }
+
+    void hidePillRequiresVerifiedStopRouteAndRecoversOnLoss()
+    {
+        m_controller->setTrayAvailable(false);
+        Prefs::instance()->setHidePillWhileRecording(true);
+        QVERIFY(!m_controller->canHidePill());
+        QVERIFY(!m_controller->hidePillActive());
+
+        // Without a verified stop route, the pill must still appear.
+        m_controller->toggle();
+        QTRY_VERIFY(m_controller->pillWindow()->isVisible());
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+
+        // Tray existing alone is NOT enough; user confirmation is required.
+        m_controller->setTrayAvailable(true);
+        QVERIFY(!m_controller->canHidePill());
+        m_controller->markTrayConfirmed();
+        QVERIFY(m_controller->canHidePill());
+
+        // With verified Record shortcut and no tray, hidden recording keeps the pill hidden.
+        m_controller->setTrayAvailable(false);
+        Prefs::instance()->setRecordShortcutVerified(true);
+        QVERIFY(m_controller->canHidePill());
+        QVERIFY(m_controller->hidePillActive());
+        m_controller->toggle();
+        QTest::qWait(50);
+        QVERIFY(m_controller->recording());
+        QVERIFY(!m_controller->pillWindow()->isVisible());
+
+        // Losing shortcut verification mid-recording brings the pill right back without stopping the take.
+        m_controller->invalidateShortcutVerification();
+        QVERIFY(m_controller->recording());
+        QTRY_VERIFY(m_controller->pillWindow()->isVisible());
+
+        // Turning off Hide pill while recording mid-take also brings the pill back immediately.
+        Prefs::instance()->setRecordShortcutVerified(true);
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+        m_controller->toggle();
+        QTest::qWait(50);
+        QVERIFY(m_controller->recording());
+        QVERIFY(!m_controller->pillWindow()->isVisible());
+        Prefs::instance()->setHidePillWhileRecording(false);
+        QTRY_VERIFY(m_controller->pillWindow()->isVisible());
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+    }
+
+    void secondLaunchKeepsPanelVisibleAndRecordingIsBlockedDuringRehearsal()
+    {
+        QQuickWindow *panel = m_controller->panelWindow();
+        m_controller->showPanel();
+        QVERIFY(panel->isVisible());
+        QCOMPARE(m_controller->handleCommand(u"launch"_s), u"ok"_s);
+        QTest::qWait(30);
+        QVERIFY(panel->isVisible()); // never hides an open panel
+
+        // Rehearsal blocks real recordings started via panel/tray (toggle() / recordClicked()).
+        m_controller->startShortcutTest();
+        QCOMPARE(m_controller->rehearsalState(), u"armed"_s);
+        m_controller->recordClicked();
+        QVERIFY(!m_controller->recording());
+        QVERIFY(m_controller->notice().contains(u"testing shortcuts"_s));
+        m_controller->endShortcutTest();
+
+        // While recording, second launch shows the panel with Stop.
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        m_controller->hidePanel();
+        QVERIFY(!panel->isVisible());
+        QCOMPARE(m_controller->handleCommand(u"launch"_s), u"ok"_s);
+        QTRY_VERIFY(panel->isVisible());
+        m_controller->toggle();
+        QVERIFY(!m_controller->recording());
+    }
+
+    void portalVerifiedShortcutRequiresLivePortalBindingToHidePill()
+    {
+        m_controller->setTrayAvailable(false);
+        Prefs::instance()->setHidePillWhileRecording(true);
+        Prefs::instance()->setVerifiedShortcutSource(u"portal"_s);
+        Prefs::instance()->setRecordShortcutVerified(true);
+        // No live portal attached/ready: must NOT allow hiding the pill.
+        QVERIFY(!m_controller->canHidePill());
+        QVERIFY(!m_controller->hidePillActive());
+    }
+
+    void backToBackVideoRecordingsQueueAndFinishSubtitles()
+    {
+        useFakeCli(0, /*hold*/ true);
+        QFile outcome(m_work->filePath(u"subtitles-outcome"_s));
+        QVERIFY(outcome.open(QIODevice::WriteOnly));
+        outcome.write("written");
+        outcome.close();
+        Prefs::instance()->setSaveSubtitles(true);
+        m_controller->setMode(2); // Video
+
+        // First recording finishes and starts subtitle job 1 (held).
+        m_controller->toggle();
+        makeFakeRecording();
+        m_controller->toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(m_controller->subtitleState(), u"working"_s, 10000);
+
+        // Second recording starts & finishes while job 1 is still cancelling -> job 2 queues and completes cleanly.
+        m_controller->toggle();
+        QVERIFY(m_controller->recording());
+        m_controller->setMode(2);
+        makeFakeRecording();
+        setCliHold(false);
+        m_controller->toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(m_controller->subtitleState(), u"done"_s, 10000);
     }
 };
 

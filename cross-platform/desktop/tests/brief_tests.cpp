@@ -1,8 +1,10 @@
 // The brief runner's pure parts: the reelbrief-cli arguments, the events.json the app writes for it, the video
 // file name, how the CLI's receipt is checked, and where the CLI is looked for. No process is started (but the cancel).
 #include "briefrunner.h"
+#include "fake_cli.h"
 #include "inputlog.h"
 #include "process_helpers.h"
+#include "subtitlerunner.h"
 
 #include <QDir>
 #include <QFile>
@@ -924,7 +926,149 @@ private slots:
         QVERIFY(brief::defaultSaveFolder() != brief::defaultVideosFolder());
         QStandardPaths::setTestModeEnabled(false);
     }
+
+    void progressJsonFlagAndParser()
+    {
+        brief::Job job;
+        job.video = u"/rec/a.mp4"_s;
+        job.projectDir = u"/docs/p"_s;
+        job.progressJson = true;
+        job.keepVideo = true;
+        const QStringList args = brief::cliArguments(job);
+        QVERIFY(args.contains(u"--progress-json"_s));
+        QCOMPARE(args.mid(args.size() - 2), (QStringList{u"--keep-video"_s, u"--keep-copy"_s}));
+
+        const auto parsed = brief::parseProgressLine(
+            R"(REELBRIEF_PROGRESS:{"step":2,"total":4,"title":"Scanning recording","detail":"Looking for screen changes..."})");
+        QVERIFY(parsed.has_value());
+        QCOMPARE(parsed->step, 2);
+        QCOMPARE(parsed->total, 4);
+        QCOMPARE(parsed->title, u"Scanning recording"_s);
+        QCOMPARE(parsed->detail, u"Looking for screen changes..."_s);
+
+        QVERIFY(!brief::parseProgressLine("[reelbrief-cli] Scanning...").has_value());
+        QVERIFY(!brief::parseProgressLine("REELBRIEF_PROGRESS:not json").has_value());
+        QVERIFY(!brief::parseProgressLine(R"(REELBRIEF_PROGRESS:{"step":0,"total":4,"title":"X"})").has_value());
+    }
+
+    void uniqueVideoFilePathAvoidsSrtCollisions()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        write(dir.filePath(u"ReelBrief_2026-12-30_10-00-00.srt"_s), "old subs");
+        const QString picked = brief::uniqueVideoFilePath(dir.path(), u"ReelBrief_2026-12-30_10-00-00.mp4"_s);
+        QCOMPARE(QFileInfo(picked).fileName(), u"ReelBrief_2026-12-30_10-00-00_2.mp4"_s);
+    }
+
+    void subtitleRunnerHandlesAllOutcomesAndCancel()
+    {
+        subtitles::Job job;
+        job.video = u"/v/clip.mp4"_s;
+        job.audio = u"/v/mic.wav"_s;
+        job.language = u"en"_s;
+        QCOMPARE(subtitles::cliArguments(job),
+                 (QStringList{u"subtitles"_s, u"/v/clip.mp4"_s, u"--audio"_s, u"/v/mic.wav"_s, u"--language"_s, u"en"_s}));
+
+        QCOMPARE(subtitles::parseResult(R"({"version":1,"outcome":"written","path":"/v/clip.srt"})", {}, 0, false, false).outcome,
+                 subtitles::Outcome::Written);
+        QCOMPARE(subtitles::parseResult(R"({"version":1,"outcome":"noSpeech"})", {}, 0, false, false).outcome,
+                 subtitles::Outcome::NoSpeech);
+        QCOMPARE(subtitles::parseResult(R"({"version":1,"outcome":"noMicrophone"})", {}, 0, false, false).outcome,
+                 subtitles::Outcome::NoMicrophone);
+        const auto missing = subtitles::parseResult(R"({"version":1,"outcome":"toolsMissing","tool":"whisper-cli"})", {}, 0, false, false);
+        QCOMPARE(missing.outcome, subtitles::Outcome::ToolsMissing);
+        QCOMPARE(missing.tool, u"whisper-cli"_s);
+        QCOMPARE(subtitles::parseResult(R"({"version":1,"outcome":"alreadyExists","path":"/v/clip.srt"})", {}, 0, false, false).outcome,
+                 subtitles::Outcome::AlreadyExists);
+        QCOMPARE(subtitles::parseResult({}, "boom\n", 1, false, false).outcome, subtitles::Outcome::Failed);
+        QCOMPARE(subtitles::parseResult({}, {}, 0, false, true).outcome, subtitles::Outcome::Cancelled);
+
+        // End-to-end against fake_cli.h
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("REELBRIEF_FAKE_CLI_DIR", dir.path().toLocal8Bit());
+        const auto cleanup = qScopeGuard([] { qunsetenv("REELBRIEF_FAKE_CLI_DIR"); });
+        const QString video = dir.filePath(u"clip.mp4"_s);
+        write(video, "mp4");
+        subtitles::Job runJob{QCoreApplication::applicationFilePath(), video, {}, {}};
+
+        for (const auto &entry : QList<QPair<QString, subtitles::Outcome>>{
+                 {u"written"_s, subtitles::Outcome::Written},
+                 {u"noSpeech"_s, subtitles::Outcome::NoSpeech},
+                 {u"noMicrophone"_s, subtitles::Outcome::NoMicrophone},
+                 {u"toolsMissing"_s, subtitles::Outcome::ToolsMissing},
+                 {u"alreadyExists"_s, subtitles::Outcome::AlreadyExists},
+                 {u"fail"_s, subtitles::Outcome::Failed}}) {
+            write(dir.filePath(u"subtitles-outcome"_s), entry.first.toUtf8());
+            SubtitleRunner runner;
+            QSignalSpy done(&runner, &SubtitleRunner::finished);
+            runner.start(runJob);
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 10000);
+            const auto res = done.first().at(1).value<subtitles::Result>();
+            QCOMPARE(res.outcome, entry.second);
+        }
+        QVERIFY(QFileInfo::exists(dir.filePath(u"clip.srt"_s)));
+
+#ifndef Q_OS_WIN
+        // Verify private per-job TMPDIR is passed and removed after cancel (plus child killed).
+        write(dir.filePath(u"subtitles-outcome"_s), "hang");
+        QFile::remove(dir.filePath(u"subtitles-tmpdir.txt"_s));
+        QFile::remove(dir.filePath(u"subtitles-child.pid"_s));
+        SubtitleRunner runner;
+        QSignalSpy done(&runner, &SubtitleRunner::finished);
+        runner.start(runJob);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir.filePath(u"subtitles-child.pid"_s)), 10000);
+        QFile tmpFile(dir.filePath(u"subtitles-tmpdir.txt"_s));
+        QVERIFY(tmpFile.open(QIODevice::ReadOnly));
+        const QString privateTmp = QString::fromUtf8(tmpFile.readAll()).trimmed();
+        QVERIFY(!privateTmp.isEmpty());
+        QVERIFY(QFileInfo(privateTmp).isDir());
+        QFile pidFile(dir.filePath(u"subtitles-child.pid"_s));
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const qint64 childPid = pidFile.readAll().trimmed().toLongLong();
+        runner.cancel();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 15000);
+        QCOMPARE(done.first().at(1).value<subtitles::Result>().outcome, subtitles::Outcome::Cancelled);
+        QTRY_VERIFY_WITH_TIMEOUT(processIsGone(childPid), 5000);
+        QVERIFY(!QFileInfo::exists(privateTmp));
+#endif
+    }
+
+#ifndef Q_OS_WIN
+    void crashedCliKillsLingeringWorkerGroup()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pidPath = dir.filePath(u"worker.pid"_s);
+        const QString script = dir.filePath(u"crash-cli.sh"_s);
+        write(script, QByteArray("#!/bin/sh\nsleep 30 &\necho $! > \"") + pidPath.toUtf8() + "\"\nexit 2\n");
+        QVERIFY(QFile::setPermissions(script, QFile::permissions(script) | QFileDevice::ExeOwner | QFileDevice::ExeUser));
+
+        brief::Job job;
+        job.cli = script;
+        job.video = dir.filePath(u"v.mp4"_s);
+        job.projectDir = dir.filePath(u"p"_s);
+        BriefRunner runner;
+        QSignalSpy done(&runner, &BriefRunner::finished);
+        runner.start(job);
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 10000);
+        QVERIFY(!done.first().at(0).toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(pidPath), 5000);
+        QFile pidFile(pidPath);
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const qint64 workerPid = pidFile.readAll().trimmed().toLongLong();
+        QVERIFY(workerPid > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(processIsGone(workerPid), 5000);
+    }
+#endif
 };
 
-QTEST_GUILESS_MAIN(BriefTests)
+int main(int argc, char *argv[])
+{
+    if (fakecli::active())
+        return fakecli::run(argc, argv);
+    QCoreApplication app(argc, argv);
+    BriefTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "brief_tests.moc"

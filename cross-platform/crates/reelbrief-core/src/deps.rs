@@ -549,8 +549,7 @@ pub fn inspect_dependencies() -> Inspection {
     let ffmpeg = find_tool("ffmpeg", &["ffmpeg"]);
     let ffprobe = find_tool("ffprobe", &["ffprobe"]);
     let whisper_cli = find_whisper_cli();
-    let adb = find_tool("adb", &["adb"]);
-    let scrcpy = find_tool("scrcpy", &["scrcpy"]);
+    let (adb, scrcpy) = find_android_tools();
     let voice_model = whisper::default_model_path();
     let vad_model = whisper::default_vad_model_path();
 
@@ -903,6 +902,103 @@ fn decoder_list_covers_screen_video(list: &str) -> bool {
         }
     }
     hevc && h264
+}
+
+/// Find `adb` and `scrcpy`, respecting `ANDROID_HOME`, `ANDROID_SDK_ROOT`, and
+/// `REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS=1`, and preferring the `adb` sitting beside `scrcpy`.
+pub fn find_android_tools() -> (Option<PathBuf>, Option<PathBuf>) {
+    find_android_tools_in(
+        exe_dir().as_deref(),
+        env::var_os("PATH").as_deref(),
+        env::var_os("ANDROID_HOME").as_deref(),
+        env::var_os("ANDROID_SDK_ROOT").as_deref(),
+        ignore_system_android_tools_from(
+            env::var("REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS")
+                .ok()
+                .as_deref(),
+        ),
+    )
+}
+
+fn ignore_system_android_tools_from(val: Option<&str>) -> bool {
+    matches!(
+        val.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true")
+    )
+}
+
+fn android_sdk_dirs(android_home: Option<&OsStr>, android_sdk_root: Option<&OsStr>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for var in [android_home, android_sdk_root].into_iter().flatten() {
+        if var.is_empty() {
+            continue;
+        }
+        let candidate = PathBuf::from(var).join("platform-tools");
+        if !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
+    }
+    dirs
+}
+
+fn find_android_tools_in(
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+    android_home: Option<&OsStr>,
+    android_sdk_root: Option<&OsStr>,
+    ignore_system: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let common = common_search_dirs();
+    find_android_tools_in_dirs(
+        exe_dir,
+        path_var,
+        android_home,
+        android_sdk_root,
+        &common,
+        ignore_system,
+    )
+}
+
+fn find_android_tools_in_dirs(
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+    android_home: Option<&OsStr>,
+    android_sdk_root: Option<&OsStr>,
+    common_dirs: &[PathBuf],
+    ignore_system: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut dirs = Vec::new();
+    if let Some(dir) = exe_dir {
+        dirs.push(dir.to_path_buf());
+        dirs.push(dir.join("tools"));
+    }
+    if !ignore_system {
+        dirs.extend(android_sdk_dirs(android_home, android_sdk_root));
+        if let Some(path_var) = path_var {
+            dirs.extend(env::split_paths(path_var));
+        }
+        dirs.extend(common_dirs.iter().cloned());
+    }
+    let scrcpy = find_tool_in("scrcpy", &["scrcpy"], &dirs);
+    let adb = scrcpy
+        .as_deref()
+        .and_then(|s| {
+            let mut beside = Vec::new();
+            if let Ok(real) = std::fs::canonicalize(s) {
+                if let Some(parent) = crate::without_verbatim_prefix(real).parent() {
+                    beside.push(parent.to_path_buf());
+                }
+            }
+            if let Some(parent) = s.parent() {
+                let p = parent.to_path_buf();
+                if !beside.contains(&p) {
+                    beside.push(p);
+                }
+            }
+            find_tool_in("adb", &["adb"], &beside)
+        })
+        .or_else(|| find_tool_in("adb", &["adb"], &dirs));
+    (adb, scrcpy)
 }
 
 /// Find `whisper-cli` (or its older `whisper-cpp` name) the same way doctor and the engine both do.
@@ -1742,5 +1838,76 @@ mod tests {
             .unwrap()
             .contains("dnf swap -y ffmpeg-free ffmpeg"));
         assert!(json["tools"][0]["hint"].is_null());
+    }
+
+    #[test]
+    fn android_discovery_honors_sdk_env_beside_scrcpy_and_ignore_flag() {
+        let root = std::env::temp_dir().join(format!("reelbrief-android-deps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sdk_home = root.join("sdk-home");
+        let sdk_root = root.join("sdk-root");
+        let scrcpy_dir = root.join("scrcpy-bin");
+        let other_dir = root.join("other-bin");
+        let bundled = root.join("app");
+        std::fs::create_dir_all(&bundled).unwrap();
+
+        let adb_in_home = executable(&sdk_home.join("platform-tools"), "adb");
+        let _adb_in_root = executable(&sdk_root.join("platform-tools"), "adb");
+        let path_var = env::join_paths([&other_dir]).unwrap();
+
+        // ANDROID_HOME takes precedence over ANDROID_SDK_ROOT when no scrcpy sits beside adb
+        let (adb, scrcpy) = find_android_tools_in_dirs(
+            Some(&bundled),
+            Some(&path_var),
+            Some(sdk_home.as_os_str()),
+            Some(sdk_root.as_os_str()),
+            &[],
+            false,
+        );
+        assert_eq!(adb, Some(adb_in_home));
+        assert_eq!(scrcpy, None);
+
+        // When scrcpy has an adb next to it, that adb wins over ANDROID_HOME
+        let scrcpy_bin = executable(&scrcpy_dir, "scrcpy");
+        let adb_beside = executable(&scrcpy_dir, "adb");
+        let path_with_scrcpy = env::join_paths([&scrcpy_dir, &other_dir]).unwrap();
+        let (adb, scrcpy_found) = find_android_tools_in_dirs(
+            Some(&bundled),
+            Some(&path_with_scrcpy),
+            Some(sdk_home.as_os_str()),
+            Some(sdk_root.as_os_str()),
+            &[],
+            false,
+        );
+        assert_eq!(scrcpy_found, Some(scrcpy_bin));
+        assert_eq!(adb, Some(adb_beside));
+
+        // ignore_system skips PATH, SDK env vars, and common dirs (only app dir + app/tools)
+        assert!(ignore_system_android_tools_from(Some("1")));
+        assert!(ignore_system_android_tools_from(Some("true")));
+        assert!(!ignore_system_android_tools_from(Some("0")));
+        assert!(!ignore_system_android_tools_from(None));
+        let (adb_ignored, scrcpy_ignored) = find_android_tools_in_dirs(
+            Some(&bundled),
+            Some(&path_with_scrcpy),
+            Some(sdk_home.as_os_str()),
+            Some(sdk_root.as_os_str()),
+            &[scrcpy_dir.clone()],
+            true,
+        );
+        assert_eq!(adb_ignored, None);
+        assert_eq!(scrcpy_ignored, None);
+        // Bundled tool inside app/tools still wins even when system tools are ignored
+        let bundled_adb = executable(&bundled.join("tools"), "adb");
+        let (adb_bundled, _) = find_android_tools_in_dirs(
+            Some(&bundled),
+            Some(&path_with_scrcpy),
+            Some(sdk_home.as_os_str()),
+            Some(sdk_root.as_os_str()),
+            &[],
+            true,
+        );
+        assert_eq!(adb_bundled, Some(bundled_adb));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

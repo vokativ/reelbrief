@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QSet>
 #include <QUuid>
@@ -56,9 +57,31 @@ QStringList cliArguments(const Job &job)
         args << u"--sensitivity"_s << job.sensitivity;
     if (job.noSubtitles)
         args << u"--no-subtitles"_s;
+    if (job.progressJson)
+        args << u"--progress-json"_s;
     if (job.keepVideo)
         args << u"--keep-video"_s << u"--keep-copy"_s;
     return args;
+}
+
+std::optional<Progress> parseProgressLine(const QByteArray &line)
+{
+    constexpr QByteArrayView kPrefix = "REELBRIEF_PROGRESS:";
+    const QByteArray trimmed = line.trimmed();
+    if (!trimmed.startsWith(kPrefix))
+        return std::nullopt;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(kPrefix.size()), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return std::nullopt;
+    const QJsonObject obj = doc.object();
+    const int step = obj.value(u"step"_s).toInt(0);
+    const int total = obj.value(u"total"_s).toInt(4);
+    const QString title = obj.value(u"title"_s).toString();
+    const QString detail = obj.value(u"detail"_s).toString();
+    if (step <= 0 || total <= 0 || title.isEmpty())
+        return std::nullopt;
+    return Progress{step, total, title, detail};
 }
 
 QByteArray eventsJson(const QList<Flag> &flags, int videoWidth, int videoHeight, const QJsonArray &inputEvents,
@@ -152,6 +175,25 @@ QString uniqueFilePath(const QString &dir, const QString &name)
         const QString candidate = d.filePath(u"%1_%2%3"_s.arg(stem).arg(n).arg(suffix));
         if (!QFileInfo::exists(candidate))
             return candidate;
+    }
+}
+
+QString uniqueVideoFilePath(const QString &dir, const QString &name)
+{
+    const QDir d(dir);
+    const QFileInfo info(name);
+    const QString stem = info.completeBaseName();
+    const QString suffix = info.suffix().isEmpty() ? QString() : u"."_s + info.suffix();
+    const auto free = [&](const QString &candidateStem) {
+        return !QFileInfo::exists(d.filePath(candidateStem + suffix))
+               && !QFileInfo::exists(d.filePath(candidateStem + u".srt"_s));
+    };
+    if (free(stem))
+        return d.filePath(name);
+    for (int n = 2;; ++n) {
+        const QString candidateStem = u"%1_%2"_s.arg(stem).arg(n);
+        if (free(candidateStem))
+            return d.filePath(candidateStem + suffix);
     }
 }
 
@@ -372,6 +414,8 @@ Verdict verifyReceipt(const ReceiptCheck &check)
     r.video = videoValue.isString() ? cliPath(videoValue.toString()) : QString();
     r.prompt = obj.value(u"prompt"_s).toString().trimmed();
     r.job = obj.value(u"job"_s).toString();
+    if (const QJsonValue subErr = obj.value(u"subtitleError"_s); subErr.isString())
+        r.subtitleError = subErr.toString();
     if (r.job != check.jobId)
         return reject(u"the receipt is about another job"_s);
     if (r.prompt.isEmpty())
@@ -469,15 +513,24 @@ BriefRunner::BriefRunner(QObject *parent) : QObject(parent)
         killGroup();
         m_process.kill();
     });
+    connect(&m_process, &QProcess::started, this, [this] {
+        m_group = m_process.processId();
+    });
+    connect(&m_process, &QProcess::readyReadStandardError, this, &BriefRunner::consumeStderr);
     connect(&m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
         m_escalate.stop();
-        if (m_cancelled)
-            killGroup(); // whatever the CLI left running goes with it
+        consumeStderr();
+        if (m_cancelled || status != QProcess::NormalExit || exitCode != 0)
+            killGroup(); // clean up lingering workers on cancel or crash/error before removing work dir
+        m_group = 0;
+        m_workTmp.reset();
         done(!m_cancelled && status == QProcess::NormalExit && exitCode == 0);
     });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) { // no finished() follows
             m_escalate.stop();
+            m_group = 0;
+            m_workTmp.reset();
             done(false);
         }
     });
@@ -492,15 +545,47 @@ BriefRunner::~BriefRunner()
         m_process.kill();
         m_process.waitForFinished(2000);
     }
+    m_workTmp.reset();
 }
 
 void BriefRunner::start(const brief::Job &job)
 {
     m_cancelled = false;
     m_group = 0;
+    m_errBuf.clear();
+    m_workTmp = std::make_unique<QTemporaryDir>();
+    if (!m_workTmp->isValid()) {
+        m_workTmp.reset();
+        QTimer::singleShot(0, this, [this] { done(false); });
+        return;
+    }
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+#ifdef Q_OS_WIN
+    env.insert(u"TMP"_s, m_workTmp->path());
+    env.insert(u"TEMP"_s, m_workTmp->path());
+#else
+    env.insert(u"TMPDIR"_s, m_workTmp->path());
+#endif
+    m_process.setProcessEnvironment(env);
     m_process.setProgram(job.cli);
     m_process.setArguments(brief::cliArguments(job));
     m_process.start();
+}
+
+void BriefRunner::consumeStderr()
+{
+    m_errBuf += m_process.readAllStandardError();
+    for (;;) {
+        const qsizetype nl = m_errBuf.indexOf('\n');
+        if (nl < 0)
+            break;
+        const QByteArray line = m_errBuf.left(nl);
+        m_errBuf.remove(0, nl + 1);
+        if (const auto progress = brief::parseProgressLine(line))
+            emit progressChanged(progress->step, progress->total, progress->title, progress->detail);
+    }
+    if (m_errBuf.size() > 65536)
+        m_errBuf.remove(0, m_errBuf.size() - 65536);
 }
 
 void BriefRunner::cancel()
