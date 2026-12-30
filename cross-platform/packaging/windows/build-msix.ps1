@@ -33,7 +33,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ToolsDir,
     [ValidatePattern('^\d+\.\d+\.\d+\.\d+$')]
-    [string]$Version = "1.1.0.0",
+    [string]$Version = "1.2.0.0",
     # Package/Identity/Publisher: the Partner Center value for the Store, or the signing certificate's subject.
     [string]$Publisher = "",
     # Package/Properties/PublisherDisplayName from Partner Center.

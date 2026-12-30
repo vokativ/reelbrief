@@ -79,24 +79,48 @@ model is English only, so Settings shows English as the only language there. `ad
 4. **Gaps against the Mac app** that are not Windows-specific: no click rings in the video, "Only this app" blacks out
    everything else instead of capturing just that app. See PLATFORM_PARITY.md.
 
-## Preparing Windows 1.2.0 (after Linux 1.2.0)
+## Preparing Windows 1.2.0 (completed 2026-12-30)
 
-**Already in shared `cross-platform/` (`1.2.0`):**
-- Rust core/CLI `1.2.0` parity: Video-mode `.srt` subtitles (`#14`), separate flagged notes, Android static-tail flags,
-  and atomic no-replace subtitle writes.
-- Qt desktop stability and UI: `LaunchPresentationRouter`, 4-step segmented Processing Pill, `< 1 / N >` multi-shot
-  Review viewer, `AndroidConnectWindow.qml` Wi-Fi pairing/connect + disconnect safety, and `SubtitleRunner` /
-  `BriefRunner` hardening.
-- Linux-only components (`ScreenCastPortal`, `WaylandWindowRecorder`, `LinuxPortal`, KWin scripting) compile as inert
-  stubs on Windows. Windows keeps `WinRecorder`, `AppWindows` ("Only this app"), Win32 `RegisterHotKey`, and
-  `SetWindowDisplayAffinity`.
+**Implemented and verified on Windows 11 (`10.0.26200`, MSVC 2022, Qt 6.8.3, `3840×2160` @ 125% DPI):**
+- **Win32 Job Object process-tree cleanup:** Added `winjob.h/.cpp` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) wired into
+  `BriefRunner` and `SubtitleRunner` (`m_winJob`) with `CREATE_NO_WINDOW` and retry cleanup of `m_workTmp`, verified by
+  Windows unit tests where a grandchild holding an open `audio_16k.wav` handle is terminated and the private temp dir is
+  removed cleanly on `cancel()`.
+- **Verified on-demand Android helper download (macOS 1.2.0 parity):** Added `androidtoolsdownload.h/.cpp` pinning
+  `Genymobile/scrcpy` `v5.2` (`scrcpy-win64-v5.2.zip`, `11573683` bytes, SHA-256 verified; `winarm64` also pinned),
+  extracted via built-in `System32\tar.exe` with atomic backup-and-swap into MSIX-unvirtualized
+  `LocalCache\Local\ReelBrief\tools\android` (or `%LOCALAPPDATA%\ReelBrief\tools\android` unpackaged). Aligned
+  `androidrecorder.cpp` and `reelbrief-core/src/deps.rs` discovery order, wired `SetupWindow.qml` &
+  `AndroidConnectWindow.qml` (also replacing the Linux-only `plugdev`/udev note with a Windows USB driver hint), and
+  updated `.github/workflows/check-android-tools.yml`. Verified live download from GitHub (`REELBRIEF_LIVE_ANDROID_DOWNLOAD=1`).
+- **Windows polish & test hygiene:** Added `CREATE_NO_WINDOW` to `SetupCheck`, `AndroidWifiManager`,
+  `AndroidDeviceScanner`, `AndroidRecorder` (`logcat`/`ffmpeg`/`probe`), and `Controller` (`m_mux`); fixed `ctest`
+  `ENVIRONMENT_MODIFICATION` to prepend Qt's `bin` dir on Windows; fixed `android_tests.cpp` placing v1.2.0 slots after
+  `private:` so all 27 unit slots now execute; bumped `AppxManifest.xml` and `build-msix.ps1` to `1.2.0.0`.
+- **Full verification results (2026-12-30):**
+  - Rust: `cargo test --workspace --locked` passed (`7` CLI + `156` core tests).
+  - Qt: `ctest` passed **12/12** (`ui`, `control`, `screenshot`, `recorder`, `brief`, `android`, `review`, `inputlog`,
+    `setup_launch_router_tests`, `hotkeys`, `winrecorder`, `qmllint`).
+  - Live desktop capture: `test_winrecorder.exe` (`REELBRIEF_LIVE_CAPTURE=1`) passed **39/39** (`liveCapture`,
+    `liveOnlyThisApp`), plus live `SetWindowDisplayAffinity` pill-exclusion check on `3840×2160` H.264 MP4 with dual
+    `Microphone` and `Computer sound` tracks.
+  - Subtitles (`#14`), Brief + Keep Video, Review: installed `reelbrief-cli 1.2.0` wrote accurate `.srt` on UTF-8 path
+    (`Test čü clip.mp4`), returned `alreadyExists` without replacing on re-run, auto-loaded in Windows VLC, emitted all
+    4 `REELBRIEF_PROGRESS` JSON steps, and produced `review --suggest` output.
+  - Live Android (all 3 devices passed `livePhoneRecording`): **OPPO A15s** (USB, Android 11, `720×1600`), **Google Pixel
+    Tablet** (USB, Android 17, `1600×2560`), and **Google Pixel 7** (Wi-Fi mDNS, Android 17, `1080×2400`). Full Brief +
+    Video + `logcat` + `.srt` verified on both OPPO A15s (USB) and Pixel 7 (Wi-Fi).
+  - Live MSIX E2E (`scripts/e2e-install-test-windows.ps1`): real `1.1.0.0 -> 1.2.0.0` in-place upgrade, repeat reinstall,
+    `reelbrief-cli` execution alias (`1.2.0`, `doctor ready=true`, `androidReady=true`), second-instance launch IPC, and
+    true first-run `UserPromptRequired` mic consent probe on throwaway `NemanjaG.ReelBriefPermTest` all passed.
+  - Packages built: signed sideload `cross-platform/dist/ReelBrief-1.2.0.0-x64.msix` (installed) and unsigned Partner
+    Center package `cross-platform/dist-store/ReelBrief-1.2.0.0-x64.msix` (254 MB, `NemanjaG.ReelBrief` / `1.2.0.0`,
+    `tls/qschannelbackend.dll` included, all `Assets/*.png < 204800` bytes).
 
-**Windows-specific work left for `1.2.0`:**
-1. Bump the MSIX version from `1.1.0.0` to `1.2.0.0` in `cross-platform/packaging/windows/AppxManifest.xml` and
-   `cross-platform/packaging/windows/build-msix.ps1`.
-2. Run the full Windows 11 build, `ctest` (`setup_launch_router_tests`, `hotkeys`, `review`, `android`, `brief`, `ui`,
-   `winrecorder`, `qmllint`), and live `winrecorder` capture tests.
-3. Verify `SubtitleRunner` / `BriefRunner` cancellation and private temp-dir cleanup under `#ifdef Q_OS_WIN`, and verify
-   `AndroidWifiManager` (`adb pair`, `adb connect`, `adb mdns services`) with `winget`-installed `adb` and `scrcpy`.
-4. Build, sign, and verify both a fresh MSIX install and a `1.1.0 -> 1.2.0` upgrade on Windows 11. Refresh
-   `docs/screenshots/windows/` if any UI changed, then submit `1.2.0` to Microsoft Store Partner Center (`9N6X3ZPKLD3Q`).
+**Remaining user steps for Microsoft Store submission:**
+1. Run Windows App Certification Kit (`appcert.exe`, requires UAC/admin) against `dist-store/ReelBrief-1.2.0.0-x64.msix`.
+2. Upload `dist-store/ReelBrief-1.2.0.0-x64.msix` to Partner Center (`9N6X3ZPKLD3Q`).
+3. Note: the initial E2E draft removed/reinstalled the real `NemanjaG.ReelBrief` package, which reset its Windows mic
+   permission to `Deny`; toggle Microphone back **On** for ReelBrief in Windows Settings → Privacy & security → Microphone.
+   The updated `scripts/e2e-install-test-windows.ps1` now runs all destructive fresh-install checks only against a throwaway
+   `-IdentitySuffix PermTest` package.
