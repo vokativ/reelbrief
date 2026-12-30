@@ -169,7 +169,7 @@ With subtitles turned off, say nothing about them. After Setup is complete, the 
 
 | Player | Check | Status |
 | --- | --- | --- |
-| VLC, Windows and Linux | Subtitles load by themselves and match the voice at three points, also after seeking. | Linux: file found and loaded. Text on screen not checked. Windows not tested. |
+| VLC, Windows and Linux | Subtitles load by themselves and match the voice at three points, also after seeking. | Linux: file found and loaded. Text on screen not checked. Windows (2026-12-30): auto-detected and loaded UTF-8 sidecar `Test čü clip.srt` (priority 4, 2 cues) via VLC verbose log; visual playback not checked. |
 | mpv, Linux | Same check with default settings. The [manual](https://github.com/mpv-player/mpv/blob/master/DOCS/man/options.rst) says a matching name loads by default. | File found and selected. Text on screen not checked. |
 | Media Player, Windows 11 | Record whether it loads by itself or must be picked by hand. | Not tested. |
 | YouTube, private upload | The [SRT file](https://support.google.com/youtube/answer/2734698) is accepted without edits and stays in time. | Not tested. Upload only with the owner's permission. |

@@ -941,6 +941,48 @@ fn android_sdk_dirs(android_home: Option<&OsStr>, android_sdk_root: Option<&OsSt
     dirs
 }
 
+fn android_helper_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "windows")]
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(&local_app_data);
+        dirs.push(base.join("ReelBrief").join("tools").join("android"));
+        // MSIX packages store unvirtualized AppData under LocalCache\Local so child processes can see it.
+        let packages = base.join("Packages");
+        if let Ok(entries) = std::fs::read_dir(packages) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if let Some(s) = name.to_str() {
+                    if s.starts_with("NemanjaG.ReelBrief") {
+                        let p = entry
+                            .path()
+                            .join("LocalCache")
+                            .join("Local")
+                            .join("ReelBrief")
+                            .join("tools")
+                            .join("android");
+                        if p.is_dir() && !dirs.contains(&p) {
+                            dirs.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(home) = env::var("HOME") {
+        dirs.push(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("ReelBrief")
+                .join("tools")
+                .join("android"),
+        );
+    }
+    dirs
+}
+
 fn find_android_tools_in(
     exe_dir: Option<&Path>,
     path_var: Option<&OsStr>,
@@ -949,12 +991,14 @@ fn find_android_tools_in(
     ignore_system: bool,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let common = common_search_dirs();
+    let helpers = android_helper_dirs();
     find_android_tools_in_dirs(
         exe_dir,
         path_var,
         android_home,
         android_sdk_root,
         &common,
+        &helpers,
         ignore_system,
     )
 }
@@ -965,6 +1009,7 @@ fn find_android_tools_in_dirs(
     android_home: Option<&OsStr>,
     android_sdk_root: Option<&OsStr>,
     common_dirs: &[PathBuf],
+    helper_dirs: &[PathBuf],
     ignore_system: bool,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let mut dirs = Vec::new();
@@ -979,6 +1024,7 @@ fn find_android_tools_in_dirs(
         }
         dirs.extend(common_dirs.iter().cloned());
     }
+    dirs.extend(helper_dirs.iter().cloned());
     let scrcpy = find_tool_in("scrcpy", &["scrcpy"], &dirs);
     let adb = scrcpy
         .as_deref()
@@ -1866,6 +1912,7 @@ mod tests {
             Some(sdk_home.as_os_str()),
             Some(sdk_root.as_os_str()),
             &[],
+            &[],
             false,
         );
         assert_eq!(adb, Some(adb_in_home));
@@ -1881,12 +1928,13 @@ mod tests {
             Some(sdk_home.as_os_str()),
             Some(sdk_root.as_os_str()),
             &[],
+            &[],
             false,
         );
         assert_eq!(scrcpy_found, Some(scrcpy_bin));
         assert_eq!(adb, Some(adb_beside));
 
-        // ignore_system skips PATH, SDK env vars, and common dirs (only app dir + app/tools)
+        // ignore_system skips PATH, SDK env vars, and common dirs (only app dir, app/tools, and helper_dirs)
         assert!(ignore_system_android_tools_from(Some("1")));
         assert!(ignore_system_android_tools_from(Some("true")));
         assert!(!ignore_system_android_tools_from(Some("0")));
@@ -1897,10 +1945,26 @@ mod tests {
             Some(sdk_home.as_os_str()),
             Some(sdk_root.as_os_str()),
             &[scrcpy_dir.clone()],
+            &[],
             true,
         );
         assert_eq!(adb_ignored, None);
         assert_eq!(scrcpy_ignored, None);
+        // On-demand helper dir is still honored even when system tools are ignored
+        let helper_dir = root.join("helper");
+        let helper_scrcpy = executable(&helper_dir, "scrcpy");
+        let helper_adb = executable(&helper_dir, "adb");
+        let (adb_helper, scrcpy_helper) = find_android_tools_in_dirs(
+            Some(&bundled),
+            Some(&path_with_scrcpy),
+            Some(sdk_home.as_os_str()),
+            Some(sdk_root.as_os_str()),
+            &[],
+            &[helper_dir],
+            true,
+        );
+        assert_eq!(adb_helper, Some(helper_adb));
+        assert_eq!(scrcpy_helper, Some(helper_scrcpy));
         // Bundled tool inside app/tools still wins even when system tools are ignored
         let bundled_adb = executable(&bundled.join("tools"), "adb");
         let (adb_bundled, _) = find_android_tools_in_dirs(
@@ -1908,6 +1972,7 @@ mod tests {
             Some(&path_with_scrcpy),
             Some(sdk_home.as_os_str()),
             Some(sdk_root.as_os_str()),
+            &[],
             &[],
             true,
         );

@@ -3,6 +3,7 @@
 // microphone is touched. One opt-in test (livePhoneRecording) records a real phone: it only runs with
 // REELBRIEF_LIVE_PHONE=<adb serial> set.
 #include "androidrecorder.h"
+#include "androidtoolsdownload.h"
 #include "androidwifi.h"
 #include "micrecorder.h"
 #include "tools.h"
@@ -447,6 +448,7 @@ private:
         QCOMPARE(left, expected);
     }
 
+private slots:
     void parsesWirelessMdnsSerialWithSpacesAndTransportKinds()
     {
         const auto devices = parseAdbDevices(
@@ -712,6 +714,107 @@ private:
         QVERIFY(msg.contains(QDir::toNativeSeparators(u"/tmp/phone.mkv"_s)));
         QVERIFY(msg.contains(QDir::toNativeSeparators(u"/tmp/phone.mic.wav"_s)));
         QVERIFY(msg.contains(QDir::toNativeSeparators(u"/tmp/phone.logcat.txt"_s)));
+    }
+
+    void androidToolsDownloadHelpersVerifyChecksumExtractAndSwap()
+    {
+        const androidtools::Archive pinned = androidtools::pinnedArchive();
+        QCOMPARE(pinned.version, QString::fromLatin1(androidtools::kPinnedVersion));
+        QCOMPARE(pinned.url.scheme(), u"https"_s);
+        QCOMPARE(pinned.sha256.size(), 32);
+        QVERIFY(pinned.bytes > 0);
+        QVERIFY(pinned.approxMB > 0);
+
+        QCOMPARE(androidToolsDirFor(u"C:/Users/a/AppData/Local/ReelBrief"_s,
+                                    u"C:/Users/a/AppData/Local"_s,
+                                    u"NemanjaG.ReelBrief_vwv5xw8p2dtap"_s),
+                 u"C:/Users/a/AppData/Local/Packages/NemanjaG.ReelBrief_vwv5xw8p2dtap/LocalCache/Local/ReelBrief/tools/android"_s);
+        QCOMPARE(androidToolsDirFor(u"C:/Users/a/AppData/Local/ReelBrief"_s,
+                                    u"C:/Users/a/AppData/Local"_s,
+                                    QString()),
+                 u"C:/Users/a/AppData/Local/ReelBrief/tools/android"_s);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray payload("reelbrief-android-helper-test");
+        const QString archiveFile = dir.filePath(u"test.zip"_s);
+        {
+            QFile f(archiveFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(payload);
+        }
+        const QByteArray goodHash = QCryptographicHash::hash(payload, QCryptographicHash::Sha256);
+        androidtools::Archive testArc{u"v5.2"_s, QUrl::fromLocalFile(archiveFile), goodHash, payload.size(), 1};
+        QVERIFY(androidtools::verifyArchive(archiveFile, testArc).isEmpty());
+
+        androidtools::Archive wrongSize = testArc;
+        wrongSize.bytes = payload.size() + 1;
+        QVERIFY(!androidtools::verifyArchive(archiveFile, wrongSize).isEmpty());
+
+        androidtools::Archive wrongHash = testArc;
+        wrongHash.sha256 = QCryptographicHash::hash("different", QCryptographicHash::Sha256);
+        QVERIFY(!androidtools::verifyArchive(archiveFile, wrongHash).isEmpty());
+
+        // verifyExtractedDir rejects missing scrcpy-server and accepts complete helper folder.
+        const QString staging = dir.filePath(u"staging"_s);
+        const QString target = dir.filePath(u"target"_s);
+        QVERIFY(QDir().mkpath(staging));
+        QVERIFY(!androidtools::verifyExtractedDir(staging).isEmpty());
+        fakeProgram(staging, u"adb"_s);
+        fakeProgram(staging, u"scrcpy"_s);
+        QVERIFY(!androidtools::verifyExtractedDir(staging).isEmpty());
+        {
+            QFile s(QDir(staging).filePath(u"scrcpy-server"_s));
+            QVERIFY(s.open(QIODevice::WriteOnly));
+            s.write("jar-bytes");
+        }
+        QVERIFY(androidtools::verifyExtractedDir(staging).isEmpty());
+        QVERIFY(androidtools::isInstalled(staging));
+
+        // Seed an old target, swap staging into place, and verify new marker replaces old cleanly.
+        QVERIFY(QDir().mkpath(target));
+        {
+            QFile old(QDir(target).filePath(u"old.txt"_s));
+            QVERIFY(old.open(QIODevice::WriteOnly));
+            old.write("old");
+        }
+        QVERIFY(androidtools::swapIntoPlace(staging, target).isEmpty());
+        QVERIFY(androidtools::isInstalled(target));
+        QVERIFY(!QFileInfo::exists(QDir(target).filePath(u"old.txt"_s)));
+        QVERIFY(!QFileInfo::exists(staging));
+
+        QCOMPARE(androidtools::tarExtractArguments(u"a.zip"_s, u"out"_s),
+                 (QStringList{u"-xf"_s, u"a.zip"_s, u"--strip-components=1"_s, u"-C"_s, u"out"_s}));
+    }
+
+    // Opt-in real cold-install download test: REELBRIEF_LIVE_ANDROID_DOWNLOAD=1 REELBRIEF_IGNORE_SYSTEM_ANDROID_TOOLS=1.
+    void liveAndroidToolsDownload()
+    {
+        if (qEnvironmentVariable("REELBRIEF_LIVE_ANDROID_DOWNLOAD") != u"1")
+            QSKIP("set REELBRIEF_LIVE_ANDROID_DOWNLOAD=1 to test live scrcpy-win64-v5.2.zip download from GitHub");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString target = dir.filePath(u"tools/android"_s);
+        AndroidToolsDownload dl(androidtools::pinnedArchive(), target);
+        QSignalSpy done(&dl, &AndroidToolsDownload::finished);
+        dl.start();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 120000);
+        const QString err = done.first().at(0).toString();
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(androidtools::isInstalled(target));
+
+        QProcess adb;
+        adb.start(QDir(target).filePath(u"adb.exe"_s), {u"version"_s});
+        QVERIFY(adb.waitForFinished(10000));
+        QCOMPARE(adb.exitCode(), 0);
+        QVERIFY(adb.readAllStandardOutput().contains("Android Debug Bridge"));
+
+        QProcess scrcpy;
+        scrcpy.start(QDir(target).filePath(u"scrcpy.exe"_s), {u"--version"_s});
+        QVERIFY(scrcpy.waitForFinished(10000));
+        QCOMPARE(scrcpy.exitCode(), 0);
+        QVERIFY(scrcpy.readAllStandardOutput().contains("scrcpy 5.2"));
     }
 };
 

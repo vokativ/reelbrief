@@ -1,5 +1,6 @@
 #include "setupcheck.h"
 
+#include "androidrecorder.h"
 #include "briefrunner.h"
 
 #include <QCoreApplication>
@@ -1090,6 +1091,52 @@ void SetupCheck::cancelDownload()
         m_download->cancel();
 }
 
+bool SetupCheck::canDownloadAndroidTools() const
+{
+#ifdef Q_OS_WIN
+    return true;
+#else
+    return false;
+#endif
+}
+
+int SetupCheck::androidDownloadApproxMB() const
+{
+    return androidtools::pinnedArchive().approxMB;
+}
+
+void SetupCheck::downloadAndroidTools()
+{
+    if (!canDownloadAndroidTools() || m_androidDownload)
+        return;
+    m_androidDownload = new AndroidToolsDownload(androidtools::pinnedArchive(), androidToolsDir(), this);
+    m_androidDownloadPercent = 0;
+    m_androidDownloadError.clear();
+    connect(m_androidDownload, &AndroidToolsDownload::progress, this, [this](int percent) {
+        m_androidDownloadPercent = percent;
+        emit androidDownloadChanged();
+    });
+    connect(m_androidDownload, &AndroidToolsDownload::finished, this, [this](const QString &error) {
+        m_androidDownload->deleteLater();
+        m_androidDownload = nullptr;
+        m_androidDownloadPercent = -1;
+        m_androidDownloadError = error;
+        emit androidDownloadChanged();
+        if (error.isEmpty()) {
+            emit androidToolsInstalled();
+            refresh();
+        }
+    });
+    emit androidDownloadChanged();
+    m_androidDownload->start();
+}
+
+void SetupCheck::cancelAndroidDownload()
+{
+    if (m_androidDownload)
+        m_androidDownload->cancel();
+}
+
 void SetupCheck::refresh()
 {
     updateMicrophone();
@@ -1109,6 +1156,11 @@ void SetupCheck::refresh()
     emit changed();
 
     m_process = new QProcess(this);
+#ifdef Q_OS_WIN
+    m_process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     m_process->setProgram(cli);
     m_process->setArguments({u"doctor"_s, u"--json"_s});
     connect(m_process, &QProcess::finished, this, [this](int, QProcess::ExitStatus status) {

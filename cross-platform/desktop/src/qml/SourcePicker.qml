@@ -173,7 +173,7 @@ Column {
                 visible: row.modelData.canDisconnect === true && !App.locked
                 anchors {
                     right: parent.right
-                    rightMargin: row.chosen ? 24 : 6
+                    rightMargin: row.chosen ? 28 : 8
                     verticalCenter: parent.verticalCenter
                 }
                 text: qsTr("Disconnect")

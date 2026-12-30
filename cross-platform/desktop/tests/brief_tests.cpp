@@ -1009,8 +1009,7 @@ private slots:
         }
         QVERIFY(QFileInfo::exists(dir.filePath(u"clip.srt"_s)));
 
-#ifndef Q_OS_WIN
-        // Verify private per-job TMPDIR is passed and removed after cancel (plus child killed).
+        // Verify private per-job temp dir is passed and removed after cancel (plus grandchild killed).
         write(dir.filePath(u"subtitles-outcome"_s), "hang");
         QFile::remove(dir.filePath(u"subtitles-tmpdir.txt"_s));
         QFile::remove(dir.filePath(u"subtitles-child.pid"_s));
@@ -1026,15 +1025,49 @@ private slots:
         QFile pidFile(dir.filePath(u"subtitles-child.pid"_s));
         QVERIFY(pidFile.open(QIODevice::ReadOnly));
         const qint64 childPid = pidFile.readAll().trimmed().toLongLong();
+        QVERIFY(childPid > 0);
         runner.cancel();
         QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 15000);
         QCOMPARE(done.first().at(1).value<subtitles::Result>().outcome, subtitles::Outcome::Cancelled);
         QTRY_VERIFY_WITH_TIMEOUT(processIsGone(childPid), 5000);
         QVERIFY(!QFileInfo::exists(privateTmp));
-#endif
     }
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    void cancelBriefKillsGrandchildAndRemovesTempDirOnWindows()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("REELBRIEF_FAKE_CLI_DIR", dir.path().toLocal8Bit());
+        const auto cleanup = qScopeGuard([] { qunsetenv("REELBRIEF_FAKE_CLI_DIR"); });
+        write(dir.filePath(u"mode"_s), "hang");
+        brief::Job job;
+        job.cli = QCoreApplication::applicationFilePath();
+        job.video = dir.filePath(u"v.mp4"_s);
+        job.projectDir = dir.path();
+
+        BriefRunner runner;
+        QSignalSpy finished(&runner, &BriefRunner::finished);
+        runner.start(job);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir.filePath(u"child.pid"_s)), 10000);
+        QFile tmpFile(dir.filePath(u"brief-tmpdir.txt"_s));
+        QVERIFY(tmpFile.open(QIODevice::ReadOnly));
+        const QString privateTmp = QString::fromUtf8(tmpFile.readAll()).trimmed();
+        QVERIFY(!privateTmp.isEmpty());
+        QVERIFY(QFileInfo(privateTmp).isDir());
+        QFile pidFile(dir.filePath(u"child.pid"_s));
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const qint64 childPid = pidFile.readAll().trimmed().toLongLong();
+        QVERIFY(childPid > 0);
+
+        runner.cancel();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+        QVERIFY(!finished.first().at(0).toBool());
+        QVERIFY(runner.wasCancelled());
+        QTRY_VERIFY_WITH_TIMEOUT(processIsGone(childPid), 5000);
+        QVERIFY(!QFileInfo::exists(privateTmp));
+    }
+#else
     void crashedCliKillsLingeringWorkerGroup()
     {
         QTemporaryDir dir;

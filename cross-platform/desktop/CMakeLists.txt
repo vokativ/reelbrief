@@ -97,6 +97,7 @@ qt_add_qml_module(reelbrief-ui
     src/launchrouter.h
     src/briefrunner.h src/briefrunner.cpp
     src/subtitlerunner.h src/subtitlerunner.cpp
+    src/winjob.h src/winjob.cpp
     src/platform.h src/platform.cpp
     src/control.h src/control.cpp
     src/fonts.h src/fonts.cpp
@@ -105,6 +106,7 @@ qt_add_qml_module(reelbrief-ui
     src/tools.h src/tools.cpp
     src/micrecorder.h src/micrecorder.cpp
     src/androidrecorder.h src/androidrecorder.cpp
+    src/androidtoolsdownload.h src/androidtoolsdownload.cpp
     src/androidwifi.h src/androidwifi.cpp
     src/hotkeys.h src/hotkeys.cpp
     src/portalshortcuts.h src/portalshortcuts.cpp
@@ -304,5 +306,15 @@ if(REELBRIEF_BUILD_TESTS)
   # from another file (SettingsRow.ActionButton) and reports hundreds of false warnings, so it runs on 6.5+.
   if(Qt6_VERSION VERSION_GREATER_EQUAL 6.5)
     add_test(NAME qmllint COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -P ${CMAKE_SOURCE_DIR}/tests/run_qmllint.cmake)
+  endif()
+
+  if(WIN32)
+    # Ensure Qt6 DLLs are on PATH for every ctest executable so running ctest outside a Qt shell
+    # never pops up a "Qt6Test.dll was not found" modal dialog.
+    set(_all_tests ui control screenshot recorder brief android review inputlog setup_launch_router_tests hotkeys winrecorder)
+    foreach(_t IN LISTS _all_tests)
+      set_tests_properties(${_t} PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endforeach()
   endif()
 endif()

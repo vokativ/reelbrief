@@ -15,7 +15,7 @@
   <Identity
     Name="NemanjaG.ReelBrief"
     Publisher="CN=AE09B92B-C43C-409D-9D9D-39C7180403EF"
-    Version="1.1.0.0"
+    Version="1.2.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

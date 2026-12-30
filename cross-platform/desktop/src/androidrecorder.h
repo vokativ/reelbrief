@@ -58,6 +58,12 @@ QList<AndroidDevice> parseAdbDevices(const QByteArray &adbDevicesL);
 QString findScrcpy();
 QString findAdb();
 
+// Where ReelBrief's on-demand verified Android helper (scrcpy + adb) is installed.
+// Inside an MSIX package this uses the unvirtualized LocalCache path so child processes (scrcpy,
+// adb, reelbrief-cli) all see the exact same folder.
+QString androidToolsDir();
+QString androidToolsDirFor(const QString &dataDir, const QString &localAppData, const QString &packageFamily);
+
 // "Phone recording needs adb and scrcpy on this computer. ..." with the install hint of this platform.
 QString androidToolsMissingReason();
 

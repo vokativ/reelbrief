@@ -26,6 +26,11 @@ jobs:
           m = re.search(r'scrcpyVersion\s*=\s*"([^"]+)"', src)
           pinned = m.group(1) if m else "unknown"
 
+          with open("cross-platform/desktop/src/androidtoolsdownload.h") as f:
+              win_src = f.read()
+          wm = re.search(r'kPinnedVersion\s*=\s*"([^"]+)"', win_src)
+          win_pinned = wm.group(1) if wm else "unknown"
+
           headers = {"Accept": "application/vnd.github+json", "User-Agent": "reelbrief-ci"}
           token = os.environ.get("GH_TOKEN", "").strip()
           if token:
@@ -49,17 +54,18 @@ jobs:
           summary_path = os.environ["GITHUB_STEP_SUMMARY"]
           with open(summary_path, "a") as out:
               out.write("## Android Helper (scrcpy) Version Check\n\n")
-              out.write(f"- **Pinned in ReelBrief:** `{pinned}`\n")
+              out.write(f"- **Pinned in macOS:** `{pinned}`\n")
+              out.write(f"- **Pinned in Windows:** `{win_pinned}`\n")
               out.write(f"- **Latest upstream release:** `{latest}`\n\n")
-              if pinned == latest:
+              if pinned == latest and win_pinned == latest:
                   out.write("Up to date.\n")
               else:
-                  out.write("Update available. Review the new macOS checksums below and update `Sources/FeedbackCore/AndroidToolsDownloader.swift`:\n\n")
+                  out.write("Update available. Review the new checksums below and update `Sources/FeedbackCore/AndroidToolsDownloader.swift` and `cross-platform/desktop/src/androidtoolsdownload.cpp`:\n\n")
                   out.write("```text\n")
                   for line in sums_text.splitlines():
-                      if "scrcpy-macos-" in line or "scrcpy-server-" in line:
+                      if any(k in line for k in ("scrcpy-macos-", "scrcpy-win64-", "scrcpy-winarm64-", "scrcpy-server-")):
                           out.write(line + "\n")
                   out.write("```\n")
 
-          print(f"Pinned={pinned} Latest={latest}")
+          print(f"macOS={pinned} Windows={win_pinned} Latest={latest}")
           EOF

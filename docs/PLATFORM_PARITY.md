@@ -12,7 +12,7 @@ Check Your Notes and "which mode?" windows, sound cues and Brief Ready notificat
 recording through to a brief. **Linux** has the same app on the gpu-screen-recorder backend. **Android phone mode**
 is in the app on both. What is left is in the tables below.
 
-Phone mode on Windows: verified 2026-12-10 on an OPPO CPH2179 (Android 11) from the installed MSIX: phone video, live logcat slices per note and the host microphone in one brief.
+Phone mode on Windows: verified 2026-12-30 on v1.2.0.0 with OPPO A15s (`CPH2179`, Android 11, USB), Google Pixel Tablet (`tangorpro`, Android 17, USB), and Google Pixel 7 (`panther`, Android 17, Wi-Fi mDNS) — live `AndroidRecorder` capture, `logcat` slices, host mic, and `.srt` subtitles. Windows also offers an optional one-click verified download of pinned `Genymobile/scrcpy` `v5.2` (SHA-256 checked, ~11 MB) in Setup and Connect phone for users without `winget`.
 
 Legend: 🔴 missing · 🟡 works differently · 🟢 same as macOS · ➖ intentionally not planned
 

@@ -708,14 +708,41 @@ Window {
                     wrapMode: Text.WordWrap
                     text: SetupCheck.androidReady
                           ? qsTr("Turn on USB debugging on the phone, plug it in, and choose it in the ReelBrief panel.")
-                          : qsTr("Install adb to connect to the phone and read its logs, and scrcpy to record its screen. Turn on USB debugging, plug in the phone and choose it in the panel.")
+                          : (SetupCheck.canDownloadAndroidTools
+                             ? qsTr("Download the Android phone helper (scrcpy + adb, ~%1 MB) once from GitHub. Checked before use; recordings stay on this computer.").arg(SetupCheck.androidDownloadApproxMB)
+                             : qsTr("Install adb to connect to the phone and read its logs, and scrcpy to record its screen. Turn on USB debugging, plug in the phone and choose it in the panel."))
                     textFormat: Text.PlainText
                     color: SetupCheck.androidReady ? Theme.secondary : Theme.ink
                     font.family: Theme.bodyFamily
                     font.pixelSize: 11
                 }
+                SettingsRow.ActionButton {
+                    objectName: "downloadAndroidTools"
+                    visible: !SetupCheck.androidReady && SetupCheck.canDownloadAndroidTools
+                    primary: true
+                    text: SetupCheck.androidDownloadPercent >= 0
+                          ? qsTr("Cancel download (%1%)").arg(SetupCheck.androidDownloadPercent)
+                          : SetupCheck.androidDownloadError !== "" ? qsTr("Try again") : qsTr("Download Android helper")
+                    onClicked: {
+                        if (SetupCheck.androidDownloadPercent >= 0)
+                            SetupCheck.cancelAndroidDownload()
+                        else
+                            SetupCheck.downloadAndroidTools()
+                    }
+                }
+                Text {
+                    objectName: "androidDownloadError"
+                    visible: !SetupCheck.androidReady && SetupCheck.canDownloadAndroidTools && SetupCheck.androidDownloadError !== ""
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: SetupCheck.androidDownloadError
+                    color: Theme.flag
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                }
                 Repeater {
-                    model: SetupCheck.androidReady ? [] : SetupCheck.phoneItems
+                    model: (SetupCheck.androidReady || SetupCheck.canDownloadAndroidTools) ? [] : SetupCheck.phoneItems
                     Column {
                         id: phoneItem
                         required property var modelData
