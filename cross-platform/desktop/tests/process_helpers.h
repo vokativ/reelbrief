@@ -12,6 +12,14 @@
 #include <csignal>
 #include <sys/types.h>
 #include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -107,8 +115,16 @@ inline RunResult runBinary(const QStringList &args, const QProcessEnvironment &e
 inline bool processIsGone(qint64 pid)
 {
 #ifdef Q_OS_WIN
-    Q_UNUSED(pid)
-    return true;
+    if (pid <= 0)
+        return true;
+    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!h)
+        return ::GetLastError() == ERROR_INVALID_PARAMETER;
+    DWORD exitCode = 0;
+    const BOOL ok = ::GetExitCodeProcess(h, &exitCode);
+    const DWORD wait = ::WaitForSingleObject(h, 0);
+    ::CloseHandle(h);
+    return wait == WAIT_OBJECT_0 || (ok && exitCode != STILL_ACTIVE);
 #else
     QFile stat(u"/proc/%1/stat"_s.arg(pid));
     if (stat.open(QIODevice::ReadOnly)) {

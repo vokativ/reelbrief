@@ -1,4 +1,5 @@
 #pragma once
+#include "winjob.h"
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -181,6 +182,7 @@ private:
     QTimer m_escalate;
     std::unique_ptr<QTemporaryDir> m_workTmp;
     QByteArray m_errBuf;
+    WinJob m_job;
     qint64 m_group = 0; // process group of a cancelled CLI (Unix)
     bool m_cancelled = false;
 };

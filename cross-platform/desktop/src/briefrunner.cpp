@@ -504,7 +504,11 @@ BriefRunner::BriefRunner(QObject *parent) : QObject(parent)
 {
     m_process.setStandardInputFile(QProcess::nullDevice());
     m_process.setStandardOutputFile(QProcess::nullDevice()); // the receipt is the answer: nobody reads (or buffers) stdout
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    m_process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#else
     // Its own process group: cancel() can then stop the CLI together with everything it started.
     m_process.setChildProcessModifier([] { ::setpgid(0, 0); });
 #endif
@@ -515,6 +519,9 @@ BriefRunner::BriefRunner(QObject *parent) : QObject(parent)
     });
     connect(&m_process, &QProcess::started, this, [this] {
         m_group = m_process.processId();
+#ifdef Q_OS_WIN
+        m_job.assign(m_group);
+#endif
     });
     connect(&m_process, &QProcess::readyReadStandardError, this, &BriefRunner::consumeStderr);
     connect(&m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
@@ -522,13 +529,22 @@ BriefRunner::BriefRunner(QObject *parent) : QObject(parent)
         consumeStderr();
         if (m_cancelled || status != QProcess::NormalExit || exitCode != 0)
             killGroup(); // clean up lingering workers on cancel or crash/error before removing work dir
+        else
+            m_job.close();
         m_group = 0;
-        m_workTmp.reset();
+        if (m_workTmp) {
+#ifdef Q_OS_WIN
+            for (int i = 0; i < 10 && !m_workTmp->remove(); ++i)
+                Sleep(20);
+#endif
+            m_workTmp.reset();
+        }
         done(!m_cancelled && status == QProcess::NormalExit && exitCode == 0);
     });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) { // no finished() follows
             m_escalate.stop();
+            m_job.close();
             m_group = 0;
             m_workTmp.reset();
             done(false);
@@ -545,6 +561,7 @@ BriefRunner::~BriefRunner()
         m_process.kill();
         m_process.waitForFinished(2000);
     }
+    m_job.close();
     m_workTmp.reset();
 }
 
@@ -553,8 +570,12 @@ void BriefRunner::start(const brief::Job &job)
     m_cancelled = false;
     m_group = 0;
     m_errBuf.clear();
+#ifdef Q_OS_WIN
+    m_job.create();
+#endif
     m_workTmp = std::make_unique<QTemporaryDir>();
     if (!m_workTmp->isValid()) {
+        m_job.close();
         m_workTmp.reset();
         QTimer::singleShot(0, this, [this] { done(false); });
         return;
@@ -594,7 +615,10 @@ void BriefRunner::cancel()
         return;
     m_cancelled = true;
 #ifdef Q_OS_WIN
-    m_process.kill();
+    if (m_job.isValid())
+        m_job.terminateAndClose();
+    else
+        m_process.kill();
 #else
     m_group = m_process.processId();
     if (m_group > 0)
@@ -607,7 +631,9 @@ void BriefRunner::cancel()
 
 void BriefRunner::killGroup()
 {
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    m_job.terminateAndClose();
+#else
     if (m_group > 0)
         ::kill(-pid_t(m_group), SIGKILL); // nobody left: harmless
 #endif

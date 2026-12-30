@@ -1,4 +1,5 @@
 #pragma once
+#include "winjob.h"
 #include <QByteArray>
 #include <QObject>
 #include <QProcess>
@@ -77,6 +78,7 @@ private:
     subtitles::Job m_job;
     QByteArray m_stdout;
     QByteArray m_stderr;
+    WinJob m_winJob;
     qint64 m_group = 0;
     bool m_cancelled = false;
     bool m_finishing = false;

@@ -88,7 +88,11 @@ Result parseResult(const QByteArray &stdoutBytes, const QByteArray &stderrBytes,
 SubtitleRunner::SubtitleRunner(QObject *parent) : QObject(parent)
 {
     m_process.setStandardInputFile(QProcess::nullDevice());
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    m_process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#else
     m_process.setChildProcessModifier([] { ::setpgid(0, 0); });
 #endif
     m_escalate.setSingleShot(true);
@@ -98,6 +102,9 @@ SubtitleRunner::SubtitleRunner(QObject *parent) : QObject(parent)
     });
     connect(&m_process, &QProcess::started, this, [this] {
         m_group = m_process.processId();
+#ifdef Q_OS_WIN
+        m_winJob.assign(m_group);
+#endif
     });
     connect(&m_process, &QProcess::readyReadStandardOutput, this, [this] {
         m_stdout += m_process.readAllStandardOutput();
@@ -113,6 +120,8 @@ SubtitleRunner::SubtitleRunner(QObject *parent) : QObject(parent)
         m_stderr += m_process.readAllStandardError();
         if (m_cancelled || status != QProcess::NormalExit || exitCode != 0)
             killGroup();
+        else
+            m_winJob.close();
         m_group = 0;
         complete(subtitles::parseResult(m_stdout, m_stderr, exitCode,
                                         status != QProcess::NormalExit, m_cancelled));
@@ -120,6 +129,7 @@ SubtitleRunner::SubtitleRunner(QObject *parent) : QObject(parent)
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart && !m_finishing) {
             m_escalate.stop();
+            m_winJob.close();
             m_group = 0;
             subtitles::Result res;
             res.outcome = m_cancelled ? subtitles::Outcome::Cancelled : subtitles::Outcome::Failed;
@@ -138,6 +148,7 @@ SubtitleRunner::~SubtitleRunner()
         m_process.kill();
         m_process.waitForFinished(2000);
     }
+    m_winJob.close();
     m_workTmp.reset();
 }
 
@@ -151,9 +162,13 @@ void SubtitleRunner::start(const subtitles::Job &job)
     m_cancelled = false;
     m_finishing = false;
     m_group = 0;
+#ifdef Q_OS_WIN
+    m_winJob.create();
+#endif
 
     m_workTmp = std::make_unique<QTemporaryDir>();
     if (!m_workTmp->isValid()) {
+        m_winJob.close();
         m_workTmp.reset();
         QTimer::singleShot(0, this, [this] {
             subtitles::Result res;
@@ -182,7 +197,10 @@ void SubtitleRunner::cancel()
         return;
     m_cancelled = true;
 #ifdef Q_OS_WIN
-    m_process.kill();
+    if (m_winJob.isValid())
+        m_winJob.terminateAndClose();
+    else
+        m_process.kill();
 #else
     m_group = m_process.processId();
     if (m_group > 0)
@@ -195,7 +213,9 @@ void SubtitleRunner::cancel()
 
 void SubtitleRunner::killGroup()
 {
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    m_winJob.terminateAndClose();
+#else
     if (m_group > 0)
         ::kill(-pid_t(m_group), SIGKILL);
 #endif
@@ -208,7 +228,13 @@ void SubtitleRunner::complete(const subtitles::Result &result)
     m_finishing = true;
     const subtitles::Job finishedJob = m_job;
     m_job = {};
-    m_workTmp.reset();
+    if (m_workTmp) {
+#ifdef Q_OS_WIN
+        for (int i = 0; i < 10 && !m_workTmp->remove(); ++i)
+            Sleep(20);
+#endif
+        m_workTmp.reset();
+    }
     m_finishing = false;
     emit finished(finishedJob, result);
 }

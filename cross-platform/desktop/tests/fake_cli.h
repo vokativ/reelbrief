@@ -46,6 +46,14 @@
 #include <vector>
 #ifndef _WIN32
 #include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace fakecli {
@@ -94,14 +102,52 @@ inline int run(int argc, char **argv)
     std::error_code ec;
     if (!args.empty() && args[0] == "subtitles") {
         // Standalone Video-mode subtitles fake handler.
-        if (const char *tmp = std::getenv("TMPDIR"))
-            std::ofstream(dir / "subtitles-tmpdir.txt", std::ios::trunc) << tmp << '\n';
+        const char *tmpEnv = std::getenv("TMPDIR");
+#ifdef _WIN32
+        if (!tmpEnv)
+            tmpEnv = std::getenv("TEMP");
+#endif
+        if (tmpEnv)
+            std::ofstream(dir / "subtitles-tmpdir.txt", std::ios::trunc) << tmpEnv << '\n';
         for (int i = 0; i < 1000 && fs::exists(dir / "hold"); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         std::string outcome = "written";
         if (std::ifstream in(dir / "subtitles-outcome"); in)
             in >> outcome;
-#ifndef _WIN32
+        if (outcome == "winjob_child") {
+#ifdef _WIN32
+            // Grandchild holding an exclusive open handle to a file in %TEMP%.
+            if (tmpEnv) {
+                const fs::path held = fs::path(tmpEnv) / "audio_16k.wav";
+                HANDLE h = ::CreateFileW(held.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                std::ofstream(dir / "subtitles-child.pid", std::ios::trunc) << ::GetCurrentProcessId() << std::endl;
+                for (int i = 0; i < 600; ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (h != INVALID_HANDLE_VALUE)
+                    ::CloseHandle(h);
+            }
+#endif
+            return 0;
+        }
+#ifdef _WIN32
+        if (outcome == "hang") {
+            std::ofstream(dir / "subtitles-cli.pid", std::ios::trunc) << ::GetCurrentProcessId() << std::endl;
+            wchar_t exePath[MAX_PATH] = {};
+            ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+            std::wstring cmd = std::wstring(L"\"") + exePath + L"\" subtitles winjob_dummy";
+            std::ofstream(dir / "subtitles-outcome", std::ios::trunc) << "winjob_child\n";
+            STARTUPINFOW si = {};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi = {};
+            if (::CreateProcessW(exePath, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                ::CloseHandle(pi.hThread);
+                ::CloseHandle(pi.hProcess);
+            }
+            for (int i = 0; i < 600; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return 0;
+        }
+#else
         if (outcome == "hang") {
             std::signal(SIGTERM, SIG_IGN);
             std::ofstream(dir / "subtitles-cli.pid") << getpid() << std::endl;
@@ -161,7 +207,41 @@ inline int run(int argc, char **argv)
     std::string mode;
     if (std::ifstream in(dir / "mode"); in)
         in >> mode;
-#ifndef _WIN32
+    if (mode == "winjob_child") {
+#ifdef _WIN32
+        if (const char *tmpEnv = std::getenv("TEMP")) {
+            const fs::path held = fs::path(tmpEnv) / "audio_16k.wav";
+            HANDLE h = ::CreateFileW(held.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            std::ofstream(dir / "child.pid", std::ios::trunc) << ::GetCurrentProcessId() << std::endl;
+            for (int i = 0; i < 600; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (h != INVALID_HANDLE_VALUE)
+                ::CloseHandle(h);
+        }
+#endif
+        return 0;
+    }
+#ifdef _WIN32
+    if (mode == "hang") {
+        std::ofstream(dir / "cli.pid", std::ios::trunc) << ::GetCurrentProcessId() << std::endl;
+        if (const char *tmpEnv = std::getenv("TEMP"))
+            std::ofstream(dir / "brief-tmpdir.txt", std::ios::trunc) << tmpEnv << '\n';
+        wchar_t exePath[MAX_PATH] = {};
+        ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring cmd = std::wstring(L"\"") + exePath + L"\" dummy.mp4 --project dummy";
+        std::ofstream(dir / "mode", std::ios::trunc) << "winjob_child\n";
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {};
+        if (::CreateProcessW(exePath, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+        }
+        for (int i = 0; i < 600; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        return 0;
+    }
+#else
     if (mode == "hang") {
         std::signal(SIGTERM, SIG_IGN);
         std::ofstream(dir / "cli.pid") << getpid() << std::endl;
