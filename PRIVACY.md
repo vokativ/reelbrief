@@ -15,7 +15,7 @@ Only when you press Record (or the shortcut), and only until you press Stop:
 - **Your screen**: the screen you chose, or only one app if you pick "Only this app". The ReelBrief recording pill is kept out of the picture.
 - **Your microphone**, if the Microphone switch is on. It is used for the spoken notes.
 - **Computer sound** (what your speakers play), if the Computer sound switch is on. It is saved in the video but is never turned into text.
-- **An Android phone's screen and device log**, only if you pick a phone as the source. ReelBrief reads them over USB or local Wi-Fi through the `adb` and `scrcpy` programs you installed yourself. Your computer's microphone is used for your voice; the phone's own sound is not recorded.
+- **An Android phone's screen and device log**, only if you pick a phone as the source. ReelBrief reads them over USB or local Wi-Fi through `adb` and `scrcpy` (installed by you, or downloaded optionally inside ReelBrief). Your computer's microphone is used for your voice; the phone's own sound is not recorded.
 - **Clicks and app switches** (Windows and macOS, **off by default**): when and where you clicked, which app and window title was in front. If you also turn on "Name the buttons I click", the name of the clicked button. ReelBrief never records what you type, never reads what is inside a text field, and never describes a password field.
 
 ## What ReelBrief makes from it
@@ -34,11 +34,11 @@ ReelBrief writes nowhere else. Files are not encrypted by ReelBrief and have the
 
 **Nothing.** ReelBrief has no server, no accounts, no ads, no analytics and no crash reporting, and it does not send your recordings, notes, screenshots or settings anywhere. It does not share data with third parties.
 
-The only network use is downloading speech models, and only where the speech model is not part of the app:
+The only optional network use is downloading local helper tools or speech models when you click Download:
 
-- **Windows (Microsoft Store version)**: the speech models are inside the package. ReelBrief downloads nothing.
+- **Windows (Microsoft Store version)**: the speech models are inside the package, so desktop recording and notes download nothing. If you choose Phone recording and click Download Android helper in Setup or Connect phone, ReelBrief downloads the pinned `Genymobile/scrcpy` archive (~11 MB, containing `scrcpy` and `adb`) from GitHub Releases and verifies its SHA-256 checksum before unpacking it. No recordings are sent; GitHub's servers receive standard connection details such as your IP address.
 - **Linux** downloads the English speech file from Hugging Face when you choose Download in Setup. ReelBrief checks the file before saving it. You can skip this step for Video mode.
-- **macOS** can download Whisper speech files from Hugging Face on first use, from Settings, with `--download-model` or during installation from source. These downloads send no recordings. Hugging Face and its delivery servers receive connection details such as your IP address.
+- **macOS** can download Whisper speech files from Hugging Face on first use, from Settings, with `--download-model` or during installation from source, and can optionally download the pinned, SHA-256-verified `Genymobile/scrcpy` Android helper (~13–14 MB) from GitHub Releases when you click Download. These downloads send no recordings. Hugging Face, GitHub, and their delivery servers receive connection details such as your IP address.
 - The Microsoft Store, Apple and your package manager handle installs and updates under their own policies.
 
 When you paste a brief into an AI assistant, that is your choice and your assistant's policy applies. ReelBrief itself never sends it.
