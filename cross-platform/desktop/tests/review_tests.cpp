@@ -138,6 +138,8 @@ QQuickItem *findItem(QQuickItem *root, const QString &name)
 
 QString fixturePath()
 {
+    if (const QString dir = qEnvironmentVariable("REELBRIEF_FIXTURES_DIR"); !dir.isEmpty())
+        return QDir(dir).filePath(u"macos-session.json"_s);
     // tests/ -> desktop/ -> cross-platform/fixtures
     return QDir(QFileInfo(QStringLiteral(__FILE__)).absolutePath()).filePath(u"../../fixtures/macos-session.json"_s);
 }

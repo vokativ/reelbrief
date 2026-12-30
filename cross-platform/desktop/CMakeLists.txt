@@ -255,7 +255,7 @@ if(REELBRIEF_BUILD_TESTS)
   target_include_directories(test_review PRIVATE tests)
   target_link_libraries(test_review PRIVATE reelbrief-ui reelbrief-uiplugin Qt6::Test)
   add_test(NAME review COMMAND test_review)
-  set_tests_properties(review PROPERTIES ENVIRONMENT "${TEST_ENV}")
+  set_tests_properties(review PROPERTIES ENVIRONMENT "${TEST_ENV};REELBRIEF_FIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../fixtures")
 
   # `inputlog`: click/app-switch events (screen to video pixels, events.json entries, what is never logged).
   qt_add_executable(test_inputlog tests/inputlog_tests.cpp)
