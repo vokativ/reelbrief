@@ -1842,8 +1842,12 @@ mod tests {
 
     #[test]
     fn android_discovery_honors_sdk_env_beside_scrcpy_and_ignore_flag() {
-        let root = std::env::temp_dir().join(format!("reelbrief-android-deps-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let raw_root =
+            std::env::temp_dir().join(format!("reelbrief-android-deps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raw_root);
+        std::fs::create_dir_all(&raw_root).unwrap();
+        // Canonicalize so Windows 8.3 short temp paths (RUNNER~1) match the canonicalized paths returned by discovery.
+        let root = crate::without_verbatim_prefix(std::fs::canonicalize(&raw_root).unwrap());
         let sdk_home = root.join("sdk-home");
         let sdk_root = root.join("sdk-root");
         let scrcpy_dir = root.join("scrcpy-bin");

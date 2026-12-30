@@ -76,5 +76,27 @@ model is English only, so Settings shows English as the only language there. `ad
 2. **GPU speech on Windows.** The bundled whisper.cpp is the CPU build. The engine uses Vulkan only when the
    `whisper-cli` next to it has `ggml-vulkan.dll`; there is no DirectML path.
 3. **Other languages.** Needs a multilingual model, which is a larger package.
-4. **Gaps against the Mac app** that are not Windows-specific: Video Only writes no subtitles, no click rings in the
-   video, "Only this app" blacks out everything else instead of capturing just that app. See PLATFORM_PARITY.md.
+4. **Gaps against the Mac app** that are not Windows-specific: no click rings in the video, "Only this app" blacks out
+   everything else instead of capturing just that app. See PLATFORM_PARITY.md.
+
+## Preparing Windows 1.2.0 (after Linux 1.2.0)
+
+**Already in shared `cross-platform/` (`1.2.0`):**
+- Rust core/CLI `1.2.0` parity: Video-mode `.srt` subtitles (`#14`), separate flagged notes, Android static-tail flags,
+  and atomic no-replace subtitle writes.
+- Qt desktop stability and UI: `LaunchPresentationRouter`, 4-step segmented Processing Pill, `< 1 / N >` multi-shot
+  Review viewer, `AndroidConnectWindow.qml` Wi-Fi pairing/connect + disconnect safety, and `SubtitleRunner` /
+  `BriefRunner` hardening.
+- Linux-only components (`ScreenCastPortal`, `WaylandWindowRecorder`, `LinuxPortal`, KWin scripting) compile as inert
+  stubs on Windows. Windows keeps `WinRecorder`, `AppWindows` ("Only this app"), Win32 `RegisterHotKey`, and
+  `SetWindowDisplayAffinity`.
+
+**Windows-specific work left for `1.2.0`:**
+1. Bump the MSIX version from `1.1.0.0` to `1.2.0.0` in `cross-platform/packaging/windows/AppxManifest.xml` and
+   `cross-platform/packaging/windows/build-msix.ps1`.
+2. Run the full Windows 11 build, `ctest` (`setup_launch_router_tests`, `hotkeys`, `review`, `android`, `brief`, `ui`,
+   `winrecorder`, `qmllint`), and live `winrecorder` capture tests.
+3. Verify `SubtitleRunner` / `BriefRunner` cancellation and private temp-dir cleanup under `#ifdef Q_OS_WIN`, and verify
+   `AndroidWifiManager` (`adb pair`, `adb connect`, `adb mdns services`) with `winget`-installed `adb` and `scrcpy`.
+4. Build, sign, and verify both a fresh MSIX install and a `1.1.0 -> 1.2.0` upgrade on Windows 11. Refresh
+   `docs/screenshots/windows/` if any UI changed, then submit `1.2.0` to Microsoft Store Partner Center (`9N6X3ZPKLD3Q`).

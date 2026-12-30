@@ -118,7 +118,9 @@ void GlobalHotkeys::setFlagEnabled(bool enabled)
     }
 }
 
-#elif defined(Q_OS_LINUX) && defined(REELBRIEF_HAVE_DBUS)
+#endif
+
+#if defined(Q_OS_LINUX) && defined(REELBRIEF_HAVE_DBUS)
 
 #include <QDBusArgument>
 #include <QDBusConnection>
