@@ -797,7 +797,28 @@ final class MenuBarController: NSObject {
         }
     }
 
+    private func confirmScreenCaptureBypassNoticeIfNeeded() -> Bool {
+        guard !settings.hasSeenScreenCaptureBypassNotice else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Heads Up: One More Apple Prompt"
+        alert.informativeText = """
+        Next, macOS may show a popup saying ReelBrief is asking to “bypass the system private window picker and directly access your screen and audio.”
+
+        That sounds scary, but it is Apple’s normal permission prompt for every 1-click Mac screen recorder (and macOS may re-ask about once a month). Everything stays private on your Mac — nothing is uploaded.
+
+        Click Continue, then choose Allow on Apple’s popup.
+        """
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        guard runFrontmostAlert(alert) == .alertFirstButtonReturn else { return false }
+        settings.hasSeenScreenCaptureBypassNotice = true
+        return true
+    }
+
     private func beginRecording(mode: RecordingMode, source: CaptureSource, wholeScreenThisTime: Bool = false) {
+        if !source.isMobile && !confirmScreenCaptureBypassNoticeIfNeeded() {
+            return
+        }
         // Starting takes a moment: until it is done no second recording can be started from the menu or the shortcut
         state = .processing(status: "Starting...")
         activeRecordingMode = mode

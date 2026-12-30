@@ -138,6 +138,7 @@ final class AppLayerTests: XCTestCase {
         XCTAssertFalse(settings.logClicks)
         XCTAssertEqual(settings.sensitivity, .medium)
         XCTAssertEqual(settings.lastRecordingMode, .feedbackOnly)
+        XCTAssertFalse(settings.hasSeenScreenCaptureBypassNotice)
 
         settings.captureMic = false
         settings.logClicks = true
@@ -145,6 +146,7 @@ final class AppLayerTests: XCTestCase {
         settings.lastRecordingMode = .feedbackAndVideo
         settings.onlyAppBundleID = "com.example.test"
         settings.onlyAppName = "TestApp"
+        settings.hasSeenScreenCaptureBypassNotice = true
 
         let reloaded = AppSettings(defaults: defaults)
         XCTAssertFalse(reloaded.captureMic)
@@ -153,6 +155,7 @@ final class AppLayerTests: XCTestCase {
         XCTAssertEqual(reloaded.lastRecordingMode, .feedbackAndVideo)
         XCTAssertEqual(reloaded.onlyAppBundleID, "com.example.test")
         XCTAssertEqual(reloaded.onlyAppName, "TestApp")
+        XCTAssertTrue(reloaded.hasSeenScreenCaptureBypassNotice)
     }
 
     func testEventRecorderIgnoresInitialMacAppSwitchInMobileMode() {
@@ -232,5 +235,29 @@ final class AppLayerTests: XCTestCase {
             detail: "Listening to your voice…"
         )
         assertRenders(RecordingHUDView(model: hud), "processing pill")
+
+        // OnboardingView callout visible both before and after Screen Recording is granted
+        let suite = "com.reelbrief.tests.onboarding.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let onboardingSettings = AppSettings(defaults: defaults)
+        let onboardingVM = OnboardingViewModel(
+            settings: onboardingSettings,
+            onChooseProjectFolder: { nil },
+            onChooseVideoFolder: {},
+            onDone: {}
+        )
+        for granted in [false, true] {
+            onboardingVM.screenRecordingGranted = granted
+            onboardingVM.microphoneStatus = .authorized
+            let renderer = ImageRenderer(content: OnboardingView(viewModel: onboardingVM).environment(\.colorScheme, .light))
+            renderer.scale = 2
+            guard let cg = renderer.cgImage else {
+                XCTFail("onboarding (granted=\(granted)) failed to render CGImage")
+                continue
+            }
+            XCTAssertGreaterThanOrEqual(cg.width, 600, "onboarding (granted=\(granted)) width too small")
+            XCTAssertGreaterThanOrEqual(cg.height, 400, "onboarding (granted=\(granted)) height too small")
+        }
     }
 }

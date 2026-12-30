@@ -6,12 +6,26 @@ import Foundation
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     private let hotKeyManager = HotKeyManager()
+    private var snapshotDefaultsSuite: String?
+
+    private var isHeadlessSnapshot: Bool {
+        ProcessInfo.processInfo.environment["REELBRIEF_MENU_SNAPSHOT_DIR"] != nil
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let settings = AppSettings()
+        let settings: AppSettings
+        if isHeadlessSnapshot {
+            let suite = "com.reelbrief.snapshot.\(UUID().uuidString)"
+            snapshotDefaultsSuite = suite
+            settings = AppSettings(defaults: UserDefaults(suiteName: suite) ?? .standard)
+        } else {
+            settings = AppSettings()
+        }
         let recorder = ScreenRecorder()
         let notifications = NotificationHelper()
-        notifications.requestAuthorizationIfAvailable()
+        if !isHeadlessSnapshot {
+            notifications.requestAuthorizationIfAvailable()
+        }
 
         let controller = MenuBarController(
             settings: settings,
@@ -20,6 +34,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotKeys: hotKeyManager
         )
         self.menuBarController = controller
+
+        if isHeadlessSnapshot {
+            // Snapshot mode must stay 100% offscreen: no hotkeys, no notifications, no Setup window.
+            return
+        }
 
         hotKeyManager.onTrigger = { [weak controller] in
             controller?.toggleRecording()
@@ -57,6 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotKeyManager.unregister()
+        if let suite = snapshotDefaultsSuite {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            snapshotDefaultsSuite = nil
+        }
         relaunchIfQuitForScreenRecordingPermission()
     }
 
@@ -64,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// If we're quit while Setup is open and the permission isn't active yet, start ourselves again
     /// a moment later. If macOS already reopened us, `open` just brings the running copy forward.
     private func relaunchIfQuitForScreenRecordingPermission() {
+        guard !isHeadlessSnapshot else { return }
         guard UserDefaults.standard.bool(forKey: "wasInSetupBeforeQuit"),
               !CGPreflightScreenCaptureAccess() else { return }
         let task = Process()

@@ -168,7 +168,7 @@ final class OnboardingViewModel {
     }
 }
 
-private struct OnboardingView: View {
+struct OnboardingView: View {
     @Bindable var viewModel: OnboardingViewModel
 
     /// Real height of everything in the window, measured (not guessed).
@@ -381,13 +381,6 @@ private struct OnboardingView: View {
 
                         if !viewModel.screenRecordingGranted {
                             ScreenRecordingDragAnimationView()
-                        }
-
-                        if !viewModel.screenRecordingGranted {
-                            Text("Heads up: On your first recording, macOS asks to 'bypass the private window picker.' Click **Allow** — every 1-click Mac screen recorder needs this.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.horizontal, 10)

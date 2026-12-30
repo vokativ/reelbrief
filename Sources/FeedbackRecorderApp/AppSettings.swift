@@ -66,6 +66,7 @@ final class AppSettings {
         static let latestSessionPath = "latestSessionPath"
         static let soundsEnabled = "soundsEnabled"
         static let sortNotesIntoTypes = "sortNotesIntoTypes"
+        static let hasSeenScreenCaptureBypassNotice = "hasSeenScreenCaptureBypassNotice"
     }
 
     private let defaults: UserDefaults
@@ -85,8 +86,15 @@ final class AppSettings {
             Keys.logClicks: false, // advanced, opt-in
             Keys.nameClicks: false,
             Keys.reviewAfterRecording: true,
-            Keys.soundsEnabled: true
+            Keys.soundsEnabled: true,
+            Keys.hasSeenScreenCaptureBypassNotice: false
         ])
+    }
+
+    /// Whether we have already warned the user about macOS's "bypass the system private window picker" dialog.
+    var hasSeenScreenCaptureBypassNotice: Bool {
+        get { defaults.bool(forKey: Keys.hasSeenScreenCaptureBypassNotice) }
+        set { defaults.set(newValue, forKey: Keys.hasSeenScreenCaptureBypassNotice) }
     }
 
     // MARK: - Clicks, scope, speech, review
