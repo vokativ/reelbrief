@@ -8,7 +8,7 @@ ReelBrief writes it up: one numbered note per thing you said, each with the scre
 
 No typing. No manual screenshots. No uploads. No API fees.
 
-**Get ReelBrief** · [Windows (Microsoft Store)](https://apps.microsoft.com/detail/9n6x3zpkld3q) · [macOS (Apple silicon)](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/ReelBrief-1.0.0-macos.dmg) · [Arch Linux (preview)](#install)
+**Get ReelBrief** · [Windows (Microsoft Store)](https://apps.microsoft.com/detail/9n6x3zpkld3q) · [macOS (Apple silicon)](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/ReelBrief-1.2.0-macos.dmg) · [Arch Linux (preview)](#install)
 
 <p align="center">
   <img src="docs/screenshots/windows/notes.png" width="760" alt="Check Your Notes window: three numbered notes, each with its screenshots, and the Save & Copy AI Prompt button">
@@ -133,7 +133,7 @@ You still get a video when you want one: **Brief + Video** keeps it, and **Video
 
 ## Install
 
-- **macOS 15+ (Apple silicon)** — [Download the signed and notarized disk image](https://github.com/vokativ/reelbrief/releases/download/v1.0.0/ReelBrief-1.0.0-macos.dmg), open it, and drag ReelBrief to Applications.
+- **macOS 15+ (Apple silicon)** — [Download the signed and notarized disk image](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/ReelBrief-1.2.0-macos.dmg), open it, and drag ReelBrief to Applications.
 - **Windows 10 (version 2004 or later) and 11, x64** — [Install ReelBrief for free from the Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The app includes the screen recorder and English speech model.
 - **Arch Linux / Omarchy (x86_64, preview)** — [Download the Arch package](https://github.com/vokativ/reelbrief/releases/download/v1.1.0/reelbrief-1.1.0-1-x86_64.pkg.tar.zst). Update your system first (`sudo pacman -Syu`), then from your download folder run `sudo pacman -U ./reelbrief-1.1.0-1-x86_64.pkg.tar.zst` and open ReelBrief from the app launcher. For spoken notes, open Setup and press **Download English speech file** (148 MB, once): it turns your voice into text on your computer. See the [release notes](https://github.com/vokativ/reelbrief/releases/tag/v1.1.0) for shortcuts and known limitations.
 - **Other Linux distros**: packages for the major distros, aiming for their official repos, *on the way*.
