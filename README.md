@@ -1,41 +1,62 @@
 # ReelBrief
 
-**Show and tell for your screen. Private and free on your computer.**
+## Say it while you see it.
 
-Hit record. Click through your app and say what's wrong. Stop.
+Trying out an app you built with AI? Press **Record** and use it as you normally would. Say what you like, what feels wrong, and what you wish would happen.
 
-ReelBrief writes it up: one numbered note per thing you said, each with the screenshots that show it. Hand the folder to a developer, or paste one prompt into your AI assistant.
+> “I like these switches. Keep them. But when I hit Save, the message disappears before I can read it. Did it work?”
 
-No typing. No manual screenshots. No uploads. No API fees.
+ReelBrief records your screen and voice. When you stop, you get numbered notes with screenshots. You don't have to pause to take pictures or explain it all again later.
 
-**Get ReelBrief** · [Windows (Microsoft Store)](https://apps.microsoft.com/detail/9n6x3zpkld3q) · [macOS (Apple silicon)](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/ReelBrief-1.2.0-macos.dmg) · [Arch Linux (preview)](#install)
+**Free. No account.** ReelBrief makes the notes on your computer and uploads nothing.
+
+[Get it from the Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q) · [Download for Mac](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/ReelBrief-1.2.0-macos.dmg) · [Arch Linux preview](#install)
+
+The Mac download is signed by the developer and notarized by Apple. [Check which Macs and PCs it runs on](#install).
 
 <p align="center">
   <img src="docs/screenshots/windows/notes.png" width="760" alt="Check Your Notes window: three numbered notes, each with its screenshots, and the Save & Copy AI Prompt button">
 </p>
-<p align="center"><sub>What you get after a recording, shown on Windows. macOS and Linux have the same window.</sub></p>
+<p align="center"><sub>Check your notes, fix a word, or mark something you want to keep as “Works well.”</sub></p>
 
----
+## What did that message say?
 
-## How It Works
+By the time you reach for a screenshot, it's gone. ReelBrief can show you what was on screen just before the message appeared and while it was visible.
 
-1. **Talk.** Press **`⌘⇧9`** on a Mac or **`Ctrl+Shift+9`** on Windows, and talk through what you see
-2. **Flag.** Something's wrong? Press **`⌘⇧8`** or **`Ctrl+Shift+8`**, or just say "flag this"
-3. **Stop.** Press the first shortcut again. On macOS 26+ your notes are ready about a second later; on Windows and Linux it takes a few seconds
-4. **Paste.** Check the notes, then click **Save & Copy AI Prompt**
+<p align="center">
+  <img src="docs/screenshots/windows/before-after.png" width="760" alt="The same screen before and after a green Settings saved message appears. The full view shows where it appeared.">
+</p>
+<p align="center"><sub>It said “Settings saved.” Now you can show exactly which message should stay on screen longer.</sub></p>
 
-On Linux, use the **Record** and **Flag** buttons, or bind the shortcuts in your desktop's keyboard settings. Setup shows how.
+## Try it on your own app
 
----
+1. **Choose what to save.** Leave **Brief** selected for notes and pictures. Choose **Brief + Video** to keep the recording too. Press **Record**.
+2. **Think out loud.** Try a real task, like changing your settings. Say what you expected and what happened instead.
+3. **Say “flag this”** when you want to mark a moment as important. You can also press **Flag**.
+4. **Press Stop.** Read through the notes. Fix any words ReelBrief misheard or remove a comment you don't need.
 
-## How It Looks
+**Trying a phone app?** Choose your phone in ReelBrief and talk into your computer's microphone while you use the app. Connect an Android phone by cable or Wi-Fi. On a Mac, you can also connect an iPhone by cable.
 
-The same design everywhere. Open a system to see its recorder.
+## Use your feedback
+
+- **With an AI assistant on your computer** — Click **Save & Copy AI Prompt** and paste it into your assistant. The message tells it where to find the notes and pictures. It needs access to that folder.
+- **In a web chat or with another person** — Click **Open Folder**. Save any edits, then open `FEEDBACK.md` in that folder. Copy the comments you want and attach the matching pictures from `screenshots`. The copied prompt alone won't give a web chat your files.
+
+Check what you share. The full folder can still contain the original transcript and pictures from notes you removed.
+
+## Find the controls
+
+| Action | Mac | Windows |
+| --- | --- | --- |
+| Start or stop recording | `⌘ Shift 9` | `Ctrl+Shift+9` |
+| Flag a moment | `⌘ Shift 8` | `Ctrl+Shift+8` |
+
+On Linux, open **Setup** to check which shortcuts your desktop supports.
 
 <details>
-<summary><b>macOS</b>: lives in the menu bar</summary>
+<summary><b>Mac</b> · Open ReelBrief from the menu bar</summary>
 
-Pick what to save, press **Record**, flag while you talk.
+Click the ReelBrief icon at the top of your screen. Choose what to save and press **Record**.
 
 <table>
   <tr>
@@ -48,7 +69,7 @@ Pick what to save, press **Record**, flag while you talk.
   </tr>
 </table>
 
-The first launch opens **Setup & How to Use**: permissions, modes and where briefs go, in one window.
+The first time you open ReelBrief, **Setup & How to Use** helps you allow access to your screen and microphone and choose where to save your notes.
 
 <p align="center">
   <img src="docs/screenshots/macos/setup.png" width="600" alt="Setup window: talk, flag, paste; permissions granted; Brief mode chosen; save folder">
@@ -57,9 +78,9 @@ The first launch opens **Setup & How to Use**: permissions, modes and where brie
 </details>
 
 <details>
-<summary><b>Windows</b>: a tray icon and a panel</summary>
+<summary><b>Windows</b> · Look for ReelBrief near the clock</summary>
 
-Click the tray icon to open the panel. Pick a mode and a screen, or a plugged-in Android phone. Press **Record** or **`Ctrl+Shift+9`**.
+Click the ReelBrief icon near the clock. Choose a screen or an Android phone and press **Record**.
 
 <table>
   <tr>
@@ -72,14 +93,14 @@ Click the tray icon to open the panel. Pick a mode and a screen, or a plugged-in
   </tr>
 </table>
 
-The pill stays out of the recording. When you stop, **Check Your Notes** opens.
+The timer and **Flag** button stay out of the recording. When you stop, **Check Your Notes** opens.
 
 </details>
 
 <details>
-<summary><b>Linux</b> (Omarchy / Hyprland): the same app as Windows</summary>
+<summary><b>Linux</b> · Arch and Omarchy preview</summary>
 
-A small pill shows while you record: timer, flag shortcut, and a **Flag** button with a count. On Hyprland the recording shows a black patch where the pill sits, so park it in a corner you don't need. Other desktops may show the pill itself.
+The floating bar shows the timer and how many moments you've flagged. On Hyprland it can leave a black patch in the recording. Move it to a spare corner or hide it in Settings.
 
 <p align="center">
   <img src="docs/screenshots/linux/pill-flagged-dark.png" width="380" alt="Recording pill: 00:05, two flags">
@@ -105,107 +126,90 @@ The panel opens from the tray. It follows your light or dark setting.
 
 ---
 
-## Why Not Just Send a Screen Recording?
-
-Most of a recording is not the problem: mouse travel, loading, pauses. The few seconds that matter are somewhere inside it.
-
-A person has to watch all of it, scrub back, and write down what you meant. An AI has to take in every second too. That is slow, and you pay for every second in tokens, including the ones where nothing happens. Many coding assistants can't open video at all.
-
-ReelBrief keeps only what matters: what you said, and the screenshots that show it.
-
-| | Screen recording (QuickTime, OBS, Loom) | ReelBrief |
-| :--- | :--- | :--- |
-| **What they get** | One long video | Numbered notes, each with a before/after screenshot |
-| **Time to understand it** | As long as the video, or longer | A minute of reading |
-| **Sending it to an AI** | Many coding assistants can't open video. Gemini can, and counts about 6,000 tokens per minute of video, or 18,000 at high resolution ([source](https://ai.google.dev/gemini-api/docs/tokens)) | Text and a few pictures. Its size depends on how many notes you made, not on how long you recorded |
-| **Short-lived things** (a toast, a flicker) | Easy to miss when scrubbing, or between the AI's 1-per-second frames | Caught and saved as their own before/after pair |
-| **Your words** | Buried in the audio | Written out, where you said them |
-| **Privacy** | Often uploaded to a cloud | Stays on your computer |
-
-<p align="center">
-  <img src="docs/screenshots/windows/before-after.png" width="760" alt="A toast that was on screen for a moment: the before picture, the after picture, and the whole screen with the change outlined">
-</p>
-<p align="center"><sub>A toast that flashed by, saved as its own before/after pair.</sub></p>
-
-You still get a video when you want one: **Brief + Video** keeps it, and **Video** is a plain screen recorder.
-
----
-
 ## Install
 
-- **macOS 15+ (Apple silicon)** — [Download the signed and notarized disk image](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/ReelBrief-1.2.0-macos.dmg), open it, and drag ReelBrief to Applications.
-- **Windows 10 (version 2004 or later) and 11, x64** — [Install ReelBrief for free from the Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). The app includes the screen recorder and English speech model.
-- **Arch Linux / Omarchy (x86_64, preview)** — [Download the Arch package](https://github.com/vokativ/reelbrief/releases/download/v1.1.0/reelbrief-1.1.0-1-x86_64.pkg.tar.zst). Update your system first (`sudo pacman -Syu`), then from your download folder run `sudo pacman -U ./reelbrief-1.1.0-1-x86_64.pkg.tar.zst` and open ReelBrief from the app launcher. For spoken notes, open Setup and press **Download English speech file** (148 MB, once): it turns your voice into text on your computer. See the [release notes](https://github.com/vokativ/reelbrief/releases/tag/v1.1.0) for shortcuts and known limitations.
-- **Other Linux distros**: packages for the major distros, aiming for their official repos, *on the way*.
+**Windows 10 or 11** · [Get ReelBrief from the Microsoft Store](https://apps.microsoft.com/detail/9n6x3zpkld3q). It includes everything you need to record your screen and take notes in English. Requires a 64-bit Intel or AMD PC with Windows 10 version 2004 or later.
 
-To build from source on Windows or Linux, see **Build it yourself** under [The Details](#the-details).
+**Mac with Apple silicon** · [Download ReelBrief for macOS 15 or later](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/ReelBrief-1.2.0-macos.dmg). Open the download and drag ReelBrief into Applications. On macOS 26 or later, speech recognition is built in. On macOS 15, [set up speech recognition](docs/REQUIREMENTS_AND_SETUP.md#mode-2-feedback-notes--screenshots-desktop) first.
+
+<details>
+<summary><b>Arch Linux and Omarchy</b> · Preview for x86_64</summary>
+
+[Download the Arch package](https://github.com/vokativ/reelbrief/releases/download/v1.2.0/reelbrief-1.2.0-1-x86_64.pkg.tar.zst). Update your system with `sudo pacman -Syu`, then run `sudo pacman -U ./reelbrief-1.2.0-1-x86_64.pkg.tar.zst` from your download folder.
+
+Open ReelBrief from the app launcher. In **Setup**, select **Download English speech file**. This one-time download (148 MB) lets ReelBrief turn speech into text on your computer. See the [release notes](https://github.com/vokativ/reelbrief/releases/tag/v1.2.0) for shortcuts and known limitations.
+
+</details>
+
+## Tips for your first recording
+
+- **Keep a menu open.** Say “flag this” or use the keyboard shortcut. Clicking the **Flag** button can close the menu you want to show.
+- **Start a new note.** Pause for a few seconds between thoughts. If two things matter, flag each one as you go.
+- **Keep other apps out of view.** On Mac or Windows, choose one app under **What to record**. On Linux with Wayland, choose **One window**.
+- **Sort your notes.** In **Check Your Notes**, you can label a comment **Bug**, **Idea**, **Question**, or **Works well**. You can change any label ReelBrief suggests.
+
+<details>
+<summary><b>What happens to my recording?</b></summary>
+
+- **Brief** is the default. ReelBrief saves your notes and pictures, then deletes the temporary video.
+- **Brief + Video** keeps the video with your notes and pictures.
+- **Video** records a video without making notes. Find it in Movies/ReelBrief on a Mac or Videos/ReelBrief on Windows and Linux.
+
+ReelBrief turns your speech into text on your computer. What you send to an AI assistant or another person is up to you. [Read about privacy](PRIVACY.md).
+
+</details>
+
+## What are you building?
+
+I made ReelBrief for my own apps. I'd love to meet other people building things with AI. [Tell me what you're making](https://github.com/vokativ/reelbrief/issues/new) and what was hard to explain. A few words are enough. GitHub posts are public, so leave out private details.
 
 ---
 
-# The Details
+## For developers
 
-<details open>
-<summary><b>Features</b></summary>
+Walk through a build once and give your coding assistant a local folder of timestamped notes, screenshots and optional device logs. No API key is needed to make a brief.
 
-- **Flagging.** Three ways: the shortcut (**`⌘⇧8`**, or **`Ctrl+Shift+8`** on Windows), the **Flag** button on the recording pill, or saying "flag this". The shortcut is best: clicking the pill closes open menus and dropdowns first. Flagged moments always get a screenshot and go to the top of the AI's list.
-- **Before/after shots.** When a popup opens, a toast flashes, or a layout shifts, ReelBrief saves the frame before and after, zoomed in on the change, plus a whole-screen view with the change outlined.
-- **One note per thought.** Speech is split by topic and pauses, not mid-sentence.
-- **Check your notes.** A review window after each recording: delete noise, fix words. Optionally sort notes into Bug / Idea / Question / Works well; ReelBrief suggests a type (on Macs with Apple Intelligence, the on-device model does). The brief marks suggestions *(suggested)* so your AI treats them as hints. Turn the window off with **Show my notes when it's done** (macOS) or **Check notes after each recording** (Windows, Linux).
-- **Ready right after Stop.** On macOS 26+, speech and screen are processed *while* you record. A 6-minute recording is ready in under a second instead of ~20 s. When live speech can't run (unsupported language, Whisper), that part runs after Stop. On Windows and Linux, notes are made after Stop.
-- **AI-safe prompt.** The brief tells your AI to look at the pictures, list the issues, and ask before changing code.
-- **Clicks as steps (macOS and Windows, off by default).** macOS: **More settings & devices › Advanced**. Windows: **Settings › Advanced › Add my clicks as steps**. Records when and where you clicked and which window was in front, so the AI can repeat your steps. Never records typing or reads text fields. "Name the buttons I click" turns a position into "Clicked the Save button" (macOS needs Accessibility for it).
-- **Record one app (macOS and Windows).** macOS: **More settings & devices › What to Record**, e.g. "Only Safari". Windows: **Settings › What to record**. Other windows and notifications stay out.
-- **Phone & Simulator.** Plug in an Android phone (USB or Wi-Fi) or an iPhone (USB cable only — wireless iPhone capture is not supported). On a Mac you can also boot an iOS Simulator. Phone screen, your microphone and live device logs on one timeline. On macOS, ReelBrief uses your existing `adb`/`scrcpy` (including Android Studio) or offers a one-click ~13 MB Android helper download in Settings.
-- **Private.** On macOS 26+, speech uses Apple's on-device recognition and video is read with AVFoundation. On Linux and Windows, local whisper.cpp and ffmpeg do the same; the Windows Store app includes both. Temporary videos are deleted unless you keep them.
+Choose a save folder your assistant can read. **Save & Copy AI Prompt** points it to the notes for that session. The prompt asks it to review the images, list issues, ask about anything unclear, then fix issues one at a time, starting with flagged notes.
+
+<details>
+<summary><b>What's in the folder</b></summary>
+
+Open `<your-folder>/feedback/latest/` to find the most recent brief.
+
+- **`FEEDBACK.md`** includes an overview and a section for each note with links to its pictures. Where available, it includes the app, window, steps and device logs.
+- **`screenshots/`** contains time-stamped stills or before-and-after pairs. For small changes, look for a close-up and a full-screen view with the change outlined in red.
+- **`transcript.md`** contains the full transcript with timestamps and flags.
+- **`session.json`** stores the session data. **`events.json`**, when present, records events such as clicks and flags.
+
+ReelBrief adds a `.gitignore` to `feedback/` to help keep recordings out of Git.
 
 </details>
 
 <details>
-<summary><b>Modes</b></summary>
+<summary><b>Capture clicks and device logs</b></summary>
 
-Pick one in the menu bar window (macOS) or the panel (Windows, Linux) before you record:
-
-1. **Brief** *(default)*: notes, pictures, and one prompt for your AI. The video is deleted.
-2. **Brief + Video**: the same brief, and the `.mp4` is kept.
-3. **Video**: a plain `.mp4`, nothing else. On a Mac it saves to `~/Movies/ReelBrief/`; on Windows and Linux, to `Videos/ReelBrief`.
-
-To choose every time, turn on **Ask which mode to use** in **More settings & devices** (macOS) or **Settings** (Windows, Linux).
-
-</details>
-
-<details>
-<summary><b>What gets saved</b></summary>
-
-Each brief goes into `<your-folder>/feedback/latest/`:
-
-- **`FEEDBACK.md`**: instructions for the AI, a "notes at a glance" table, then one section per note: what you said, where (app/window), the steps you clicked, its screenshots, and collapsible device logs for phone/simulator recordings.
-- **`screenshots/`**: `01a-before.png` / `01a-after.png` (zoomed in when the change is small), `01a-context.png` (whole screen, change outlined in red), or a single `01a.png`. Each image has a time label. Clicks show as a ring.
-- **`transcript.md`**: the full timestamped transcript with 🚩 flags.
-- **`session.json`** / **`events.json`**: structured data (notes, words, clicks, flags).
-
-`feedback/` gets its own `.gitignore` (`*`), so recordings never end up in your repo.
+- **Clicks on Mac and Windows.** Turn on **Add my clicks as steps** under **Advanced** to record click locations and the active window. Enable **Name the buttons I click** for labels such as “Clicked Save.” On Mac, this needs Accessibility permission. Click tracking is off by default.
+- **Android.** Connect over USB or Wi-Fi. ReelBrief can include logs from `adb logcat` around each note.
+- **iPhone and iOS Simulator on Mac.** Use a USB cable for a physical iPhone. Screen capture works without extra tools. Install `libimobiledevice` for optional iPhone logs. For the simulator, start a device in Xcode.
 
 </details>
 
 <details>
 <summary><b>What to install, by mode</b></summary>
 
-Everything is free and runs locally. Full commands per OS: [docs/REQUIREMENTS_AND_SETUP.md](docs/REQUIREMENTS_AND_SETUP.md).
+See the [setup guide](docs/REQUIREMENTS_AND_SETUP.md) for more detail.
 
 | Mode | macOS |
 | :--- | :--- |
 | **Video** | Nothing. Uses ScreenCaptureKit (screen, mic, system audio). |
 | **Brief / Brief + Video** | macOS 26+: nothing. macOS 15: `brew install whisper-cpp` (the ~148 MB voice model downloads on its own). |
-| **Android phone** | `brew install android-platform-tools scrcpy` |
+| **Android phone** | Download the Android helper in Settings or run `brew install android-platform-tools scrcpy`. |
 | **iOS Simulator** | Xcode (provides `xcrun simctl`) |
 
-- **Windows (Store app)**: nothing for briefs or video: ffmpeg, whisper and the English voice model are in the app. Android phone mode needs `winget install Google.PlatformTools Genymobile.scrcpy`. Building from source also needs `winget install Gyan.FFmpeg` and `whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- **Windows** — The Store app includes ffmpeg, Whisper and the English voice model. For Android, download the helper if ReelBrief offers it or run `winget install Google.PlatformTools Genymobile.scrcpy`. Building from source also needs `winget install Gyan.FFmpeg` and `whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 - **Ubuntu / Debian / Mint**: `sudo apt install -y ffmpeg adb`, plus `sudo apt install whisper.cpp-tools` on Debian 14 testing / Ubuntu 26.10+ (otherwise [build whisper.cpp](https://github.com/ggml-org/whisper.cpp)). For Android add `sudo apt install -y scrcpy` on Ubuntu / Mint; Debian has no `scrcpy` package, so use [scrcpy releases](https://github.com/Genymobile/scrcpy/releases).
 - **Fedora**: `sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install -y ffmpeg android-tools --allowerasing` (RPM Fusion's full ffmpeg: Fedora's `ffmpeg-free` can't read the H.265 videos Macs make), then `sudo dnf copr enable -y zeno/scrcpy && sudo dnf install -y scrcpy`. Fedora has no ready-made `whisper-cli`: [build whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 - **Arch / Omarchy**: the ReelBrief package installs everything for briefs except the voice model, which you download in Setup. For Android phones add `sudo pacman -S --needed android-tools scrcpy`
-
-Don't want to run commands? Paste this into your AI coding assistant:
-*"Check my OS and install the free local tools needed for ReelBrief (desktop briefs / Android / iOS Simulator) using my system package manager."*
 
 </details>
 
@@ -280,7 +284,5 @@ Linux screenshots come from the running app via `cross-platform/desktop/tools/li
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
-
-Privacy: everything stays on your computer. See [PRIVACY.md](PRIVACY.md).
 
 "ReelBrief" and its icon are not covered by the license grant for use as the name or branding of modified versions (Apache-2.0 §6). If you fork it, please rename your version.
