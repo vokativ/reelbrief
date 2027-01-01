@@ -272,6 +272,7 @@ Linux screenshots come from the running app via `cross-platform/desktop/tools/li
 - [Signing & distribution](docs/SIGNING_AND_DISTRIBUTION.md): Developer ID notarization, Microsoft Store (MSIX), Linux packages.
 - [Cross-platform Rust engine](cross-platform/README.md): `reelbrief-core` + `reelbrief-cli`.
 - [UX & communication plan](docs/UX_COMMUNICATION_PLAN.md): plain-English messaging, progressive disclosure.
+- [v1.3 review handoff, web share & pointer halo](docs/V1_3_HANDOFF_AND_REVIEW_PLAN.md): stamped picture IDs, cleaner prompts, Share for Web tools, pointer halo on Flag.
 - [Cross-platform plan](docs/CROSS_PLATFORM_PLAN.md): native GUI vs. Tauri, tray roadmap.
 - [Mobile device mode](docs/MOBILE_DEVICE_MODE_PLAN.md): phone screen + voice + device logs.
 - [NPU acceleration](docs/NPU_ACCELERATION_PLAN.md): local hardware acceleration per platform.
